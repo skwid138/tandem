@@ -112,11 +112,12 @@ struct App {
 App app;
 
 void logBootReport(const char* stage) {
-  Serial.printf("[tandem] %s: version %s, heap free %u, largest %u, min %u, flash writes refused %u\n", stage,
-                kFirmwareVersion, static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
-                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
-                static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
-                static_cast<unsigned>(refusedFlashWrites()));
+  Serial.printf(
+      "[tandem] %s: version %s, heap free %u, largest %u, min %u, flash writes refused %u, formats refused %u\n",
+      stage, kFirmwareVersion, static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(refusedFlashWrites()), static_cast<unsigned>(refusedFormats()));
 }
 
 bool isFile(const std::string& path) {
