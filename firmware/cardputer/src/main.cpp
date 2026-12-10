@@ -59,6 +59,12 @@ constexpr int kLoraNss = 5;
 // 10 MHz rather than M5Stack's example 25 MHz: the Cap adds load to the shared
 // lines and content files are small, so speed buys little [HW: confirm].
 constexpr std::uint32_t kSdHz = 10'000'000;
+// Files open at once. The VFS allocates a FatFs file object per slot when it
+// mounts, each with a 4 KB buffer (FF_MAX_SS is 4096 in these libraries
+// because of the wear-levelling sector size). The game never has more than
+// one file open; two leaves a margin and saves about 12 KB against
+// Arduino's default of 5 (ESP-IDF v5.5.5 vfs_fat.c, ffconf.h).
+constexpr std::uint8_t kSdMaxOpenFiles = 2;
 
 constexpr const char* kMountPoint = "/sd";
 constexpr const char* kTandemRoot = "/sd/tandem";
@@ -115,7 +121,7 @@ bool mountSd() {
     return true;
   }
   // No format on failure: a card that won't mount is reported, never wiped.
-  app.sdMounted = SD.begin(kSdCs, SPI, kSdHz, kMountPoint, 4, false);
+  app.sdMounted = SD.begin(kSdCs, SPI, kSdHz, kMountPoint, kSdMaxOpenFiles, false);
   return app.sdMounted;
 }
 
