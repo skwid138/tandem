@@ -16,8 +16,10 @@ From the repository root, so the defaults (`content`, `saves`, `out`) resolve th
 build/platform/desktop/tandem-sim
 build/platform/desktop/tandem-sim --roles archivist,gardener
 build/platform/desktop/tandem-sim --role gardener --scale 4
-build/platform/desktop/tandem-sim --content private/content --adventure mygame --saves private/saves
+build/platform/desktop/tandem-sim --content private/adventures --adventure mygame --saves private/saves
 ```
+
+Personal adventures live in `private/adventures/` (git-ignored), as [docs/authoring.md](../../docs/authoring.md) describes.
 
 | Option | Default | Meaning |
 |---|---|---|
@@ -32,7 +34,7 @@ build/platform/desktop/tandem-sim --content private/content --adventure mygame -
 
 Without `--role` or `--roles`, both views start on the game's role selection screen. Any option's value can also be given as `--option=value`. `saves/` and `out/` are git-ignored.
 
-**Saves:** each view is a separate device with its own saves directory, as each Cardputer has its own SD card. Two views never share save files, even when both play the same role. A single `--role` view is player 1, so it continues player 1's saves.
+**Saves:** each view is a separate device with its own saves directory, as each Cardputer has its own SD card. Two views never share save files, even when both play the same role. Inside it, the engine keeps each role's two save slots in `<adventure id>/slot0/<role>.sav` and `slot1/<role>.sav`, so player 1's are under `<saves>/p1/<adventure id>/`. A single `--role` view is player 1, so it continues player 1's saves.
 
 ## Controls
 
@@ -47,7 +49,7 @@ Game keys go to the **active** view, which has the bright frame:
 | Escape | Escape |
 | Tab | Tab |
 
-Characters outside printable ASCII (accented letters, emoji) are ignored, because the device's keyboard and font have none. Keys held with Ctrl, Alt or Cmd never reach a game.
+Characters outside printable ASCII (accented letters, emoji) are ignored, because the device's keyboard and font have none. Keys held with Ctrl, Alt or Cmd never reach a game. What each key does in the game is the engine's business (see the key table in [docs/authoring.md](../../docs/authoring.md)); notably, **Escape on a scene or an ending opens the in-game menu**: Continue, Restart this role, and Choose another role when the view has no fixed role.
 
 Simulator controls use keys the game never sees:
 
@@ -56,13 +58,13 @@ Simulator controls use keys the game never sees:
 | F1 / F2, or a click | make the left / right view active |
 | F5 | reload the active view's content files, keeping its state where it still fits |
 | Shift+F5 | reload both views' content |
-| F6 | reset the active view's role: starts over and **discards its saved progress** |
+| F6 | reset the active view's role: starts over and **discards its saved progress**. The log says `progress reset`, or `reset failed: old progress may return` when the fresh state couldn't be saved (or no role is loaded yet) |
 | F12 | save a native 240 × 135 PNG of each view, named `<date>-<time>-<n>-<player>-<role>.png` |
 | Ctrl+Q, or closing the window | quit |
 
 On a Mac keyboard, hold fn for the F-keys unless they are set to work as standard function keys. Holding a simulator key does not repeat it.
 
-The window title shows each player's role and which view is active.
+The window title shows each player's role and which view is active. Log lines on stderr and the title quote role ids, so control and bidirectional formatting characters in them are shown as escapes (`\x1b`, `\u202e`), never raw.
 
 ## Exit codes
 
@@ -75,7 +77,7 @@ The window title shows each player's role and which view is active.
 
 ## Tests
 
-`ctest` runs `tandem_sim_tests` (option parsing, key mapping, layout math), `tandem_sim_sdl_tests` (the simulator itself under SDL's dummy video driver: view switching, the composite's pixels against each game's frame, the highlight, screenshots, quitting, and presenting only on change), two smoke runs of the real binary (`tandem_sim_smoke_*`, with `SDL_VIDEODRIVER=dummy` and `--frames`), and its exit codes. To run a smoke test by hand without a window:
+`ctest` runs `tandem_sim_tests` (option parsing, key mapping, present pacing, layout math), `tandem_sim_sdl_tests` (the simulator itself under SDL's dummy video driver: view switching, the composite's pixels against each game's frame, the highlight, screenshots, quitting, the F6 log, escaped log lines, presenting only on change and the present cap), two smoke runs of the real binary (`tandem_sim_smoke_*`, with `SDL_VIDEODRIVER=dummy` and `--frames`), and its exit codes. To run a smoke test by hand without a window:
 
 ```sh
 SDL_VIDEODRIVER=dummy build/platform/desktop/tandem-sim --frames 10
@@ -83,6 +85,7 @@ SDL_VIDEODRIVER=dummy build/platform/desktop/tandem-sim --frames 10
 
 ## Design
 
-- Each frame, the simulator waits up to 16 ms for input, passes keys to the active game, calls `Game::tick` on every game with the real elapsed milliseconds, renders a game only when `Game::needsRender()` says so, and presents the window only when a game or the highlight changed.
+- Each frame, the simulator waits up to 16 ms for input, passes keys to the active game, and calls `Game::tick` on every game with the real elapsed milliseconds.
+- **Present cap:** the window is presented only when a game's `needsRender()` is true or the highlight changed, and at most about 30 times a second: presents are at least 33 ms apart (`PresentPacer`, `present_pacer.hpp`). While the typewriter reveals text a game asks for a frame every few milliseconds; presenting each one would mirror one display push per character on the device. A game renders only when its frame is about to be presented, so its `needsRender()` stays true in between and the latest state is what is shown. When changes stop, whatever is still pending is presented as soon as the 33 ms are up; the loop sleeps exactly until then.
 - Frames upload as `SDL_PIXELFORMAT_RGB565` textures, the engine's own format, so there is no conversion, and the renderer scales by whole pixels only (`SDL_RenderSetIntegerScale`), so pixels stay sharp on high-density displays.
-- Pure logic lives in small units with host tests: `sim_options` (arguments, per-player saves roots, screenshot names), `key_mapping` (SDL keys to `KeyEvent`s and simulator commands) and `view_layout` (window and view rectangles, click hit-testing). `simulator` holds the SDL code.
+- Pure logic lives in small units with host tests: `sim_options` (arguments, per-player saves roots, screenshot names), `key_mapping` (SDL keys to `KeyEvent`s and simulator commands), `present_pacer` (the present cap) and `view_layout` (window and view rectangles, click hit-testing). `simulator` holds the SDL code.

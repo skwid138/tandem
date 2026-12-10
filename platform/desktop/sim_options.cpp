@@ -27,14 +27,19 @@ Options (an option's value may also be given as --option=value):
 
 Controls:
   Game keys go to the active view: printable characters, arrows, Enter,
-  Backspace, Escape and Tab. Simulator keys:
+  Backspace, Escape (on a scene: the game's menu) and Tab. Simulator keys:
   F1 / F2         make the left / right view active (or click a view)
   F5              reload the active view's content (Shift+F5: both views)
   F6              reset the active view's role: discards its saved progress
+                  (logs "progress reset", or "reset failed: old progress may
+                  return" if the fresh state couldn't be saved)
   F12             save a PNG screenshot of each view
   Ctrl+Q          quit (closing the window also quits)
   On a Mac keyboard, hold fn for F-keys unless they are set as standard
   function keys.
+
+The window is presented at most about 30 times a second (33 ms apart), like
+the device's display pushes; the last change is always shown.
 
 Exit codes:
   0  success
