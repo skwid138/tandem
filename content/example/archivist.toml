@@ -1,16 +1,15 @@
 # The Archivist's world. Placeholder content.
 #
-# Needs from the Gardener: the cabinet code (the greenhouse tray numbers).
-# Gives to the Gardener: the lock word (the botany book) and which tray to
-# water (the note in the cabinet).
-
-[items.brass_key]
-name = "Brass key"
-description = "Small and cold, stamped with a leaf."
+# The co-op chain alternates between the players:
+#   1. Archivist -> Gardener: the lock word (the botany book, FERN)
+#   2. Gardener -> Archivist: the cabinet code (the tray numbers, 4127)
+#   3. Archivist -> Gardener: the watering order (the note in the cabinet, 3 1 4)
+#   4. Gardener -> Archivist: the drawer word (the tag on the new shoot, ROOTS)
+# Neither player can finish alone, and both endings arrive together.
 
 [items.note]
 name = "Folded note"
-description = "In neat green ink: Water only the third tray. The others are resting."
+description = "In neat green ink: Water the trays in this order: 3, 1, 4. Never the second."
 
 [scenes.reading_room]
 title = "Reading Room"
@@ -18,7 +17,8 @@ text = """
 Lamplight pools on a long oak table. Against the wall stands a cabinet
 with four brass dials, each painted with a tiny green leaf.
 
-Beneath the table, a small desk drawer has a brass keyhole.
+Beneath the table, a small desk drawer is held shut by a lock with five
+letter wheels.
 """
 
 [[scenes.reading_room.details]]
@@ -32,18 +32,27 @@ prompt = "Four dials. Enter four digits."
 answers = ["4127"]
 max_length = 4
 clue = "gardener:greenhouse"
-wrong_text = "The dials click, but the door holds."
+wrong_text = """
+The dials click, but the door holds. The little painted leaves make you
+think of the greenhouse.
+"""
 text = """
-The last dial clicks into place and the door swings open. Inside lie
-a brass key and a folded note.
+The last dial clicks into place and the door swings open. Inside lies a
+folded note. It reads: Water the trays in this order: 3, 1, 4. Never the
+second.
 """
 set = ["cabinet_open"]
-give = ["brass_key", "note"]
+give = ["note"]
 
 [[scenes.reading_room.actions]]
-label = "Unlock the desk drawer"
-show_if = ["has:brass_key"]
-take = ["brass_key"]
+label = "Try the drawer's letter wheels"
+prompt = "Five letter wheels. Enter a word."
+answers = ["ROOTS"]
+max_length = 5
+clue = "gardener:bloom"
+wrong_text = """
+The wheels spin back. Whatever the word is, it hasn't grown yet.
+"""
 goto = "drawer"
 
 [[scenes.reading_room.actions]]
@@ -77,8 +86,8 @@ goto = "reading_room"
 title = "The Drawer"
 ending = true
 text = """
-The key turns. Inside the drawer is a seed packet, labelled in your
-own handwriting.
+The wheels settle on ROOTS and the drawer slides open. Inside is a seed
+packet, labelled in your own handwriting.
 
 You know exactly where it belongs.
 
