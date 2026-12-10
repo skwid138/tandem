@@ -111,7 +111,7 @@ give = ["brass_key"]
 
 **Matching answers.** The engine uppercases the typed text and the accepted answers, and removes all whitespace from both, before comparing them. So `fern`, `FERN` and ` f e r n ` all match `"FERN"`. Punctuation counts. Answers must be printable ASCII, because the player types them on the keyboard. The only whitespace allowed is the ordinary space, and a non-breaking space is an error. The typographic conversions under [Text](#text) don't apply to answers.
 
-**`max_length`** limits the characters other than spaces. The input line always accepts spaces, up to 32 characters in total. So `answers = ["NEW YORK"]` works with `max_length = 7`. The validator reports an answer longer than its `max_length`.
+**`max_length`** limits the characters other than spaces. The input line always accepts spaces, up to 32 characters in total. So `answers = ["NEW YORK"]` works with `max_length = 7`. An answer longer than its `max_length`, or longer than 32 characters including spaces, can never be typed, and the validator reports it as an error.
 
 **Wrong answers** show `wrong_text` and change nothing. Players can try again as often as they like.
 
@@ -168,7 +168,17 @@ The device has little memory: parsing a file needs several times its size in RAM
 | each role file | 24 KB (24,576 bytes), about 4,000 words |
 | `walkthrough.toml` | 64 KB (desktop only) |
 
-Arrays and inline tables can be nested at most 4 deep. The format never needs more than 3, and the limit protects the device's small stack from hostile files. These limits may be raised once they are measured on the device [HW].
+**Nesting and counts.** The engine also refuses a file that nests deeper than the format ever needs. That is 6 levels as the parser counts them, where table headers and each dotted-key part are levels, so `[[scenes.x.actions]]` with `show_if` is already 6. It also refuses a file with more keys, tables and values in total than:
+
+| File | Keys, tables and values |
+|---|---|
+| `adventure.toml` | 512 |
+| each role file | 1,536 |
+| `walkthrough.toml` | 8,192 |
+
+Real content uses about 30 per KB, so a 24 KB role file stays well under its budget. These limits protect the device's small stack and memory from hostile files, which would otherwise need 24–35 times their size in RAM. They may be raised once they are measured on the device [HW].
+
+**TOML version.** Write TOML 1.0. The engine's parser also accepts TOML 1.1 syntax, but the validator reads 1.0 only, so 1.1-only syntax (for example, newlines inside inline tables) fails validation.
 
 **Adventure ids:** saves are kept per adventure `id`. So two adventures with the same `id` share saves and overwrite each other's progress. Give every adventure its own `id`; the validator warns about the example's `id` used anywhere else.
 
@@ -206,11 +216,11 @@ The steps run in order, in the scene the player is in at that point:
 | `{ choose = "<label>" }` | An action with this label is visible, and the step chooses it. |
 | `{ choose = "<label>", answer = "<text>" }` | The action is a prompt, and the step types the answer, which the engine must accept. |
 | `{ choose = "<label>", answer = "<text>", wrong = true }` | The engine must reject the answer, and nothing may change. |
-| `{ hidden = "<label>" }` | No visible action has this label. Use it to prove that a lock holds until its puzzle is solved. |
+| `{ hidden = "<label>" }` | No visible action has this label, although some action in the role does (so a typo cannot make the check pass). Use it to prove that a lock holds until its puzzle is solved. |
 
 - `steps` and `end_scene` are required for each role in the walkthrough, and `end_scene` must be an ending. A role without a section is reported as skipped, not as a failure.
 - Labels are compared as displayed, after the character conversions, so a curly apostrophe matches a straight one.
-- An answer has to be typeable: printable ASCII, within the action's `max_length`.
+- An answer has to be typeable: printable ASCII, within the action's `max_length` and 32 characters in total, even with `wrong = true`.
 - `flags` and `items` must name flags that the content sets and items it declares.
 - [`content/example/walkthrough.toml`](../content/example/walkthrough.toml) is the complete, working example.
 
