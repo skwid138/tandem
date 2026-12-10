@@ -14,6 +14,9 @@ from .toml_io import load_toml
 
 SUPPORTED_FORMAT = 1
 DEFAULT_TEXT_SPEED = 60
+TITLE_LIMIT = 38
+ROLE_NAME_LIMIT = 30
+ROLE_DESCRIPTION_LIMIT = 160
 
 _ADVENTURE_KEYS = ("format", "id", "title", "text_speed", "roles")
 _ROLE_ENTRY_KEYS = ("id", "name", "description", "start", "file")
@@ -85,7 +88,7 @@ def _check_header(adventure: dict[str, Any], reader: Reader) -> None:
     ident = reader.string(adventure, "id", "", required=True, displayed=False)
     if ident is not None:
         reader.identifier(ident, "id", "The adventure id")
-    reader.string(adventure, "title", "", required=True)
+    reader.string(adventure, "title", "", required=True, max_len=TITLE_LIMIT)
     reader.integer(adventure, "text_speed", "", minimum=0)
 
 
@@ -94,8 +97,8 @@ def _load_role(
 ) -> Role | None:
     reader.check_keys(entry, _ROLE_ENTRY_KEYS, where)
     role_id = reader.string(entry, "id", where, required=True, displayed=False)
-    name = reader.string(entry, "name", where, required=True)
-    reader.string(entry, "description", where, required=True)
+    name = reader.string(entry, "name", where, required=True, max_len=ROLE_NAME_LIMIT)
+    reader.string(entry, "description", where, required=True, max_len=ROLE_DESCRIPTION_LIMIT)
     start = reader.string(entry, "start", where, required=True, displayed=False)
     file = reader.string(entry, "file", where, required=True, displayed=False)
     if start is not None:
@@ -132,8 +135,17 @@ def _load_role(
     data = load_toml(root / file, file, reader.sink)
     if data is None:
         return unavailable
-    items, scenes = parse_role_file(data, file, Reader(reader.sink, file))
-    return Role(role_id, name or role_id, file, start or "", join(where, "start"), scenes, items)
+    items, scenes, item_texts = parse_role_file(data, file, Reader(reader.sink, file))
+    return Role(
+        role_id,
+        name or role_id,
+        file,
+        start or "",
+        join(where, "start"),
+        scenes,
+        items,
+        item_texts=item_texts,
+    )
 
 
 def _warn_unlisted_files(root: Path, roles: dict[str, Role], reader: Reader) -> None:

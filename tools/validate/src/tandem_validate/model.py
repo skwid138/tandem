@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from . import rules
 from .reader import Condition
 
 
@@ -62,3 +63,18 @@ class Role:
     # False when the role is listed but its file is missing or unparseable: the role is still
     # known, but checks that need its contents are skipped.
     loaded: bool = True
+    item_texts: dict[str, list[str]] = field(default_factory=dict)
+
+
+def parse_clue(clue: str) -> tuple[str, str, str] | None:
+    """Split a clue into (role, kind, id) with kind "scene" or "item"; None if malformed."""
+    parts = clue.split(":")
+    if len(parts) == 2:
+        role, kind, target = parts[0], "scene", parts[1]
+    elif len(parts) == 3 and parts[1] == "item":
+        role, kind, target = parts[0], "item", parts[2]
+    else:
+        return None
+    if not rules.is_identifier(role) or not rules.is_identifier(target):
+        return None
+    return role, kind, target
