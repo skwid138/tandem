@@ -3,7 +3,6 @@
 // pattern and ignores input. The engine-core branch replaces this file.
 
 #include "tandem/game.hpp"
-#include "tandem/walkthrough.hpp"
 
 namespace tandem {
 
@@ -40,13 +39,6 @@ GameSnapshot Game::snapshot() const {
   s.screen = "error";
   s.error = "engine not implemented yet";
   return s;
-}
-
-WalkthroughResult runWalkthrough(Storage& /*content*/, const std::string& /*adventureDir*/,
-                                 const std::string& /*roleId*/) {
-  WalkthroughResult r;
-  r.message = "engine not implemented yet";
-  return r;
 }
 
 }  // namespace tandem
