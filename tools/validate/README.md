@@ -108,7 +108,7 @@ Errors make the adventure invalid. Warnings do not.
 | `length-exceeded` | error | Over the limit, measured after the character conversions: adventure title 38, role name 30, role description 160, scene title 38, action label 36, prompt 120, item name 30 |
 | `adventure-id-example` | warning | The id `example` outside a `content/example` directory (saves are keyed by id) |
 | `role-duplicate` | error | Two roles share an id |
-| `role-file-path` | error | A role `file` breaks the engine's rule: no `/`, `\`, `:`, no leading `.`, printable ASCII, not too long, not `adventure.toml` or `walkthrough.toml` |
+| `role-file-path` | error | A role `file` breaks the engine's rule: no `/`, `\`, `:`, no leading `.`, printable ASCII, not `adventure.toml` or `walkthrough.toml`; also a name over 255 characters, the storage's limit (the engine has no length rule of its own, so its read fails), or a path the OS refuses as too long |
 | `role-file-missing` | error | A role's file does not exist |
 | `ref-missing-scene` | error | `start`, `goto`, `clue` or `end_scene` names a scene that does not exist |
 | `ref-missing-item` | error | `take`, `give`, `has:`, an item `clue` or a walkthrough `items` entry names an undeclared item |
