@@ -675,6 +675,16 @@ TEST_CASE("only an explicit reset writes over unavailable slots, and only once b
     REQUIRE(decodeSaveRecord(card.files[kSlot1], "mini", "solo", r));
     CHECK(r.sequence == 4);  // after the newest record, as reset() numbers it
   }
+  SUBCASE("on readable slots a failed second write still counts, as in reset()") {
+    FaultyStorage storage(card);
+    SaveSlots slots(storage);
+    PortableState loaded;
+    REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
+    storage.fault = {2, 5, false, false, false};
+    CHECK(slots.resetDespiteUnreadable(stepState(0)));
+    CHECK(slots.isFor("mini", "solo"));
+    CHECK(slots.save(stepState(6)));
+  }
 }
 
 TEST_CASE("slot reads are capped at the record limit, and save never writes more") {

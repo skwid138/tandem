@@ -551,6 +551,15 @@ TEST_CASE("the menu on an unreadable-saves error offers no other role, and a con
   press(g, Key::Escape);
   // Choosing another role here would drop any progress held only in memory.
   CHECK(g.screenText().rfind("Menu\n1. Continue\n2. Restart this role\n\n", 0) == 0);
+  press(g, Key::Escape);
+  // A retry that now fails on the content shows a content error: no menu.
+  content.files["example/archivist.toml"] = "x = [";
+  press(g, Key::Enter);
+  REQUIRE(onError(g));
+  CHECK(g.snapshot().error.find("example/archivist.toml") == 0);
+  press(g, Key::Escape);
+  CHECK(onError(g));
+  CHECK(g.screenText().find("Esc: menu") == std::string::npos);
 
   MemoryStorage broken = miniContent("format = 2\n");
   MemoryStorage none;
