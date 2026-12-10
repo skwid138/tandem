@@ -40,7 +40,13 @@ The game is standalone firmware. It must build and run without any firmware swit
   - Launcher slot plan;
   - image header fields;
   - toolchain and library pins, and a reproducibility check;
-  - a hazard-symbol audit (no OTA, NVS-write, flash-write, flash-filesystem, Wi-Fi or Bluetooth symbols);
+  - a hazard-symbol audit:
+    - no flash write or erase function is linked: not the public API, not the ROM routines, and not the driver layer outside the libraries that own it;
+    - every remaining internal write path is wrapped by a refusing stub;
+    - SD formatting is refused;
+    - no OTA, flash-filesystem, Preferences, EEPROM, Wi-Fi or Bluetooth code is linked.
+
+    NVS setter symbols pulled in by a library are allowed only while unreachable, and NVS is never initialized. Every gate is proven by a deliberately broken build that must fail;
   - version `X.Y.Z+g<commit>`, shown on screen and on serial.
 
   Content and saves are versioned separately on the SD card, so a content update never changes the firmware digest.
