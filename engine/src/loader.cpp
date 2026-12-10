@@ -69,6 +69,64 @@ std::string untypeableReason(const std::string& answer, std::size_t maxLength) {
   return "";
 }
 
+std::size_t countTomlValues(std::string_view s, std::size_t limit) {
+  std::size_t count = 0;
+  std::size_t i = 0;
+  const std::size_t n = s.size();
+  // Skips a run of `quote` characters starting at i; returns its length.
+  auto run = [&](char quote) {
+    std::size_t k = 0;
+    while (i + k < n && s[i + k] == quote) {
+      ++k;
+    }
+    return k;
+  };
+  while (i < n && count <= limit) {
+    const char c = s[i];
+    if (c == '#') {
+      while (i < n && s[i] != '\n') {
+        ++i;
+      }
+    } else if (c == '"' || c == '\'') {
+      const bool basic = c == '"';
+      const std::size_t opening = run(c);
+      if (opening >= 3) {
+        // Multi-line: ends at the next run of three or more quotes (up to
+        // two of which may be content). Backslash escapes in basic strings.
+        i += 3;
+        while (i < n) {
+          if (basic && s[i] == '\\') {
+            i += 2;
+          } else if (s[i] == c) {
+            const std::size_t k = run(c);
+            i += k;
+            if (k >= 3) {
+              break;
+            }
+          } else {
+            ++i;
+          }
+        }
+      } else if (opening == 2) {
+        i += 2;  // an empty string
+      } else {
+        // Single-line: ends at the closing quote or, as an error, the line.
+        ++i;
+        while (i < n && s[i] != c && s[i] != '\n') {
+          i += basic && s[i] == '\\' ? 2 : 1;
+        }
+        ++i;
+      }
+    } else {
+      if (c == '=' || c == '[' || c == '{' || c == ',') {
+        ++count;
+      }
+      ++i;
+    }
+  }
+  return count;
+}
+
 std::string contentPath(const std::string& dir, const std::string& file) {
   std::string path = dir;
   while (!path.empty() && path.back() == '/') {
@@ -143,7 +201,7 @@ class Ctx {
 // Reads and parses one file of at most `limit` bytes (`kind` names the file
 // in the message). The returned tree is dropped by the caller as soon as the
 // model is built.
-bool readAndParse(Storage& storage, Ctx& c, std::size_t limit, const char* kind,
+bool readAndParse(Storage& storage, Ctx& c, std::size_t limit, std::size_t maxValues, const char* kind,
                   std::optional<toml::parse_result>& out, ReadResult::Status* status = nullptr) {
   ReadResult text = storage.read(c.file(), limit);
   if (status != nullptr) {
@@ -159,6 +217,12 @@ bool readAndParse(Storage& storage, Ctx& c, std::size_t limit, const char* kind,
                     "the file is larger than " + std::to_string(limit) + " bytes, the limit for " + kind);
     case ReadResult::Status::Failed:
       return c.fail(nullptr, "", "the file can't be read");
+  }
+  // Bound the parse tree before building it (see kMaxRoleValues).
+  if (countTomlValues(text.data, maxValues) > maxValues) {
+    return c.fail(nullptr, "",
+                  "the file has more than " + std::to_string(maxValues) +
+                      " keys, tables and values, the limit for " + kind);
   }
   out.emplace(toml::parse(std::string_view(text.data)));
   if (!*out) {
@@ -618,7 +682,7 @@ bool loadAdventure(Storage& storage, const std::string& dir, Adventure& out, std
   out.dir = dir;
   Ctx c(contentPath(dir, "adventure.toml"), error);
   std::optional<toml::parse_result> parsed;
-  if (!readAndParse(storage, c, kMaxAdventureFileBytes, "adventure.toml", parsed)) {
+  if (!readAndParse(storage, c, kMaxAdventureFileBytes, kMaxAdventureValues, "adventure.toml", parsed)) {
     return false;
   }
   const toml::table& root = parsed->table();
@@ -698,7 +762,7 @@ bool loadRole(Storage& storage, const Adventure& adventure, const RoleInfo& info
   out = RoleContent{};
   Ctx c(contentPath(adventure.dir, info.file), error);
   std::optional<toml::parse_result> parsed;
-  if (!readAndParse(storage, c, kMaxRoleFileBytes, "a role file", parsed)) {
+  if (!readAndParse(storage, c, kMaxRoleFileBytes, kMaxRoleValues, "a role file", parsed)) {
     return false;
   }
   const toml::table& root = parsed->table();
@@ -782,7 +846,8 @@ WalkthroughLoad loadWalkthrough(Storage& storage, const std::string& dir, const 
   Ctx c(contentPath(dir, "walkthrough.toml"), error);
   std::optional<toml::parse_result> parsed;
   ReadResult::Status status = ReadResult::Status::Failed;
-  if (!readAndParse(storage, c, kMaxWalkthroughFileBytes, "walkthrough.toml", parsed, &status)) {
+  if (!readAndParse(storage, c, kMaxWalkthroughFileBytes, kMaxWalkthroughValues, "walkthrough.toml", parsed,
+                    &status)) {
     // The walkthrough is optional: no file means nothing to run.
     return status == ReadResult::Status::Missing ? WalkthroughLoad::Skipped : WalkthroughLoad::Failed;
   }

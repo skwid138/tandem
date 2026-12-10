@@ -40,6 +40,17 @@ inline constexpr std::size_t kMaxAdventureFileBytes = 8192;
 inline constexpr std::size_t kMaxRoleFileBytes = 24576;
 inline constexpr std::size_t kMaxWalkthroughFileBytes = 65536;
 
+// How many keys, tables and array values a file may hold, counted before
+// parsing (countTomlValues). The parse tree costs about 6x a realistic
+// file's size, but up to 35x for a file of tiny values (`k=1` lines, long
+// arrays): 830 KB for 24 KB on the desktop (review round 1, S2). Realistic
+// role files hold 24-30 of these per KB, so a full 24 KB file needs about
+// 700; the budget allows twice that and caps a hostile file's parse near a
+// realistic file's. [HW: confirm against the device's heap.]
+inline constexpr std::size_t kMaxAdventureValues = 512;
+inline constexpr std::size_t kMaxRoleValues = 1536;
+inline constexpr std::size_t kMaxWalkthroughValues = 8192;
+
 struct Condition {
   enum class Kind : std::uint8_t { Flag, Item };
   Kind kind = Kind::Flag;

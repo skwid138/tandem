@@ -7,6 +7,7 @@
 
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "content.hpp"
@@ -17,6 +18,12 @@ namespace tandem::detail {
 // Why `answer` can't be typed at a prompt with `maxLength`, or "" if it can.
 // Shared by the loader (accepted answers) and the walkthrough (its answers).
 std::string untypeableReason(const std::string& answer, std::size_t maxLength);
+
+// An upper estimate of the values a TOML document creates: every '=', '[',
+// '{' and ',' outside strings and comments. Stops counting past `limit`.
+// toml++ stops at its first syntax error, so where this lexer and TOML
+// disagree on a malformed file, the parse ends there anyway.
+std::size_t countTomlValues(std::string_view text, std::size_t limit);
 
 // "<dir>/<file>", or just the file when dir is empty.
 std::string contentPath(const std::string& dir, const std::string& file);

@@ -37,6 +37,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_game.cpp
     tests/test_persistence.cpp
     tests/test_allocation.cpp
+    tests/test_toml_hardening.cpp
   )
   # The tests exercise the facade and, for the pure modules (text rules,
   # layout, save records), their internal headers in src/.
@@ -51,6 +52,19 @@ if(TANDEM_BUILD_TESTS)
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
   )
   add_test(NAME tandem_engine_tests COMMAND tandem_engine_tests)
+
+  # Seeded fuzz smoke test over mutated copies of content/example: must not
+  # crash. Run the binary by hand with more iterations for a deeper search.
+  add_executable(tandem_engine_fuzz tests/fuzz_smoke.cpp)
+  target_include_directories(tandem_engine_fuzz PRIVATE src)
+  target_link_libraries(tandem_engine_fuzz PRIVATE tandem_host)
+  target_compile_definitions(tandem_engine_fuzz PRIVATE
+    TANDEM_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../content"
+  )
+  target_compile_options(tandem_engine_fuzz PRIVATE
+    -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
+  )
+  add_test(NAME tandem_engine_fuzz_smoke COMMAND tandem_engine_fuzz 3000 20261210)
 
   # The committed glyph table must match what the generator makes from the
   # vendored BDF (engine/font/PROVENANCE.md).
