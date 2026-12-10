@@ -67,9 +67,12 @@ constexpr std::uint32_t kSdHz = 10'000'000;
 // Arduino's default of 5 (ESP-IDF v5.5.5 vfs_fat.c, ffconf.h).
 constexpr std::uint8_t kSdMaxOpenFiles = 2;
 
+// Storage roots below the mount point. SdStorage creates any missing
+// directory from just below "/sd" down, so a card needs only the content.
 constexpr const char* kMountPoint = "/sd";
-constexpr const char* kContentRoot = "/sd/tandem/adventures";
-constexpr const char* kSavesRoot = "/sd/tandem/saves";
+constexpr const char* kContentRoot = "tandem/adventures";
+constexpr const char* kSavesRoot = "tandem/saves";
+constexpr const char* kDiagSavesRoot = "tandem/saves/_diag";  // no adventure id starts with '_'
 constexpr const char* kAdventureDir = TANDEM_ADVENTURE_DIR;
 
 constexpr int kKeyColumns = 14;
@@ -150,12 +153,13 @@ std::string heapLine(const char* what, std::size_t before, std::size_t after, st
 // would, and reports time, heap and stack. Saves are read from a separate
 // root, so the player's slots are never touched.
 void measureContentLoad() {
-  const std::string adventureFile = std::string(kContentRoot) + "/" + kAdventureDir + "/adventure.toml";
+  const std::string adventureFile =
+      std::string(kMountPoint) + "/" + kContentRoot + "/" + kAdventureDir + "/adventure.toml";
   if (!isFile(adventureFile)) {
     app.diagReport += "no adventure: load not measured\n";
     return;
   }
-  SdStorage diagSaves(std::string(kSavesRoot) + "/_diag");
+  SdStorage diagSaves(kMountPoint, kDiagSavesRoot);
   std::vector<std::string> roles;
   std::string error;
   std::size_t before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
@@ -203,8 +207,8 @@ void drawTestPattern(tandem::Framebuffer& f) {
 // measurement, frame timing, then a screen that shows every KeyEvent. The
 // test pattern stays on screen until the first key.
 void startDiag() {
-  app.content = std::make_unique<SdStorage>(kContentRoot);
-  SdStorage selfTest(std::string(kSavesRoot) + "/_diag");
+  app.content = std::make_unique<SdStorage>(kMountPoint, kContentRoot);
+  SdStorage selfTest(kMountPoint, kDiagSavesRoot);
   app.diagReport = runSdSelfTest(selfTest);
   measureContentLoad();
   drawTestPattern(*app.frame);
@@ -242,7 +246,8 @@ void startGame() {
   startDiag();
   return;
 #endif
-  const std::string adventureFile = std::string(kContentRoot) + "/" + kAdventureDir + "/adventure.toml";
+  const std::string adventureFile =
+      std::string(kMountPoint) + "/" + kContentRoot + "/" + kAdventureDir + "/adventure.toml";
   if (!isFile(adventureFile)) {
     // A pulled card also lands here: retrying remounts it.
     SD.end();
@@ -253,8 +258,8 @@ void startGame() {
     return;
   }
 
-  app.content = std::make_unique<SdStorage>(kContentRoot);
-  app.saves = std::make_unique<SdStorage>(kSavesRoot);
+  app.content = std::make_unique<SdStorage>(kMountPoint, kContentRoot);
+  app.saves = std::make_unique<SdStorage>(kMountPoint, kSavesRoot);
 
   tandem::Game::Options options;
   options.adventureDir = kAdventureDir;
