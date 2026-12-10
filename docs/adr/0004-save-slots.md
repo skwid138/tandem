@@ -11,7 +11,7 @@ The usual desktop pattern, writing a temporary file and renaming it over the old
 
 ## Decision
 
-- Each role has two slot files, `<adventure>/<role>.0.sav` and `.1.sav`, relative to the saves `Storage` root. The platform chooses that root: `/tandem/saves` on the SD card, and one directory per simulated player on the desktop.
+- Each role has two slot files, `<adventure>/slot0/<role>.sav` and `<adventure>/slot1/<role>.sav`, relative to the saves `Storage` root. The platform chooses that root: `/tandem/saves` on the SD card, and one directory per simulated player on the desktop. The slots sit in separate directories, so their directory entries never share a FAT sector. A torn write of that sector, while a file is closed, then can't damage both slots at once [I; ESP-IDF v5.5.5 FatFs source, embedded research].
 - A save record is text: a format line, a sequence number, the adventure and role, the scene, the flags and the items, then a CRC-32 over everything before it.
 - **Saving** overwrites the slot that does *not* hold the newest valid record, with the sequence number one higher.
 - **Loading** reads both slots, keeps those that parse, have a matching CRC, a known format and the right adventure and role, and uses the one with the higher sequence. If neither is valid, the role starts fresh, and the screen says so if a save file existed.
@@ -28,3 +28,7 @@ The usual desktop pattern, writing a temporary file and renaming it over the old
 - Host tests inject torn writes, failed writes, corrupt and truncated reads, and missing slots through a `Storage` wrapper.
 - **Residual risk [?]:** a power cut during a FAT metadata update (directory entry, FAT table) can damage more than the file being written, and SD cards don't promise that a sector write is atomic. Two slots don't fully protect against that. For a short game the worst case, losing progress, is acceptable. It is documented here, not engineered away.
 - Desktop test results are evidence about the logic, not about SD-card durability. That needs physical validation [HW].
+- **FAT facts (ESP-IDF v5.5.5 source, embedded research) [V]:**
+  - `f_rename` fails with `FR_EXIST` (`EEXIST`) when the target exists and unlinks nothing, so rename-over-existing is unavailable on the device.
+  - Opening with `O_TRUNC` frees the old clusters at once.
+  - `fsync` and close write the data, then the directory entry, then wait for the card.
