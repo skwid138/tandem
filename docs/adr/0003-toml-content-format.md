@@ -24,4 +24,7 @@ TOML 1.0, as specified in [`docs/content-format.md`](../content-format.md). The 
 - Authors edit text files, and the simulator can reload them without a build step.
 - Game rules exist only in the C++ engine. The validator checks structure and references and does not play the game. Progression is tested by running walkthroughs through the engine.
 - Every check in the validator duplicates the spec, not the engine's logic. Where both must agree (text normalization, identifier syntax), the spec is the single source and both sides test it.
+- **Review (2026-12-10):**
+  - Parsing needs about 6.5–8× the file's size in heap on the desktop, and about 1 KB of stack per nesting level.
+  - toml++ v3.4.0 asserts on some malformed inputs. So the format sets file-size and nesting limits (content-format.md, "Size limits"), and toml++ is configured for the device (charconv number parsing, a small nesting cap).
 - toml++ adds flash size and parse-time RAM on the device. If the measured cost is too high, the fallback is the host-compiled pack. Only the engine's loader changes, and the authoring format stays the same.

@@ -5,13 +5,25 @@
 // screen: "<file>, line <n>: <where>: <problem>" (the line and the location
 // when known). Nothing here throws or aborts.
 
+#include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "content.hpp"
 #include "tandem/storage.hpp"
 
 namespace tandem::detail {
+
+// Why `answer` can't be typed at a prompt with `maxLength`, or "" if it can.
+// Shared by the loader (accepted answers) and the walkthrough (its answers).
+std::string untypeableReason(const std::string& answer, std::size_t maxLength);
+
+// An upper estimate of the values a TOML document creates: every '=', '[',
+// '{' and ',' outside strings and comments. Stops counting past `limit`.
+// toml++ stops at its first syntax error, so where this lexer and TOML
+// disagree on a malformed file, the parse ends there anyway.
+std::size_t countTomlValues(std::string_view text, std::size_t limit);
 
 // "<dir>/<file>", or just the file when dir is empty.
 std::string contentPath(const std::string& dir, const std::string& file);
@@ -23,10 +35,15 @@ bool loadAdventure(Storage& storage, const std::string& dir, Adventure& out, std
 bool loadRole(Storage& storage, const Adventure& adventure, const RoleInfo& role, RoleContent& out,
               std::string& error);
 
+// One walkthrough step (spec, "walkthrough.toml"): choose an action, maybe
+// with an answer that must be accepted or, with `wrong`, rejected; or check
+// that a label is hidden.
 struct WalkthroughStep {
-  std::string choose;
+  bool hidden = false;  // { hidden = label }
+  std::string label;    // as written; compared in display form
   bool hasAnswer = false;
   std::string answer;
+  bool wrong = false;
 };
 
 struct WalkthroughSpec {
@@ -36,8 +53,15 @@ struct WalkthroughSpec {
   std::vector<std::string> items;
 };
 
-// Reads one role's part of <dir>/walkthrough.toml.
-bool loadWalkthrough(Storage& storage, const std::string& dir, const std::string& roleId, WalkthroughSpec& out,
-                     std::string& error);
+enum class WalkthroughLoad {
+  Loaded,
+  Skipped,  // no walkthrough.toml, or no section for this role: not a failure
+  Failed,   // `error` says why
+};
+
+// Reads one role's part of <dir>/walkthrough.toml. On Skipped, `error` says
+// what was missing.
+WalkthroughLoad loadWalkthrough(Storage& storage, const std::string& dir, const std::string& roleId,
+                                WalkthroughSpec& out, std::string& error);
 
 }  // namespace tandem::detail

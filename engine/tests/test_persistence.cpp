@@ -23,7 +23,7 @@ struct Step {
   const char* answer;  // nullptr: not a prompt
 };
 
-// The archivist's walkthrough as a player would key it in, wrong answer
+// The archivist's walkthrough as a player would key it in, wrong answers
 // included: five state-changing actions, so five saves.
 const std::vector<Step> kArchivist = {
     {"Walk to the stacks", nullptr},
@@ -31,7 +31,8 @@ const std::vector<Step> kArchivist = {
     {"Return to the reading room", nullptr},
     {"Try the cabinet dials", "1234"},
     {"Try the cabinet dials", "4127"},
-    {"Unlock the desk drawer", nullptr},
+    {"Try the drawer's letter wheels", "seeds"},
+    {"Try the drawer's letter wheels", "roots"},
 };
 
 const Game::Options kOptions{"example", "archivist"};
@@ -73,7 +74,7 @@ void play(Game& g, const FaultyStorage* storage) {
   }
 }
 
-std::string slot(int n) { return "example/archivist." + std::to_string(n) + ".sav"; }
+std::string slot(int n) { return "example/slot" + std::to_string(n) + "/archivist.sav"; }
 
 // A clean run: the state after each save, and each save's record.
 struct History {
@@ -196,7 +197,7 @@ TEST_CASE("corrupt, truncated, garbage or unreadable slots at start") {
   }
   // Save 5 is in slot 0, save 4 in slot 1.
   const std::string newest = slot(0);
-  using Filter = std::function<std::optional<std::string>(const std::string&, const std::optional<std::string>&)>;
+  using Filter = std::function<ReadResult(const std::string&, const ReadResult&)>;
   struct Case {
     const char* name;
     Filter filter;
@@ -205,30 +206,30 @@ TEST_CASE("corrupt, truncated, garbage or unreadable slots at start") {
   };
   const Case cases[] = {
       {"newest truncated",
-       [&](const std::string& p, const std::optional<std::string>& d) {
-         return p == newest && d ? std::optional<std::string>(d->substr(0, d->size() - 1)) : d;
+       [&](const std::string& p, const ReadResult& d) {
+         return p == newest && d.ok() ? okRead(d.data.substr(0, d.data.size() - 1)) : d;
        },
        4, "scene"},
       {"newest has a flipped bit",
-       [&](const std::string& p, const std::optional<std::string>& d) {
-         if (p != newest || !d) {
+       [&](const std::string& p, const ReadResult& d) {
+         if (p != newest || !d.ok()) {
            return d;
          }
-         std::string x = *d;
+         std::string x = d.data;
          x[40] = static_cast<char>(x[40] ^ 0x04);
-         return std::optional<std::string>(x);
+         return okRead(x);
        },
        4, "scene"},
       {"newest unreadable",
-       [&](const std::string& p, const std::optional<std::string>& d) { return p == newest ? std::nullopt : d; }, 4,
-       "scene"},
-      {"both garbage",
-       [&](const std::string&, const std::optional<std::string>&) {
-         return std::optional<std::string>(std::string("\x89PNG\r\n\x1a\n", 8));
+       [&](const std::string& p, const ReadResult& d) {
+         return p == newest ? statusRead(ReadResult::Status::Failed) : d;
        },
-       0, "message"},
-      {"both missing", [&](const std::string&, const std::optional<std::string>&) { return std::nullopt; }, 0,
-       "scene"},
+       4, "scene"},
+      {"both garbage",
+       [&](const std::string&, const ReadResult&) { return okRead(std::string("\x89PNG\r\n\x1a\n", 8)); }, 0,
+       "message"},
+      {"both missing", [&](const std::string&, const ReadResult&) { return statusRead(ReadResult::Status::Missing); },
+       0, "scene"},
   };
   for (const Case& c : cases) {
     CAPTURE(c.name);
@@ -250,7 +251,7 @@ TEST_CASE("another role's, another adventure's or a newer format's record is not
   const std::string archivistRecord = card.files[slot(0)];
 
   SUBCASE("copied to the other role's slot") {
-    card.files["example/gardener.0.sav"] = archivistRecord;
+    card.files["example/slot0/gardener.sav"] = archivistRecord;
     Game gardener(content, card, Game::Options{"example", "gardener"});
     CHECK(gardener.snapshot().sceneId == "potting_shed");
     CHECK(gardener.snapshot().screen == "message");  // a file existed: say so
@@ -258,7 +259,7 @@ TEST_CASE("another role's, another adventure's or a newer format's record is not
   SUBCASE("the adventure was renamed") {
     content.files["example/adventure.toml"] =
         replaced(content.files["example/adventure.toml"], "id = \"example\"", "id = \"renamed\"");
-    card.files["renamed/archivist.0.sav"] = archivistRecord;
+    card.files["renamed/slot0/archivist.sav"] = archivistRecord;
     Game g(content, card, kOptions);
     CHECK(g.snapshot().sceneId == "reading_room");
   }
@@ -285,7 +286,7 @@ TEST_CASE("a save from different content: unknown items dropped, flags kept, a l
   }
   std::string role = content.files["example/archivist.toml"];
   role = replaced(role, "[items.note]", "[items.letter]");
-  role = replaced(role, "give = [\"brass_key\", \"note\"]", "give = [\"brass_key\", \"letter\"]");
+  role = replaced(role, "give = [\"note\"]", "give = [\"letter\"]");
   role = replaced(role, "[scenes.drawer]", "[scenes.desk]");
   role = replaced(role, "goto = \"drawer\"", "goto = \"desk\"");
   role = replaced(role, "show_if = [\"read_botany\"]", "show_if = [\"read_ferns\"]");
@@ -301,4 +302,128 @@ TEST_CASE("a save from different content: unknown items dropped, flags kept, a l
   Game again(content, card, kOptions);
   CHECK(again.snapshot().flags == std::vector<std::string>{"cabinet_open", "read_botany"});
   CHECK(again.snapshot().sceneId == "stacks");
+}
+
+// ---- reset and reload (review round 1, T3/T4) --------------------------------
+
+namespace {
+State freshArchivist() { return State{"reading_room", {}, {}}; }
+}  // namespace
+
+TEST_CASE("a reset that can't be saved is refused: nothing changes, and the screen says so") {
+  MemoryStorage content = exampleContent();
+  MemoryStorage card;
+  FaultyStorage storage(card);
+  Game g(content, storage, kOptions);
+  REQUIRE(chooseAction(g, "Walk to the stacks"));
+  REQUIRE(chooseAction(g, "Open the botany book"));
+  const State before = stateOf(g);
+  storage.failAllWrites = true;
+  CHECK_FALSE(g.resetProgress());
+  CHECK(stateOf(g) == before);
+  CHECK(g.snapshot().screen == "message");
+  g.tick(1000000);
+  CHECK(flatText(g).find("Couldn't start over: the saves couldn't be changed. Your progress is as it was.") !=
+        std::string::npos);
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().sceneId == "stacks");
+  Game resumed(content, card, kOptions);
+  CHECK(stateOf(resumed) == before);
+}
+
+TEST_CASE("a reset whose second write fails has still started over for good") {
+  MemoryStorage content = exampleContent();
+  MemoryStorage card;
+  FaultyStorage storage(card);
+  Game g(content, storage, kOptions);
+  REQUIRE(chooseAction(g, "Walk to the stacks"));
+  REQUIRE(chooseAction(g, "Open the botany book"));
+  storage.fault = {storage.writes + 2, 10, false, false, false};
+  CHECK(g.resetProgress());
+  CHECK(stateOf(g) == freshArchivist());
+  Game resumed(content, card, kOptions);
+  CHECK(stateOf(resumed) == freshArchivist());
+}
+
+TEST_CASE("a reset after a failed reload resets the saves and forgets the kept progress") {
+  MemoryStorage content = exampleContent();
+  MemoryStorage card;
+  Game g(content, card, kOptions);
+  REQUIRE(chooseAction(g, "Walk to the stacks"));
+  REQUIRE(chooseAction(g, "Open the botany book"));
+  const std::string good = content.files["example/archivist.toml"];
+  content.files["example/archivist.toml"] = "broken = [";
+  g.reloadContent();
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.resetProgress());
+  CHECK(flatText(g).find("This role will start over once its content loads.") != std::string::npos);
+  {
+    Game other(content, card, kOptions);  // the card already says so
+    CHECK(other.snapshot().screen == "error");
+  }
+  content.files["example/archivist.toml"] = good;
+  g.reloadContent();
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(stateOf(g) == freshArchivist());
+  Game resumed(content, card, kOptions);
+  CHECK(stateOf(resumed) == freshArchivist());
+}
+
+TEST_CASE("a reset while adventure.toml is broken is refused visibly, and the progress survives") {
+  MemoryStorage content = exampleContent();
+  MemoryStorage card;
+  Game g(content, card, kOptions);
+  REQUIRE(chooseAction(g, "Walk to the stacks"));
+  const State before = stateOf(g);
+  const std::string good = content.files["example/adventure.toml"];
+  content.files["example/adventure.toml"] = "format = 1\nid = [";
+  g.reloadContent();
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK_FALSE(g.resetProgress());
+  CHECK(flatText(g).find("Can't start over until adventure.toml loads") != std::string::npos);
+  content.files["example/adventure.toml"] = good;
+  g.reloadContent();
+  CHECK(stateOf(g) == before);
+}
+
+TEST_CASE("reload keeps the save bookkeeping, so a flaky read then can't redirect the next save") {
+  MemoryStorage content = exampleContent();
+  MemoryStorage card;
+  FaultyStorage storage(card);
+  Game g(content, storage, kOptions);
+  REQUIRE(chooseAction(g, "Walk to the stacks"));  // save 1: slot 0, verified
+  const State good = stateOf(g);
+  storage.fault = {storage.writes + 1, 10, false, false, false};
+  REQUIRE(chooseAction(g, "Open the botany book"));  // save 2 tears in slot 1; play goes on
+  // While the content reloads, the card returns garbage for slot 0. Had the
+  // slots been re-read, slot 0 would look lost and become the next target.
+  storage.readFilter = [](const std::string& p, const ReadResult& d) {
+    return p == slot(0) ? okRead("garbage") : d;
+  };
+  g.reloadContent();
+  storage.readFilter = nullptr;
+  storage.fault = {storage.writes + 1, 10, false, false, true};
+  REQUIRE(chooseAction(g, "Return to the reading room"));  // goes to slot 1, tears, power off
+  Game resumed(content, card, kOptions);
+  CHECK(stateOf(resumed) == good);
+}
+
+TEST_CASE("reload opens the new slots when the adventure id changed") {
+  MemoryStorage content = exampleContent();
+  MemoryStorage card;
+  Game g(content, card, kOptions);
+  REQUIRE(chooseAction(g, "Walk to the stacks"));
+  detail::PortableState there;
+  there.scene = "reading_room";
+  card.files["renamed/slot0/archivist.sav"] = detail::encodeSaveRecord(7, "renamed", "archivist", there);
+  content.files["example/adventure.toml"] =
+      replaced(content.files["example/adventure.toml"], "id = \"example\"", "id = \"renamed\"");
+  g.reloadContent();
+  CHECK(g.snapshot().sceneId == "stacks");  // the state in memory is kept
+  REQUIRE(chooseAction(g, "Open the botany book"));
+  detail::SaveRecord r;
+  REQUIRE(card.files.count("renamed/slot1/archivist.sav") == 1);
+  REQUIRE(detail::decodeSaveRecord(card.files["renamed/slot1/archivist.sav"], "renamed", "archivist", r));
+  CHECK(r.sequence == 8);
 }

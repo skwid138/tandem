@@ -1,8 +1,5 @@
-# The Gardener's world. Placeholder content.
-#
-# Needs from the Archivist: the lock word (the botany book) and which tray
-# to water (the note in the cabinet).
-# Gives to the Archivist: the cabinet code (the tray numbers).
+# The Gardener's world. Placeholder content. The co-op chain is described at
+# the top of archivist.toml.
 
 [items.watering_can]
 name = "Watering can"
@@ -32,7 +29,10 @@ prompt = "Four letter wheels. Enter a word."
 answers = ["FERN"]
 max_length = 4
 clue = "archivist:stacks"
-wrong_text = "The wheels spin back. The door stays shut."
+wrong_text = """
+The wheels spin back. A leaf is scratched into the lock's brass. Someone
+with books about plants might know the word.
+"""
 text = "The lock falls open with a soft click."
 set = ["greenhouse_open"]
 
@@ -46,27 +46,21 @@ title = "Greenhouse"
 text = """
 Warm, wet air. Four seed trays sit in a row, each with a number chalked
 on its rim. Left to right they read: 4, 1, 2, 7.
+
+The soil in every tray is dry.
 """
 
 [[scenes.greenhouse.actions]]
-label = "Water the first tray"
+label = "Water the trays"
 show_if = ["has:watering_can"]
-text = "The soil darkens. Nothing else happens."
-
-[[scenes.greenhouse.actions]]
-label = "Water the second tray"
-show_if = ["has:watering_can"]
-text = "The soil darkens. Nothing else happens."
-
-[[scenes.greenhouse.actions]]
-label = "Water the third tray"
-show_if = ["has:watering_can"]
+prompt = "Which trays, in what order? Type their positions, such as 1 2 3."
+answers = ["314"]
+max_length = 4
+clue = "archivist:item:note"
+wrong_text = """
+The soil darkens, then dries again at once. There must be a right order.
+"""
 goto = "bloom"
-
-[[scenes.greenhouse.actions]]
-label = "Water the fourth tray"
-show_if = ["has:watering_can"]
-text = "The soil darkens. Nothing else happens."
 
 [[scenes.greenhouse.actions]]
 label = "Return to the shed"
@@ -76,8 +70,9 @@ goto = "potting_shed"
 title = "First Light"
 ending = true
 text = """
-Water soaks into the third tray. For a moment, nothing. Then a single
-green shoot unfurls, and another, until the tray is full of tiny leaves.
+Water soaks into the third tray, then the first, then the fourth. For a
+moment, nothing. Then a single green shoot unfurls, with a paper tag tied
+to it. The tag reads: ROOTS.
 
 The Gardener's story ends here.
 """

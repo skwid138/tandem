@@ -1,4 +1,4 @@
-add_library(tandem_engine
+set(TANDEM_ENGINE_SOURCES
   src/framebuffer.cpp
   src/game.cpp
   src/text.cpp
@@ -12,17 +12,35 @@ add_library(tandem_engine
   src/draw.cpp
   src/keys.cpp
 )
+# The engine must build for the ESP32 too: no exceptions, strict warnings.
+set(TANDEM_ENGINE_FLAGS
+  -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
+  -fno-exceptions
+)
+
+add_library(tandem_engine ${TANDEM_ENGINE_SOURCES})
 target_include_directories(tandem_engine PUBLIC include PRIVATE src)
 # toml++ is an implementation detail: no public header includes it, and the
 # engine compiles it in its own configuration (src/toml_config.hpp). Linking it
 # privately keeps a consumer from mixing that with a header-only build.
 target_link_libraries(tandem_engine PRIVATE tomlplusplus)
 target_compile_features(tandem_engine PUBLIC cxx_std_17)
-# The engine must build for the ESP32 too: no exceptions, strict warnings.
-target_compile_options(tandem_engine PRIVATE
-  -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
-  -fno-exceptions
+target_compile_options(tandem_engine PRIVATE ${TANDEM_ENGINE_FLAGS})
+
+# The firmware builds the engine as the Arduino framework's C++20 (forcing
+# gnu++17 there drags Matter, Bluetooth and Wi-Fi into the link through
+# precompiled std::string code), while the desktop builds C++17. Compiling the
+# same sources once more as C++20, with the same flags, makes every desktop
+# build catch code that only breaks under C++20. Nothing links these objects.
+add_library(tandem_engine_cxx20_check OBJECT ${TANDEM_ENGINE_SOURCES})
+target_include_directories(tandem_engine_cxx20_check PRIVATE include src)
+target_link_libraries(tandem_engine_cxx20_check PRIVATE tomlplusplus)
+set_target_properties(tandem_engine_cxx20_check PROPERTIES
+  CXX_STANDARD 20
+  CXX_STANDARD_REQUIRED ON
+  CXX_EXTENSIONS OFF
 )
+target_compile_options(tandem_engine_cxx20_check PRIVATE ${TANDEM_ENGINE_FLAGS})
 
 if(TANDEM_BUILD_TESTS)
   add_executable(tandem_engine_tests
@@ -37,6 +55,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_game.cpp
     tests/test_persistence.cpp
     tests/test_allocation.cpp
+    tests/test_toml_hardening.cpp
   )
   # The tests exercise the facade and, for the pure modules (text rules,
   # layout, save records), their internal headers in src/.
@@ -51,6 +70,19 @@ if(TANDEM_BUILD_TESTS)
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
   )
   add_test(NAME tandem_engine_tests COMMAND tandem_engine_tests)
+
+  # Seeded fuzz smoke test over mutated copies of content/example: must not
+  # crash. Run the binary by hand with more iterations for a deeper search.
+  add_executable(tandem_engine_fuzz tests/fuzz_smoke.cpp)
+  target_include_directories(tandem_engine_fuzz PRIVATE src)
+  target_link_libraries(tandem_engine_fuzz PRIVATE tandem_host)
+  target_compile_definitions(tandem_engine_fuzz PRIVATE
+    TANDEM_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../content"
+  )
+  target_compile_options(tandem_engine_fuzz PRIVATE
+    -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
+  )
+  add_test(NAME tandem_engine_fuzz_smoke COMMAND tandem_engine_fuzz 3000 20261210)
 
   # The committed glyph table must match what the generator makes from the
   # vendored BDF (engine/font/PROVENANCE.md).

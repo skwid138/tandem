@@ -12,19 +12,25 @@ struct Binding {
   std::uint8_t number;  // for Command::Pick
 };
 
-// Every key binding. PROVISIONAL until the Cardputer keyboard is verified
-// (docs/keyboard.md, embedded work): change a row here and its hint below.
+// Every key binding: change a row here and its hint below.
 //
-// On the Cardputer the arrows are printed on ';' (up) and '.' (down) and need
-// Fn; outside text entry the bare keys work as well, so scrolling is one key.
+// The Cardputer (M5Cardputer 1.2.0, docs/keyboard.md) has arrows and Escape
+// only with Fn: Fn+; up, Fn+. down, Fn+, left, Fn+/ right, Fn+` Escape.
+// Outside text entry the bare keys work too, so moving, paging and the menu
+// need one key each. In text entry they type.
 constexpr Binding kBindings[] = {
     {InputMode::Navigate, Key::Enter, 0, Command::Confirm, 0},
     {InputMode::Navigate, Key::Escape, 0, Command::Back, 0},
+    {InputMode::Navigate, Key::Character, '`', Command::Back, 0},
     {InputMode::Navigate, Key::Backspace, 0, Command::Back, 0},
     {InputMode::Navigate, Key::Up, 0, Command::Up, 0},
     {InputMode::Navigate, Key::Down, 0, Command::Down, 0},
+    {InputMode::Navigate, Key::Left, 0, Command::PageUp, 0},
+    {InputMode::Navigate, Key::Right, 0, Command::PageDown, 0},
     {InputMode::Navigate, Key::Character, ';', Command::Up, 0},
     {InputMode::Navigate, Key::Character, '.', Command::Down, 0},
+    {InputMode::Navigate, Key::Character, ',', Command::PageUp, 0},
+    {InputMode::Navigate, Key::Character, '/', Command::PageDown, 0},
     {InputMode::Navigate, Key::Character, 'i', Command::Inventory, 0},
     {InputMode::Navigate, Key::Character, 'I', Command::Inventory, 0},
     {InputMode::Navigate, Key::Character, '1', Command::Pick, 1},
@@ -42,6 +48,8 @@ constexpr Binding kBindings[] = {
     {InputMode::TextEntry, Key::Backspace, 0, Command::Erase, 0},
     {InputMode::TextEntry, Key::Up, 0, Command::Up, 0},
     {InputMode::TextEntry, Key::Down, 0, Command::Down, 0},
+    {InputMode::TextEntry, Key::Left, 0, Command::PageUp, 0},
+    {InputMode::TextEntry, Key::Right, 0, Command::PageDown, 0},
 };
 
 }  // namespace
@@ -61,14 +69,18 @@ Command commandFor(InputMode mode, const KeyEvent& event, std::uint8_t& number) 
 }
 
 namespace hints {
+// "Esc" is Escape or the bare ` key; ";/." are the keys printed with the
+// up and down arrows.
 const char* const kTitle = "1-9 or ;/. and Enter: choose a role";
-const char* const kScene = "Enter: actions  i: items  ;/.: scroll";
+const char* const kScene = "Enter: act  i: items  Esc: menu  ;/.";
 const char* const kActions = "1-9/Enter: choose  Esc: back  i: items";
 const char* const kPrompt = "Enter: try it  Esc: cancel";
 const char* const kMessage = "Any key: continue";
 const char* const kInventory = "Esc: back  ;/.: scroll";
-const char* const kEnding = "The end.  i: items  ;/.: scroll";
-const char* const kError = "Fix the content, then reload.";
+const char* const kEnding = "The end.  i: items  Esc: menu";
+const char* const kError = "Fix the content files, then restart.";
+const char* const kMenu = "1-9/Enter: choose  Esc: back";
+const char* const kConfirm = "Enter: start over  Esc: keep playing";
 const char* const kRevealing = "Any key: show all";
 const char* const kSaveFailed = "Saving failed! Progress may be lost.";
 }  // namespace hints

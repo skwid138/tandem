@@ -65,10 +65,30 @@ MUTANTS = [
      "  if (!lines.field(\"role\", v) || v != roleId) {",
      "  (void)roleId;\n  if (!lines.field(\"role\", v)) {",
      "role not checked"),
-    ("M10", "engine/src/save.cpp",
-     "  if (!back || *back != record) {",
-     "  if (false) {",
-     "write not verified by reading it back"),
+    ("M10a", "engine/src/save.cpp",
+     "  if (!back.ok()) {\n    return false;\n  }",
+     "  if (false) {\n    return false;\n  }",
+     "read-back status ignored (a failed read trusted)"),
+    ("M10b", "engine/src/save.cpp",
+     "  if (!decodeSaveRecord(back.data, adventureId_, roleId_, check) || check.sequence != sequence ||",
+     "  if ((decodeSaveRecord(back.data, adventureId_, roleId_, check), false) || check.sequence != sequence ||",
+     "read-back decode result ignored"),
+    ("M10c", "engine/src/save.cpp",
+     "check) || check.sequence != sequence ||",
+     "check) ||",
+     "read-back sequence not compared"),
+    ("M10d", "engine/src/save.cpp",
+     "      check.state.scene != canonical.scene || check.state.flags != canonical.flags ||",
+     "      check.state.flags != canonical.flags ||",
+     "read-back scene not compared"),
+    ("M10e", "engine/src/save.cpp",
+     "      check.state.scene != canonical.scene || check.state.flags != canonical.flags ||",
+     "      check.state.scene != canonical.scene ||",
+     "read-back flags not compared"),
+    ("M10f", "engine/src/save.cpp",
+     "      check.state.items != canonical.items) {",
+     "      false) {",
+     "read-back items not compared"),
     ("M11", "engine/src/save.cpp",
      "  if (!storage_.write(path, record)) {\n    return false;",
      "  if (!storage_.write(path, record)) {\n    newestSlot_ = target;\n    newestSequence_ = sequence;\n    return false;",
@@ -81,10 +101,14 @@ MUTANTS = [
      "!parseNames(v, record.state.items) || !lines.atEnd()) {",
      "!parseNames(v, record.state.items)) {",
      "trailing lines accepted"),
-    ("M14", "engine/src/save.cpp",
-     "bool SaveSlots::reset(const PortableState& fresh) { return save(fresh) && save(fresh); }",
-     "bool SaveSlots::reset(const PortableState& fresh) { return save(fresh); }",
-     "reset leaves the old progress in one slot"),
+    ("M14a", "engine/src/save.cpp",
+     "  save(fresh);\n  return true;\n}",
+     "  return true;\n}",
+     "reset leaves the old progress in the other slot"),
+    ("M14b", "engine/src/save.cpp",
+     "  save(fresh);\n  return true;\n}",
+     "  return save(fresh);\n}",
+     "reset reports failure although the fresh state is the newest"),
     ("M15", "engine/src/save.cpp",
      "  return anyFile ? Found::Unreadable : Found::Nothing;",
      "  (void)anyFile;\n  return Found::Nothing;",
@@ -105,6 +129,38 @@ MUTANTS = [
      "  const int target = newestSlot_ < 0 ? 0 : 1 - newestSlot_;",
      "  const int target = newestSlot_ < 0 ? 1 : 1 - newestSlot_;",
      "the first save goes to slot 1"),
+    ("M21", "engine/src/save.cpp",
+     "    if (v > (kMaxSequence - digit) / 10) {\n      return false;  // would overflow\n    }\n",
+     "",
+     "sequence overflow not detected"),
+    ("M22", "engine/src/save.cpp",
+     "  if (s.empty() || s[0] == '0') {",
+     "  if (s.empty()) {",
+     "non-canonical sequence (leading zero, zero) accepted"),
+    ("M23", "engine/src/save.cpp",
+     "    if (!out.empty() && !(out.back() < name)) {",
+     "    if (false) {",
+     "unsorted or repeated flags and items accepted"),
+    ("M24", "engine/src/save.cpp",
+     "  if (newestSlot_ >= 0 && newestSequence_ == kMaxSequence) {",
+     "  if (false) {",
+     "save after the largest sequence writes a record that can't load"),
+    ("M25", "engine/src/save.cpp",
+     "    std::sort(list->begin(), list->end());\n",
+     "",
+     "save writes lists in the order given"),
+    ("M26", "engine/src/game.cpp",
+     "    // whatever the card returns now (review round 1, T4).\n    if (!slots.isFor(adventure.id, info.id)) {",
+     "    // whatever the card returns now (review round 1, T4).\n    if (true) {",
+     "reload re-reads the slots and drops the bookkeeping"),
+    ("M27", "engine/src/game.cpp",
+     "      if (!slots.reset(toPortable(role, fresh))) {",
+     "      if ((slots.reset(toPortable(role, fresh)), false)) {",
+     "a reset that wasn't saved still starts over in memory"),
+    ("M28", "engine/src/game.cpp",
+     "    if (done) {\n      carried.reset();\n    }",
+     "    (void)done;",
+     "a reset after a failed reload keeps the old progress in memory"),
     ("M18", "engine/src/save.cpp",
      "  if (!lines.field(\"seq\", v) || !parseSequence(v, record.sequence)) {\n    return false;\n  }",
      "  if (!lines.field(\"seq\", v)) {\n    return false;\n  }\n  if (!parseSequence(v, record.sequence)) {\n    record.sequence = 0;\n  }",
@@ -112,11 +168,15 @@ MUTANTS = [
 ]
 
 # Mutants shown to be equivalent (no input can tell them apart), with why.
-# None so far. M12 looked equivalent (a record without its final newline
-# also fails the CRC line's length check) but isn't: a final newline
-# replaced by another byte leaves a well-formed CRC line, and the
-# single-byte-change test catches it.
-EQUIVALENT: dict[str, str] = {}
+# M12 looked equivalent once (a record without its final newline also fails
+# the CRC line's length check) but isn't: a final newline replaced by another
+# byte leaves a well-formed CRC line, and the single-byte-change test
+# catches it.
+EQUIVALENT: dict[str, str] = {
+    "M10b": "decodeSaveRecord leaves `check` untouched when it fails, so its "
+            "sequence stays 0, and the sequence comparison rejects it: the "
+            "encoder never writes sequence 0.",
+}
 
 
 def run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:

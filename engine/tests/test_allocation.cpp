@@ -108,7 +108,8 @@ TEST_CASE("a look action allocates nothing; a state change does (its save record
               press(game, Key::Enter);
               game.handleKey(characterKey('1'));  // Look
               game.render(f);
-              press(game, Key::Enter);  // back to the menu
+              press(game, Key::Enter);  // back to the scene
+              press(game, Key::Enter);  // and its actions
             },
             g, frame) == 0);
   // The positive control: the counter does see the engine allocate.

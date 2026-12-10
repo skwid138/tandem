@@ -15,16 +15,34 @@
 
 namespace tandem::test {
 
-// Storage in a map: path -> bytes.
+inline ReadResult okRead(std::string data) {
+  ReadResult r;
+  r.status = ReadResult::Status::Ok;
+  r.data = std::move(data);
+  return r;
+}
+
+inline ReadResult statusRead(ReadResult::Status status) {
+  ReadResult r;
+  r.status = status;
+  return r;
+}
+
+// Storage in a map: path -> bytes. Honours the size limit like a backend
+// must: an oversized file is TooLarge and nothing is returned.
 class MemoryStorage : public Storage {
  public:
-  std::optional<std::string> read(const std::string& path) override {
+  ReadResult read(const std::string& path, std::size_t maxBytes) override {
     ++reads;
+    lastMaxBytes = maxBytes;
     const auto it = files.find(path);
     if (it == files.end()) {
-      return std::nullopt;
+      return statusRead(ReadResult::Status::Missing);
     }
-    return it->second;
+    if (it->second.size() > maxBytes) {
+      return statusRead(ReadResult::Status::TooLarge);
+    }
+    return okRead(it->second);
   }
 
   bool write(const std::string& path, const std::string& data) override {
@@ -36,6 +54,7 @@ class MemoryStorage : public Storage {
   std::map<std::string, std::string> files;
   int reads = 0;
   int writes = 0;
+  std::size_t lastMaxBytes = 0;
 };
 
 // Wraps a MemoryStorage and injects the failures ADR-0004 has to survive.
@@ -55,11 +74,11 @@ class FaultyStorage : public Storage {
     bool powerOff = false;       // everything fails afterwards
   };
 
-  std::optional<std::string> read(const std::string& path) override {
+  ReadResult read(const std::string& path, std::size_t maxBytes) override {
     if (poweredOff) {
-      return std::nullopt;
+      return statusRead(ReadResult::Status::Failed);
     }
-    std::optional<std::string> data = backing_.read(path);
+    ReadResult data = backing_.read(path, maxBytes);
     if (readFilter) {
       data = readFilter(path, data);
     }
@@ -91,7 +110,7 @@ class FaultyStorage : public Storage {
   bool poweredOff = false;
   int writes = 0;
   // Changes what a read returns (a flaky card), without changing the file.
-  std::function<std::optional<std::string>(const std::string&, const std::optional<std::string>&)> readFilter;
+  std::function<ReadResult(const std::string&, const ReadResult&)> readFilter;
 
  private:
   MemoryStorage& backing_;
@@ -164,7 +183,7 @@ inline MemoryStorage exampleContent() {
   MemoryStorage s;
   for (const char* f : {"adventure.toml", "archivist.toml", "gardener.toml", "walkthrough.toml"}) {
     const std::string path = std::string("example/") + f;
-    s.files[path] = disk.read(path).value_or("");
+    s.files[path] = disk.read(path, 1 << 20).data;
   }
   return s;
 }
@@ -185,6 +204,20 @@ inline std::string bodyRow(const Game& g, int row) {
   }
   const std::size_t end = text.find('\n', start);
   return text.substr(start, end - start);
+}
+
+// The whole screen as one line of words, so a search doesn't depend on
+// where the text wraps.
+inline std::string flatText(const Game& g) {
+  std::string out;
+  for (char c : g.screenText()) {
+    const char d = c == '\n' ? ' ' : c;
+    if (d == ' ' && (out.empty() || out.back() == ' ')) {
+      continue;
+    }
+    out.push_back(d);
+  }
+  return out;
 }
 
 // The menu number of an action on the actions screen, or 0.

@@ -14,8 +14,8 @@ tandem-headless play --content <root> --adventure <dir> --role <id>
 tandem-headless -h | --help
 ```
 
-- **`walkthrough`** plays `<dir>/walkthrough.toml` for one role, or for every role listed in `<dir>/adventure.toml` in file order, and reports each result. It uses no saves.
-- **`play`** starts one role, feeds it a key script and reports the final game snapshot (`tandem::GameSnapshot`). Without `--saves`, saves go to a temporary directory that is removed afterwards, so every run starts fresh. `--screenshots-dir` writes `step-0000.png` before the first step and `step-NNNN.png` after each step. `--screenshot` writes the final frame.
+- **`walkthrough`** plays `<dir>/walkthrough.toml` for one role, or for every role in `<dir>/adventure.toml` in file order, and reports each result. The engine lists the roles (`tandem::adventureRoleIds`); the runner never parses content itself. A role without a section in `walkthrough.toml` (or with no `walkthrough.toml` at all) is **skipped**: it reports `"skipped": true` with the engine's message, and that is not a failure. Walkthroughs use no saves.
+- **`play`** starts one role, feeds it a key script and reports the final game snapshot (`tandem::GameSnapshot`). Without `--saves`, saves go to a temporary directory that is removed afterwards, so every run starts fresh; with it, saves land in `<saves>/<adventure id>/slot0/` and `slot1/`. `--screenshots-dir` writes `step-0000.png` before the first step and `step-NNNN.png` after each step. `--screenshot` writes the final frame.
 
 Any option's value can also be given as `--option=value`.
 
@@ -33,19 +33,21 @@ Whitespace-separated words, parsed by `platform/host/key_script.hpp`:
 
 Double quotes group a word that contains spaces: `"type:two words"` and `type:"two words"` are the same. Inside quotes, `\"` is a quote and `\\` a backslash. Typed text must be printable ASCII. A malformed script is a usage error that names its line and column.
 
-The runner never advances the clock by itself, so runs are exact: add a `wait:` where an animation such as the typewriter reveal should finish.
+The runner never advances the clock by itself, so runs are exact: add a `wait:` where an animation such as the typewriter reveal should finish. Any key finishes a reveal and does nothing else, so a key pressed mid-reveal is spent on that.
+
+Escape on a scene or an ending opens the in-game menu (Continue, Restart this role, and Choose another role when the role wasn't fixed); the snapshot's `screen` is then `"menu"`. For example, `--keys 'wait:60000 esc'` ends on the menu.
 
 ## Output and exit codes
 
-Once the arguments are valid, the runner prints one JSON object on stdout with `"version": 1`, including on failure (with an `"error"` field). Logs and errors go to stderr.
+Once the arguments are valid, the runner prints one JSON object on stdout with `"version": 1`, including on failure (with an `"error"` field). Logs and errors go to stderr. Messages quote content (role ids, labels, the engine's errors), so control characters, invalid UTF-8 and bidirectional formatting characters in them are printed as escapes (`\x1b`, `\u202e`), never raw; JSON strings are escaped as JSON.
 
 | Code | Meaning |
 |---|---|
-| 0 | every walkthrough passed, or `play` ended on a non-error screen |
-| 1 | soft failure: a walkthrough failed, `play` ended on the engine's error screen, or `adventure.toml` does not parse or lists no roles |
+| 0 | no walkthrough failed (passed and skipped roles), or `play` ended on a non-error screen |
+| 1 | soft failure: a walkthrough failed, `play` ended on the engine's error screen, or the engine could not load the adventure to list its roles |
 | 2 | usage error, including a malformed key script (no JSON) |
 | 3 | missing dependency: reserved by the convention, never used (the runner has none) |
-| 5 | I/O failure: the content root, `adventure.toml` or the key file is unreadable, or a screenshot could not be written |
+| 5 | I/O failure: the content root or the key file is unreadable, or a screenshot could not be written |
 
 ## Examples
 
@@ -54,8 +56,8 @@ Run from the repository root (`zsh`-safe):
 ```sh
 build/platform/headless/tandem-headless walkthrough --content content --adventure example
 build/platform/headless/tandem-headless walkthrough --content content --adventure example --role gardener
-build/platform/headless/tandem-headless play --content content --adventure example --role archivist --keys 'wait:5000 type:1 enter' --screenshots-dir out/archivist
-build/platform/headless/tandem-headless play --content content --adventure example --role gardener --keys-file private/gardener.keys --screenshot out/gardener.png
+build/platform/headless/tandem-headless play --content content --adventure example --role archivist --keys 'wait:5000 enter' --screenshots-dir out/archivist
+build/platform/headless/tandem-headless play --content private/adventures --adventure mygame --role gardener --keys-file private/gardener.keys --screenshot out/gardener.png
 ```
 
 `walkthrough` prints, for example:
@@ -67,8 +69,8 @@ build/platform/headless/tandem-headless play --content content --adventure examp
   "adventure": "example",
   "ok": true,
   "roles": [
-    { "role": "archivist", "passed": true, "stepsRun": 6, "message": "" },
-    { "role": "gardener", "passed": true, "stepsRun": 6, "message": "" }
+    { "role": "archivist", "passed": true, "skipped": false, "stepsRun": 8, "message": "" },
+    { "role": "gardener", "passed": true, "skipped": false, "stepsRun": 7, "message": "" }
   ]
 }
 ```
@@ -77,4 +79,4 @@ build/platform/headless/tandem-headless play --content content --adventure examp
 
 ## Tests
 
-`ctest` runs the in-process CLI tests (`tandem_headless_tests`), end-to-end checks of the real binary's exit codes (`tandem_headless_cli_*`), and `tandem_headless_walkthrough_example`, which plays the reference adventure for both roles. That last one fails until the engine core replaces the placeholder `Game` (it then reports `engine not implemented yet` for each role and exits 1).
+`ctest` runs the in-process CLI tests (`tandem_headless_tests`: passed, failed and skipped roles, the menu, I/O failures, escaping), end-to-end checks of the real binary's exit codes (`tandem_headless_cli_*`), and `tandem_headless_walkthrough_example`, which plays the reference adventure for both roles, including its `hidden` and `wrong` steps.

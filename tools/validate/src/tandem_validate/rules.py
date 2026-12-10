@@ -54,9 +54,17 @@ def undisplayable_chars(text: str) -> list[tuple[str, int]]:
     return list(seen.items())
 
 
+def displayed(text: str) -> str:
+    """The text as shown: conversions applied, whitespace runs folded to one space, trimmed.
+
+    The engine compares labels in this form, so the validator must too.
+    """
+    return _WHITESPACE_RE.sub(" ", normalize_display(text)).strip()
+
+
 def displayed_length(text: str) -> int:
-    """Length on screen: after conversions, with whitespace runs folded to one space."""
-    return len(_WHITESPACE_RE.sub(" ", normalize_display(text)).strip())
+    """Length on screen, after conversions and folding."""
+    return len(displayed(text))
 
 
 def normalize_answer(text: str) -> str:

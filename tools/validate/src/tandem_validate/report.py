@@ -29,15 +29,25 @@ def render_json(adventure: str, findings: list[Finding]) -> str:
     return json.dumps(doc, indent=2) + "\n"
 
 
+def safe(text: str) -> str:
+    """Escape control and other non-printable characters so content cannot drive the terminal."""
+    return "".join(
+        ch
+        if ch.isprintable()
+        else (f"\\x{ord(ch):02x}" if ord(ch) < 0x100 else f"\\u{ord(ch):04x}")
+        for ch in text
+    )
+
+
 def render_text(adventure: str, findings: list[Finding]) -> str:
-    lines = [f"Adventure: {adventure}", ""]
+    lines = [f"Adventure: {safe(adventure)}", ""]
     for file, group in groupby(findings, key=lambda f: f.file):
-        lines.append(file)
+        lines.append(safe(file))
         for f in group:
-            where = f"line {f.line}, column {f.column}" if f.line is not None else f.location
+            where = f"line {f.line}, column {f.column}" if f.line is not None else f.where
             prefix = f"  {f.severity.upper():7} {f.code}"
-            lines.append(f"{prefix}  {where}" if where else prefix)
-            lines.append(f"          {f.message}")
+            lines.append(safe(f"{prefix}  {where}") if where else prefix)
+            lines.append(safe(f"          {f.message}"))
         lines.append("")
     errors, warnings = counts(findings)
     verdict = "VALID" if errors == 0 else "INVALID"

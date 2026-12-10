@@ -19,6 +19,7 @@
 // line. Flags and items are sorted identifiers; an empty list is the bare
 // key ("flags").
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -27,6 +28,10 @@
 #include "tandem/storage.hpp"
 
 namespace tandem::detail {
+
+// A save record is a few hundred bytes; anything bigger is not one of ours,
+// and reading it would only cost RAM. The encoder never writes more.
+inline constexpr std::size_t kMaxSaveRecordBytes = 4096;
 
 std::uint32_t crc32(std::string_view data);
 
@@ -43,8 +48,10 @@ struct SaveRecord {
 bool decodeSaveRecord(std::string_view data, std::string_view adventureId, std::string_view roleId,
                       SaveRecord& out);
 
-// "<adventure>/<role>.<slot>.sav", relative to the saves storage root, which
-// the platform chooses (ADR-0004).
+// "<adventure>/slot<n>/<role>.sav", relative to the saves storage root, which
+// the platform chooses (ADR-0004). The two slots live in separate
+// directories, so their FAT directory entries never share a sector: a torn
+// write of one directory sector can't take both slots.
 std::string slotPath(std::string_view adventureId, std::string_view roleId, int slot);
 
 // One role's two slots.
@@ -64,15 +71,21 @@ class SaveSlots {
   Found open(const std::string& adventureId, const std::string& roleId, PortableState& out);
 
   // Writes `state` to the slot that doesn't hold the newest known-good record,
-  // with the next sequence number, and reads it back to verify. On any
-  // failure the bookkeeping stays put, so a retry targets the same slot and
-  // the last good record is never the one overwritten.
+  // with the next sequence number, then reads it back, decodes it and
+  // compares it with what was saved. On any failure the bookkeeping stays
+  // put, so a retry targets the same slot and the last good record is never
+  // the one overwritten.
   bool save(const PortableState& state);
 
   // Discards progress: writes `fresh` to both slots, one after the other, so
   // no slot holds the old progress afterwards. A tear in either write leaves
-  // a valid record (the old progress or the fresh state).
+  // a valid record (the old progress or the fresh state). Returns true once
+  // the fresh state is the newest verified record: then the old progress
+  // can't return, even if the second write failed.
   bool reset(const PortableState& fresh);
+
+  // True if open() was last called for this adventure and role.
+  bool isFor(const std::string& adventureId, const std::string& roleId) const;
 
  private:
   Storage& storage_;

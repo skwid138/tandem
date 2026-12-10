@@ -62,10 +62,13 @@ class Reader:
             where = join(location, key)
             guess = self._suggest(key, allowed_set)
             hint = f" Did you mean '{guess}'?" if guess else ""
-            self.warn(
+            # An error, not a warning: a typo such as show-if would silently drop a condition
+            # (and so a lock). The engine rejects unknown keys too.
+            self.error(
                 "unknown-key",
                 where,
-                f"'{key}' is not a known setting here, so it is ignored.{hint}",
+                f"'{key}' is not a known setting here, and a misspelt setting is silently "
+                f"lost.{hint}",
             )
 
     @staticmethod

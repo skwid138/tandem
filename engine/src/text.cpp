@@ -175,13 +175,51 @@ std::string normalizeAnswer(std::string_view raw) {
   return out;
 }
 
-bool isTypeable(std::string_view s) {
-  for (char ch : s) {
-    if (!isAsciiSpace(ch) && (ch < 0x20 || ch > 0x7E)) {
-      return false;
+bool findUntypeable(std::string_view s, std::uint32_t& codePoint) {
+  for (std::size_t i = 0; i < s.size(); ++i) {
+    const auto b = static_cast<unsigned char>(s[i]);
+    if (b >= 0x20 && b <= 0x7E) {
+      continue;
     }
+    codePoint = b;
+    std::size_t len = 0;
+    if ((b & 0xE0u) == 0xC0u) {
+      len = 2;
+      codePoint = b & 0x1Fu;
+    } else if ((b & 0xF0u) == 0xE0u) {
+      len = 3;
+      codePoint = b & 0x0Fu;
+    } else if ((b & 0xF8u) == 0xF0u) {
+      len = 4;
+      codePoint = b & 0x07u;
+    }
+    if (len == 0 || i + len > s.size()) {
+      codePoint = b;  // not UTF-8: name the byte
+      return true;
+    }
+    for (std::size_t k = 1; k < len; ++k) {
+      codePoint = (codePoint << 6) | (static_cast<unsigned char>(s[i + k]) & 0x3Fu);
+    }
+    return true;
   }
-  return true;
+  return false;
+}
+
+std::string codePointName(std::uint32_t codePoint) {
+  static constexpr char kDigits[] = "0123456789ABCDEF";
+  std::string hex;
+  for (std::uint32_t v = codePoint; v != 0 || hex.size() < 4; v >>= 4) {
+    hex.insert(hex.begin(), kDigits[v & 0xFu]);
+  }
+  return "U+" + hex;
+}
+
+std::size_t nonSpaceLength(std::string_view s) {
+  std::size_t n = 0;
+  for (char ch : s) {
+    n += ch == ' ' ? 0 : 1;
+  }
+  return n;
 }
 
 bool isIdentifier(std::string_view s) {

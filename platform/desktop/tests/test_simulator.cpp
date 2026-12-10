@@ -9,7 +9,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <iostream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -46,8 +48,10 @@ SimOptions optionsIn(const TempDir& dir) {
   return o;
 }
 
-std::unique_ptr<Simulator> start(const SimOptions& options) {
-  auto created = Simulator::create(options);
+// Tests present without the 33 ms cap, so each frame() is deterministic;
+// the pacing test passes its own interval.
+std::unique_ptr<Simulator> start(const SimOptions& options, std::uint32_t presentIntervalMs = 0) {
+  auto created = Simulator::create(options, presentIntervalMs);
   INFO("Simulator::create failed: ", created.error);
   REQUIRE(created.simulator != nullptr);
   return std::move(created.simulator);
@@ -79,6 +83,14 @@ SDL_Event ofType(Uint32 type) {
   e.type = type;
   return e;
 }
+
+// Captures std::cerr, where the simulator logs, for the scope's lifetime.
+struct CerrCapture {
+  std::ostringstream text;
+  std::streambuf* old;
+  CerrCapture() : old(std::cerr.rdbuf(text.rdbuf())) {}
+  ~CerrCapture() { std::cerr.rdbuf(old); }
+};
 
 bool isPng240x135(const fs::path& p) {
   std::ifstream in(p, std::ios::binary);
@@ -234,6 +246,62 @@ TEST_CASE("a frame is presented only when a game or the chrome changed") {
   sim->handleEvent(exposed);
   sim->frame(0);
   CHECK(sim->presentCount() == first + 2);
+}
+
+TEST_CASE("presents are capped by the interval, and the last change still goes out") {
+  TempDir dir;
+  auto options = optionsIn(dir);
+  options.contentRoot = (dir.path / "no-content").string();  // a static error screen
+  constexpr std::uint32_t kInterval = 200;
+  auto sim = start(options, kInterval);
+  sim->frame(0);
+  REQUIRE(sim->presentCount() == 1);
+  const auto firstPresent = std::chrono::steady_clock::now();
+
+  sim->handleEvent(keyDown(SDLK_F2));  // a change right after a present
+  sim->frame(0);
+  sim->frame(0);
+  CHECK(sim->presentCount() == 1);  // held back, still pending
+
+  // No further changes: the pending one is presented once the interval is up.
+  while (sim->presentCount() == 1 &&
+         std::chrono::steady_clock::now() - firstPresent < std::chrono::milliseconds(2000)) {
+    sim->frame(20);
+  }
+  CHECK(sim->presentCount() == 2);
+  CHECK(std::chrono::steady_clock::now() - firstPresent >= std::chrono::milliseconds(kInterval));
+}
+
+TEST_CASE("F6 logs whether the reset could be saved") {
+  TempDir dir;
+  {
+    auto options = optionsIn(dir);
+    options.roles = {"archivist", "gardener"};
+    auto sim = start(options);
+    sim->frame(0);
+    CerrCapture log;
+    sim->handleEvent(keyDown(SDLK_F6));
+    CHECK(log.text.str().find("p1: progress reset") != std::string::npos);
+  }
+  {
+    // On the role selection screen no role is loaded, so nothing is reset.
+    auto sim = start(optionsIn(dir));
+    sim->frame(0);
+    CerrCapture log;
+    sim->handleEvent(keyDown(SDLK_F6));
+    CHECK(log.text.str().find("p1: reset failed: old progress may return") != std::string::npos);
+  }
+}
+
+TEST_CASE("log lines and the window title never carry raw control characters") {
+  TempDir dir;
+  auto options = optionsIn(dir);
+  options.roles = {"bad\x1b[2Jrole"};
+  CerrCapture log;
+  auto sim = start(options);
+  sim->frame(0);
+  CHECK(log.text.str().find('\x1b') == std::string::npos);
+  CHECK(log.text.str().find("bad\\x1b[2Jrole") != std::string::npos);
 }
 
 TEST_CASE("run() stops after --frames frames") {

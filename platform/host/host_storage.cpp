@@ -1,65 +1,212 @@
 #include "host_storage.hpp"
 
-#include <fstream>
-#include <iterator>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstdint>
 #include <system_error>
+#include <utility>
+#include <vector>
 
 namespace tandem::host {
 
 namespace fs = std::filesystem;
 
-HostStorage::HostStorage(fs::path root) : root_(std::move(root)) {}
+namespace {
 
-std::optional<fs::path> HostStorage::resolve(const std::string& path) const {
-  const fs::path relative(path);
-  if (path.empty() || relative.is_absolute() || relative.has_root_name()) {
-    return std::nullopt;
+// Closes a descriptor on every path out of a function.
+class Fd {
+ public:
+  explicit Fd(int fd = -1) : fd_(fd) {}
+  ~Fd() { reset(); }
+  Fd(const Fd&) = delete;
+  Fd& operator=(const Fd&) = delete;
+  Fd(Fd&& other) noexcept : fd_(std::exchange(other.fd_, -1)) {}
+  Fd& operator=(Fd&& other) noexcept {
+    if (this != &other) {
+      reset();
+      fd_ = std::exchange(other.fd_, -1);
+    }
+    return *this;
   }
-  for (const auto& part : relative) {
-    if (part == "..") {
-      return std::nullopt;
+  int get() const { return fd_; }
+  bool valid() const { return fd_ >= 0; }
+  // Closes now and reports whether close succeeded (some file systems report
+  // a write error only there).
+  bool close() { return ::close(std::exchange(fd_, -1)) == 0; }
+
+ private:
+  void reset() {
+    if (fd_ >= 0) {
+      ::close(fd_);
+      fd_ = -1;
     }
   }
-  return root_ / relative;
+  int fd_;
+};
+
+// Splits a relative path into its components. Refuses empty and absolute
+// paths, "..", and NUL bytes (which would cut the C string short). Empty and
+// "." components are skipped.
+bool splitPath(const std::string& path, std::vector<std::string>& parts) {
+  parts.clear();
+  if (path.empty() || path[0] == '/' || path.find('\0') != std::string::npos) {
+    return false;
+  }
+  std::size_t start = 0;
+  while (start <= path.size()) {
+    std::size_t end = path.find('/', start);
+    if (end == std::string::npos) {
+      end = path.size();
+    }
+    std::string part = path.substr(start, end - start);
+    if (part == "..") {
+      return false;
+    }
+    if (!part.empty() && part != ".") {
+      parts.push_back(std::move(part));
+    }
+    start = end + 1;
+  }
+  return !parts.empty();
 }
 
-std::optional<std::string> HostStorage::read(const std::string& path) {
-  const auto full = resolve(path);
-  if (!full) {
-    return std::nullopt;
+// Opens the directory holding the last component, walking from the root one
+// component at a time with O_NOFOLLOW so that no symlink is followed. With
+// `create`, missing directories are made. On failure errno says why.
+Fd openParent(const fs::path& root, const std::vector<std::string>& parts, bool create) {
+  Fd dir(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+  for (std::size_t i = 0; dir.valid() && i + 1 < parts.size(); ++i) {
+    const char* name = parts[i].c_str();
+    int next = ::openat(dir.get(), name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (next < 0 && errno == ENOENT && create) {
+      if (::mkdirat(dir.get(), name, 0777) != 0 && errno != EEXIST) {
+        return Fd();
+      }
+      next = ::openat(dir.get(), name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    }
+    dir = Fd(next);
   }
-  std::error_code ec;
-  if (!fs::is_regular_file(*full, ec)) {
-    return std::nullopt;
+  return dir;
+}
+
+bool writeAll(int fd, const std::string& data) {
+  std::size_t done = 0;
+  while (done < data.size()) {
+    const ssize_t n = ::write(fd, data.data() + done, data.size() - done);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return false;
+    }
+    done += static_cast<std::size_t>(n);
   }
-  std::ifstream in(*full, std::ios::binary);
-  if (!in) {
-    return std::nullopt;
+  return true;
+}
+
+// fsync, treating "this file system can't sync this kind of file" as done:
+// some file systems refuse fsync on directories.
+bool syncFd(int fd) {
+  while (::fsync(fd) != 0) {
+    if (errno == EINTR) {
+      continue;
+    }
+    return errno == EINVAL || errno == ENOTSUP;
   }
-  std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-  if (in.bad()) {
-    return std::nullopt;
+  return true;
+}
+
+}  // namespace
+
+HostStorage::HostStorage(fs::path root) : root_(std::move(root)) {}
+
+ReadResult HostStorage::read(const std::string& path, std::size_t maxBytes) {
+  ReadResult result;
+  std::vector<std::string> parts;
+  if (!splitPath(path, parts)) {
+    return result;  // Failed: refused
   }
-  return data;
+  Fd parent = openParent(root_, parts, false);
+  if (!parent.valid()) {
+    result.status = errno == ENOENT ? ReadResult::Status::Missing : ReadResult::Status::Failed;
+    return result;
+  }
+  // O_NONBLOCK: opening a FIFO must not hang the game; fstat rejects it below.
+  Fd file(::openat(parent.get(), parts.back().c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC));
+  if (!file.valid()) {
+    result.status = errno == ENOENT ? ReadResult::Status::Missing : ReadResult::Status::Failed;
+    return result;
+  }
+  struct stat st {};
+  if (::fstat(file.get(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) {
+    return result;  // Failed: not a regular file
+  }
+  const auto size = static_cast<std::uintmax_t>(st.st_size);
+  if (size > maxBytes) {
+    result.status = ReadResult::Status::TooLarge;
+    return result;
+  }
+  // Read what fstat promised, then probe one more byte: a file that grew in
+  // between is refused without reading the rest of it.
+  std::string data(static_cast<std::size_t>(size), '\0');
+  std::size_t done = 0;
+  while (true) {
+    char probe = 0;
+    const bool full = done >= data.size();
+    const ssize_t n = ::read(file.get(), full ? &probe : &data[done], full ? 1 : data.size() - done);
+    if (n < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      return result;  // Failed
+    }
+    if (n == 0) {
+      break;
+    }
+    if (full) {
+      result.status = ReadResult::Status::TooLarge;
+      return result;
+    }
+    done += static_cast<std::size_t>(n);
+  }
+  data.resize(done);
+  result.status = ReadResult::Status::Ok;
+  result.data = std::move(data);
+  return result;
 }
 
 bool HostStorage::write(const std::string& path, const std::string& data) {
-  const auto full = resolve(path);
-  if (!full) {
+  std::vector<std::string> parts;
+  if (!splitPath(path, parts)) {
     return false;
   }
+  // The platform chose the root, so it may be created here (a simulated
+  // player's first save); everything below it goes through openParent.
   std::error_code ec;
-  fs::create_directories(full->parent_path(), ec);
-  if (ec) {
+  fs::create_directories(root_, ec);
+  Fd parent = openParent(root_, parts, true);
+  if (!parent.valid()) {
     return false;
   }
-  std::ofstream out(*full, std::ios::binary | std::ios::trunc);
-  if (!out) {
+  // O_NOFOLLOW refuses a symlink in the file's place; O_NONBLOCK makes a
+  // FIFO without a reader fail instead of hanging.
+  Fd file(::openat(parent.get(), parts.back().c_str(),
+                   O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0666));
+  if (!file.valid()) {
     return false;
   }
-  out.write(data.data(), static_cast<std::streamsize>(data.size()));
-  out.flush();
-  return static_cast<bool>(out);
+  struct stat st {};
+  if (::fstat(file.get(), &st) != 0 || !S_ISREG(st.st_mode)) {
+    return false;
+  }
+  // The contract: true only once the data has been handed to the medium, so
+  // a later write can't overtake it (ADR-0004). The directory is synced too,
+  // for a file that was just created. (On macOS, fsync doesn't flush the
+  // drive's own cache; F_FULLFSYNC would. The desktop doesn't need that.)
+  return writeAll(file.get(), data) && syncFd(file.get()) && file.close() && syncFd(parent.get());
 }
 
 }  // namespace tandem::host

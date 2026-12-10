@@ -6,6 +6,7 @@
 #include <limits>
 
 #include "png_writer.hpp"
+#include "terminal_text.hpp"
 
 namespace tandem::desktop {
 
@@ -30,6 +31,12 @@ std::string localTimestamp() {
   return text;
 }
 
+// Log lines quote role ids, which come from content or the command line;
+// neither may reach the terminal raw.
+void logLine(const std::string& message) {
+  std::cerr << kProgram << ": " << host::printableForTerminal(message) << "\n";
+}
+
 void fill(SDL_Renderer* renderer, const Rect& rect, SDL_Color color) {
   SDL_SetRenderDrawColor(renderer, color.r, color.g, color.b, color.a);
   const SDL_Rect r{rect.x, rect.y, rect.w, rect.h};
@@ -38,17 +45,19 @@ void fill(SDL_Renderer* renderer, const Rect& rect, SDL_Color color) {
 
 }  // namespace
 
-Simulator::CreateResult Simulator::create(const SimOptions& options) {
+Simulator::CreateResult Simulator::create(const SimOptions& options, std::uint32_t presentIntervalMs) {
   CreateResult result;
-  std::unique_ptr<Simulator> simulator(new Simulator(options));
+  std::unique_ptr<Simulator> simulator(new Simulator(options, presentIntervalMs));
   if (simulator->initialise(result.error, result.exitCode)) {
     result.simulator = std::move(simulator);
   }
   return result;
 }
 
-Simulator::Simulator(const SimOptions& options)
-    : options_(options), layout_(computeLayout(static_cast<int>(options.roles.size()), options.scale)) {}
+Simulator::Simulator(const SimOptions& options, std::uint32_t presentIntervalMs)
+    : options_(options),
+      layout_(computeLayout(static_cast<int>(options.roles.size()), options.scale)),
+      pacer_(presentIntervalMs) {}
 
 Simulator::~Simulator() {
   for (auto& view : views_) {
@@ -121,10 +130,8 @@ bool Simulator::initialise(std::string& error, int& exitCode) {
   lastTicks_ = SDL_GetTicks64();
   updateTitle();
   for (std::size_t i = 0; i < views_.size(); ++i) {
-    const auto saves = savesRootFor(options_, i).string();
-    std::cerr << kProgram << ": " << views_[i].player << ": "
-              << (views_[i].fixedRole.empty() ? "role selection" : views_[i].fixedRole) << ", saves in " << saves
-              << "\n";
+    logLine(views_[i].player + ": " + (views_[i].fixedRole.empty() ? "role selection" : views_[i].fixedRole) +
+            ", saves in " + savesRootFor(options_, i).string());
   }
   exitCode = 0;
   return true;
@@ -133,7 +140,8 @@ bool Simulator::initialise(std::string& error, int& exitCode) {
 int Simulator::run() {
   std::uint64_t frames = 0;
   while (!quit_) {
-    frame(kFrameWaitMs);
+    // Sleep until input arrives, or until a pending present is due.
+    frame(static_cast<int>(pacer_.waitMs(SDL_GetTicks64(), pending(), kFrameWaitMs)));
     ++frames;
     if (options_.frames != 0 && frames >= options_.frames) {
       break;
@@ -161,22 +169,35 @@ void Simulator::frame(int waitMs) {
     }
   }
 
-  bool changed = chromeDirty_;
+  // A game renders only when it is about to be presented: until then its
+  // needsRender() stays true, so the latest state is what gets shown.
+  if (!pacer_.mayPresent(now, pending())) {
+    return;
+  }
   for (auto& view : views_) {
     if (view.game->needsRender()) {
       view.game->render(*view.frame);
       SDL_UpdateTexture(view.texture, nullptr, view.frame->data(), kScreenWidth * static_cast<int>(sizeof(Rgb565)));
-      changed = true;
     }
-  }
-  if (!changed) {
-    return;
   }
   compose();
   SDL_RenderPresent(renderer_);
+  pacer_.presented(now);
   ++presents_;
   chromeDirty_ = false;
   updateTitle();
+}
+
+bool Simulator::pending() const {
+  if (chromeDirty_) {
+    return true;
+  }
+  for (const auto& view : views_) {
+    if (view.game->needsRender()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 void Simulator::compose() {
@@ -255,17 +276,22 @@ void Simulator::runCommand(SimCommand command) {
       break;
     case SimCommand::ReloadActive:
       active.game->reloadContent();
-      std::cerr << kProgram << ": " << active.player << ": content reloaded\n";
+      logLine(active.player + ": content reloaded");
       break;
     case SimCommand::ReloadBoth:
       for (auto& view : views_) {
         view.game->reloadContent();
       }
-      std::cerr << kProgram << ": content reloaded in every view\n";
+      logLine("content reloaded in every view");
       break;
     case SimCommand::ResetActive:
-      active.game->resetProgress();
-      std::cerr << kProgram << ": " << active.player << ": progress reset, saves discarded\n";
+      // A reset that couldn't save the fresh state leaves the old slots in
+      // place, so the old progress may come back after a restart.
+      if (active.game->resetProgress()) {
+        logLine(active.player + ": progress reset");
+      } else {
+        logLine(active.player + ": reset failed: old progress may return");
+      }
       break;
     case SimCommand::Screenshot:
       saveScreenshots();
@@ -298,6 +324,7 @@ void Simulator::updateTitle() {
       title += " [active]";
     }
   }
+  title = host::printableForTerminal(title);
   if (title != title_) {
     title_ = title;
     SDL_SetWindowTitle(window_, title_.c_str());
@@ -314,9 +341,9 @@ std::vector<std::filesystem::path> Simulator::saveScreenshots() {
         std::filesystem::path(options_.screenshotsDir) / screenshotFileName(stamp, counter, view.player, roleId(view));
     if (host::writePng(*view.frame, path)) {
       written.push_back(path);
-      std::cerr << kProgram << ": saved " << path.string() << "\n";
+      logLine("saved " + path.string());
     } else {
-      std::cerr << kProgram << ": error: cannot write " << path.string() << "\n";
+      logLine("error: cannot write " + path.string());
     }
   }
   return written;

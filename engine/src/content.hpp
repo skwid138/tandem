@@ -4,6 +4,7 @@
 // The loader copies what it needs out of the toml++ tree and drops the tree;
 // all display strings are stored already normalized (text.hpp).
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -17,8 +18,38 @@ inline constexpr std::uint32_t kDefaultTextSpeed = 60;
 inline constexpr std::uint32_t kMaxTextSpeed = 100000;
 inline constexpr std::uint8_t kDefaultMaxLength = 24;
 inline constexpr std::uint8_t kMaxMaxLength = 32;
+// The prompt's input line holds this many characters, spaces included;
+// max_length limits only the others (spec, "max_length").
+inline constexpr std::size_t kMaxInputChars = 32;
+
+// Display length limits, measured on the normalized text (spec, "Text",
+// "Lengths"). Each keeps its line, or a prompt's input line, on screen.
+inline constexpr std::size_t kMaxTitleChars = 38;  // adventure and scene titles
+inline constexpr std::size_t kMaxRoleNameChars = 30;
+inline constexpr std::size_t kMaxRoleDescriptionChars = 160;
+inline constexpr std::size_t kMaxItemNameChars = 30;
+inline constexpr std::size_t kMaxLabelChars = 36;
+inline constexpr std::size_t kMaxPromptChars = 120;
 inline constexpr const char* kDefaultWrongText = "Nothing happens.";
 inline constexpr int kSupportedFormat = 1;
+
+// File size limits (docs/content-format.md, "Size limits"). Storage::read
+// checks them before reading: parsing needs several times a file's size in
+// RAM, and on the device running out of memory aborts.
+inline constexpr std::size_t kMaxAdventureFileBytes = 8192;
+inline constexpr std::size_t kMaxRoleFileBytes = 24576;
+inline constexpr std::size_t kMaxWalkthroughFileBytes = 65536;
+
+// How many keys, tables and array values a file may hold, counted before
+// parsing (countTomlValues). The parse tree costs about 6x a realistic
+// file's size, but up to 35x for a file of tiny values (`k=1` lines, long
+// arrays): 830 KB for 24 KB on the desktop (review round 1, S2). Realistic
+// role files hold 24-30 of these per KB, so a full 24 KB file needs about
+// 700; the budget allows twice that and caps a hostile file's parse near a
+// realistic file's. [HW: confirm against the device's heap.]
+inline constexpr std::size_t kMaxAdventureValues = 512;
+inline constexpr std::size_t kMaxRoleValues = 1536;
+inline constexpr std::size_t kMaxWalkthroughValues = 8192;
 
 struct Condition {
   enum class Kind : std::uint8_t { Flag, Item };

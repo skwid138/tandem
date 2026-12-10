@@ -11,6 +11,7 @@ set(TANDEM_PLATFORM_WARNINGS -Wall -Wextra -Wpedantic -Werror)
 
 add_library(tandem_sim_lib STATIC
   key_mapping.cpp
+  present_pacer.cpp
   sim_options.cpp
   simulator.cpp
   view_layout.cpp
@@ -24,10 +25,11 @@ target_link_libraries(tandem-sim PRIVATE tandem_sim_lib)
 target_compile_options(tandem-sim PRIVATE ${TANDEM_PLATFORM_WARNINGS})
 
 if(TANDEM_BUILD_TESTS)
-  # Pure logic: options, key mapping, layout. No video needed.
+  # Pure logic: options, key mapping, present pacing, layout. No video needed.
   add_executable(tandem_sim_tests
     tests/test_main.cpp
     tests/test_key_mapping.cpp
+    tests/test_present_pacer.cpp
     tests/test_sim_options.cpp
     tests/test_view_layout.cpp
   )

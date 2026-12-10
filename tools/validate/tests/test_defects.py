@@ -47,14 +47,14 @@ CASES: list[tuple[str, dict[str, Edit], str, str, str]] = [
     (
         "unknown-key-typo",
         {"alpha": ('show_if = ["opened"]', 'show-if = ["opened"]')},
-        "warning",
+        "error",
         "unknown-key",
         "scenes.hall.details[0].show-if",
     ),
     (
         "unknown-role-key",
         {"adventure": ('name = "Alpha"', 'name = "Alpha"\ncolour = "red"')},
-        "warning",
+        "error",
         "unknown-key",
         "roles[0].colour",
     ),
@@ -441,7 +441,7 @@ CASES: list[tuple[str, dict[str, Edit], str, str, str]] = [
     (
         "walkthrough-answer-too-long",
         {"walkthrough": ('answer = "42"', 'answer = "4242"')},
-        "warning",
+        "error",
         "walkthrough-answer-too-long",
         "roles.alpha.steps[0].answer",
     ),
@@ -462,7 +462,7 @@ CASES: list[tuple[str, dict[str, Edit], str, str, str]] = [
     (
         "walkthrough-end-not-an-ending",
         {"walkthrough": ('end_scene = "outside"', 'end_scene = "hall"')},
-        "warning",
+        "error",
         "walkthrough-end-not-ending",
         "roles.alpha.end_scene",
     ),
@@ -483,7 +483,7 @@ CASES: list[tuple[str, dict[str, Edit], str, str, str]] = [
     (
         "walkthrough-unknown-key",
         {"walkthrough": ('end_scene = "outside"', 'end_scene = "outside"\nend-scene = "x"')},
-        "warning",
+        "error",
         "unknown-key",
         "roles.alpha.end-scene",
     ),
@@ -491,8 +491,8 @@ CASES: list[tuple[str, dict[str, Edit], str, str, str]] = [
         "walkthrough-step-typo",
         {"walkthrough": ('{ choose = "Leave" }', '{ chose = "Leave" }')},
         "error",
-        "field-missing",
-        "roles.alpha.steps[1].choose",
+        "walkthrough-step-form",
+        "roles.alpha.steps[1]",
     ),
 ]
 

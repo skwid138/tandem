@@ -28,7 +28,10 @@ using namespace detail;
 
 namespace {
 
-enum class ScreenId : std::uint8_t { Title, Scene, Actions, Prompt, Message, Inventory, Ending, Error };
+enum class ScreenId : std::uint8_t { Title, Scene, Actions, Prompt, Message, Inventory, Ending, Error, Menu };
+
+// The in-game menu, opened with Escape from a scene or an ending.
+enum class MenuEntry : std::uint8_t { Continue, Restart, ChooseRole };
 
 const char* screenName(ScreenId s) {
   switch (s) {
@@ -48,17 +51,33 @@ const char* screenName(ScreenId s) {
       return "ending";
     case ScreenId::Error:
       return "error";
+    case ScreenId::Menu:
+      return "menu";
   }
   return "error";
 }
 
 // Fixed texts the body rows can point at.
-const std::string kInventoryTitle = "Inventory";
-const std::string kErrorTitle = "Error";
-const std::string kChooseRole = "Choose your role:";
-const std::string kNothingToDo = "There is nothing to do here.";
-const std::string kCarryingNothing = "You aren't carrying anything.";
-const std::string kUnreadableSave = "Your saved progress could not be read, so this role starts from the beginning.";
+// string_view, not std::string: no static constructors and no heap at
+// startup on the device (review round 1, A6).
+constexpr std::string_view kInventoryTitle = "Inventory";
+constexpr std::string_view kErrorTitle = "Error";
+constexpr std::string_view kChooseRole = "Choose your role:";
+constexpr std::string_view kNothingToDo = "There is nothing to do here.";
+constexpr std::string_view kCarryingNothing = "You aren't carrying anything.";
+constexpr std::string_view kUnreadableSave =
+    "Your saved progress could not be read, so this role starts from the beginning.";
+constexpr std::string_view kMenuTitle = "Menu";
+constexpr std::string_view kMenuContinue = "Continue";
+constexpr std::string_view kMenuRestart = "Restart this role";
+constexpr std::string_view kMenuChooseRole = "Choose another role";
+constexpr std::string_view kConfirmRestart =
+    "Start this role over from the beginning? All of its progress will be lost.";
+constexpr std::string_view kResetFailed =
+    "Couldn't start over: the saves couldn't be changed. Your progress is as it was.";
+constexpr std::string_view kResetPending = "This role will start over once its content loads.";
+constexpr std::string_view kResetUnreachable =
+    "Can't start over until adventure.toml loads: the saves can't be found without it.";
 
 // Enough rows for typical screens; a longer one grows the vector once.
 constexpr std::size_t kReservedLines = 128;
@@ -129,7 +148,7 @@ struct Game::Impl {
       case SaveSlots::Found::Unreadable:
         // ADR-0004: start fresh, and say so, because a save file existed.
         state = freshState(role);
-        showMessage(&kUnreadableSave, &adventure.title, ScreenId::Scene, true);
+        showMessage(kUnreadableSave, adventure.title, ScreenId::Scene, true);
         break;
     }
   }
@@ -179,22 +198,62 @@ struct Game::Impl {
     }
     roleLoaded = true;
     carried.reset();
-    // Point the save bookkeeping at this role's slots (the adventure id may
-    // have changed), but keep the in-memory state: it is as new as any save.
-    PortableState ignored;
-    slots.open(adventure.id, info.id, ignored);
+    // Keep the in-memory state: it is as new as any save. The save
+    // bookkeeping stays too, unless the adventure id changed: re-reading the
+    // slots would only replace what the last verified save established with
+    // whatever the card returns now (review round 1, T4).
+    if (!slots.isFor(adventure.id, info.id)) {
+      PortableState ignored;
+      slots.open(adventure.id, info.id, ignored);
+    }
     state = fromPortable(role, *keep);
     enterScene(true);
   }
 
-  void resetProgress() {
+  // Starts the role over only if the fresh state is saved: otherwise the
+  // old progress would come back after a restart, so nothing changes and the
+  // screen says so (review round 1, T3).
+  bool resetProgress() {
     dirty = true;
-    if (!roleLoaded) {
-      return;  // no role chosen, or its content failed to load: nothing to reset
+    if (chosenRole.empty()) {
+      return false;  // no role chosen: nothing to reset
     }
-    state = freshState(role);
-    saveFailed = !slots.reset(toPortable(role, state));
-    enterScene(true);
+    if (roleLoaded) {
+      const RoleState fresh = freshState(role);
+      if (!slots.reset(toPortable(role, fresh))) {
+        notice = kResetFailed;
+        showMessage(notice, scene().title, ScreenId::Scene, false);
+        return false;
+      }
+      state = fresh;
+      saveFailed = false;
+      enterScene(true);
+      return true;
+    }
+    // The role's content didn't load (the error screen). Progress kept from
+    // before a failed reload must not come back after a reset, so reset the
+    // slots now if the adventure tells where they are, and forget the kept
+    // progress; the role then starts fresh once its content loads.
+    const int index = adventureLoaded ? adventure.findRole(chosenRole) : -1;
+    bool done = false;
+    if (index >= 0) {
+      const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
+      if (!slots.isFor(adventure.id, info.id)) {
+        PortableState ignored;
+        slots.open(adventure.id, info.id, ignored);
+      }
+      PortableState fresh;
+      fresh.scene = info.start;
+      done = slots.reset(fresh);
+    }
+    if (done) {
+      carried.reset();
+    }
+    errorNotice = done ? kResetPending : index >= 0 ? kResetFailed : kResetUnreachable;
+    if (screen == ScreenId::Error) {
+      rebuild();
+    }
+    return done;
   }
 
   void persist() { saveFailed = !slots.save(toPortable(role, state)); }
@@ -237,7 +296,7 @@ struct Game::Impl {
     rebuild();
   }
 
-  void showMessage(const std::string* text, const std::string* title, ScreenId after, bool revealAfter) {
+  void showMessage(std::string_view text, std::string_view title, ScreenId after, bool revealAfter) {
     screen = ScreenId::Message;
     messageText = text;
     messageTitle = title;
@@ -261,8 +320,68 @@ struct Game::Impl {
     }
   }
 
+  void openMenu() {
+    menuReturn = screen;
+    screen = ScreenId::Menu;
+    confirming = false;
+    menuCount = 0;
+    menu[menuCount++] = MenuEntry::Continue;
+    menu[menuCount++] = MenuEntry::Restart;
+    // Another role only when the player chose this one; a platform that
+    // fixed the role (one device, one role) keeps it.
+    if (options.roleId.empty()) {
+      menu[menuCount++] = MenuEntry::ChooseRole;
+    }
+    selected = 0;
+    scroll = 0;
+    rebuild();
+  }
+
+  void onMenu(Command command, std::uint8_t number) {
+    if (confirming) {
+      if (command == Command::Confirm) {
+        confirming = false;
+        resetProgress();  // enters the start scene, or says why it couldn't
+      } else if (command == Command::Back) {
+        confirming = false;
+        rebuild();
+      }
+      return;
+    }
+    if (command == Command::Back) {
+      enterScene(false);
+      return;
+    }
+    onList(command, number, menuCount);
+  }
+
+  void pickMenu(int index) {
+    switch (menu[static_cast<std::size_t>(index)]) {
+      case MenuEntry::Continue:
+        enterScene(false);
+        break;
+      case MenuEntry::Restart:
+        // Losing progress takes a second, deliberate key press.
+        confirming = true;
+        rebuild();
+        break;
+      case MenuEntry::ChooseRole:
+        // This role's progress is already saved; its own slots keep it.
+        roleLoaded = false;
+        roleIndex = -1;
+        role = RoleContent{};
+        chosenRole.clear();
+        carried.reset();
+        saveFailed = false;
+        selected = 0;
+        showTitle();
+        break;
+    }
+  }
+
   void showError() {
     screen = ScreenId::Error;
+    errorNotice = {};
     // Messages may quote raw content; show them in the font's alphabet.
     errorDisplay = normalizeLine(error);
     rebuild();
@@ -296,17 +415,17 @@ struct Game::Impl {
   // Applies a chosen (or correctly answered) action: its effects, a save if
   // anything changed, then its text, then the move (spec, "Actions").
   void perform(const Action& action) {
-    const std::string* title = &scene().title;
+    const std::string_view title = scene().title;
     const bool moves = action.gotoScene >= 0;
     if (applyAction(action, state)) {
       persist();
     }
+    // Without a goto the player returns to the scene, which shows any
+    // details the action changed; text already seen isn't revealed again.
     if (!action.text.empty()) {
-      showMessage(&action.text, title, moves ? ScreenId::Scene : ScreenId::Actions, moves);
-    } else if (moves) {
-      enterScene(true);
+      showMessage(action.text, title, ScreenId::Scene, moves);
     } else {
-      openActions(true);
+      enterScene(moves);
     }
   }
 
@@ -319,7 +438,7 @@ struct Game::Impl {
       perform(action);
     } else {
       // A wrong answer changes nothing; the prompt comes back, empty.
-      showMessage(&action.wrongText, &scene().title, ScreenId::Prompt, false);
+      showMessage(action.wrongText, scene().title, ScreenId::Prompt, false);
     }
   }
 
@@ -345,6 +464,8 @@ struct Game::Impl {
           openActions(false);
         } else if (command == Command::Inventory) {
           openInventory();
+        } else if (command == Command::Back) {
+          openMenu();
         } else {
           scrollBy(command);
         }
@@ -362,7 +483,7 @@ struct Game::Impl {
         onPrompt(command, event.ch);
         break;
       case ScreenId::Message:
-        if (command == Command::Up || command == Command::Down) {
+        if (isScroll(command)) {
           scrollBy(command);
         } else {
           continueAfterMessage();
@@ -378,13 +499,23 @@ struct Game::Impl {
       case ScreenId::Ending:
         if (command == Command::Inventory) {
           openInventory();
+        } else if (command == Command::Back) {
+          openMenu();
         } else {
           scrollBy(command);
         }
         break;
+      case ScreenId::Menu:
+        onMenu(command, number);
+        break;
       case ScreenId::Error:
+        scrollBy(command);
         break;
     }
+  }
+
+  static bool isScroll(Command c) {
+    return c == Command::Up || c == Command::Down || c == Command::PageUp || c == Command::PageDown;
   }
 
   // The title's roles and the actions menu: move, pick by number, confirm.
@@ -411,6 +542,8 @@ struct Game::Impl {
     selected = pick;
     if (screen == ScreenId::Title) {
       startRole(pick);
+    } else if (screen == ScreenId::Menu) {
+      pickMenu(pick);
     } else {
       choose(visible[static_cast<std::size_t>(pick)]);
     }
@@ -420,7 +553,9 @@ struct Game::Impl {
     const Action& action = scene().actions[static_cast<std::size_t>(promptAction)];
     switch (command) {
       case Command::Type:
-        if (inputLength < action.maxLength) {
+        // Spaces are always welcome up to the line's length; max_length
+        // limits only the other characters (spec, "max_length").
+        if (inputLength < kMaxInputChars && (ch == ' ' || nonSpaceLength({input, inputLength}) < action.maxLength)) {
           input[inputLength++] = ch;
           rebuild();
         }
@@ -450,6 +585,10 @@ struct Game::Impl {
       next = std::max(0, scroll - 1);
     } else if (command == Command::Down) {
       next = std::min(maxScroll, scroll + 1);
+    } else if (command == Command::PageUp) {
+      next = std::max(0, scroll - (kBodyRows - 1));
+    } else if (command == Command::PageDown) {
+      next = std::min(maxScroll, scroll + (kBodyRows - 1));
     }
     if (next != scroll) {
       scroll = next;
@@ -601,7 +740,7 @@ struct Game::Impl {
         break;
       }
       case ScreenId::Message:
-        appendText(*messageText, text, lines);
+        appendText(messageText, text, lines);
         break;
       case ScreenId::Inventory: {
         bool any = false;
@@ -623,11 +762,32 @@ struct Game::Impl {
         }
         break;
       }
+      case ScreenId::Menu:
+        if (confirming) {
+          appendText(kConfirmRestart, text, lines);
+          break;
+        }
+        for (int k = 0; k < menuCount; ++k) {
+          Line entry;
+          entry.indent = kNumberColumns;
+          entry.entry = static_cast<std::int16_t>(k);
+          entry.number = static_cast<std::uint8_t>(k + 1);
+          const MenuEntry e = menu[static_cast<std::size_t>(k)];
+          appendText(e == MenuEntry::Continue  ? kMenuContinue
+                     : e == MenuEntry::Restart ? kMenuRestart
+                                               : kMenuChooseRole,
+                     entry, lines);
+        }
+        break;
       case ScreenId::Error:
         appendText(errorDisplay, text, lines);
+        if (!errorNotice.empty()) {
+          appendBlank(lines);
+          appendText(errorNotice, dim, lines);
+        }
         break;
     }
-    if (screen == ScreenId::Title || screen == ScreenId::Actions) {
+    if (screen == ScreenId::Title || screen == ScreenId::Actions || screen == ScreenId::Menu) {
       keepSelectionVisible();
     } else if (screen != ScreenId::Scene && screen != ScreenId::Ending && screen != ScreenId::Prompt) {
       scroll = 0;
@@ -638,16 +798,18 @@ struct Game::Impl {
     dirty = true;
   }
 
-  const std::string& titleText() const {
+  std::string_view titleText() const {
     switch (screen) {
       case ScreenId::Title:
         return adventure.title;
       case ScreenId::Message:
-        return *messageTitle;
+        return messageTitle;
       case ScreenId::Inventory:
         return kInventoryTitle;
       case ScreenId::Error:
         return kErrorTitle;
+      case ScreenId::Menu:
+        return kMenuTitle;
       default:
         return scene().title;
     }
@@ -679,16 +841,28 @@ struct Game::Impl {
         return hints::kEnding;
       case ScreenId::Error:
         return hints::kError;
+      case ScreenId::Menu:
+        return confirming ? hints::kConfirm : hints::kMenu;
     }
     return "";
   }
 
   bool isSelected(const Line& line) const {
-    return line.entry >= 0 && line.entry == selected && (screen == ScreenId::Title || screen == ScreenId::Actions);
+    return line.entry >= 0 && line.entry == selected &&
+           (screen == ScreenId::Title || screen == ScreenId::Actions || (screen == ScreenId::Menu && !confirming));
   }
 
   // Calls fn(row, line, shownLength) for each body row on screen, with the
   // typewriter applied.
+  // On the prompt screen the last two rows (a gap and the input line) stay
+  // at the bottom while a long prompt scrolls above them: the player must
+  // always see what they type. The prompt's 120-character limit usually
+  // makes this moot, but paragraph breaks can still make it tall.
+  int pinnedRows() const {
+    const int pinned = screen == ScreenId::Prompt ? 2 : 0;
+    return static_cast<int>(lines.size()) > kBodyRows ? pinned : 0;
+  }
+
   template <typename Fn>
   void forEachVisibleRow(Fn&& fn) const {
     std::uint64_t budget = revealing ? revealShown : UINT64_MAX;
@@ -696,15 +870,21 @@ struct Game::Impl {
       const std::uint16_t len = lines[static_cast<std::size_t>(i)].length;
       budget = budget > len ? budget - len : 0;
     }
-    for (int row = 0; row < kBodyRows; ++row) {
+    const int pinned = pinnedRows();
+    const std::size_t scrollable = lines.size() - static_cast<std::size_t>(pinned);
+    for (int row = 0; row < kBodyRows - pinned; ++row) {
       const std::size_t i = static_cast<std::size_t>(scroll + row);
-      if (i >= lines.size()) {
+      if (i >= scrollable) {
         break;
       }
       const Line& line = lines[i];
       const auto len = static_cast<std::uint16_t>(std::min<std::uint64_t>(line.length, budget));
       budget -= len;
       fn(row, line, len);
+    }
+    for (int p = 0; p < pinned; ++p) {
+      const Line& line = lines[scrollable + static_cast<std::size_t>(p)];
+      fn(kBodyRows - pinned + p, line, line.length);
     }
   }
 
@@ -715,7 +895,7 @@ struct Game::Impl {
                        : screen == ScreenId::Ending ? palette::kEndingBar
                                                     : palette::kTitleBar;
     fillRect(frame, 0, 0, kScreenWidth, kTitleBarHeight, bar);
-    drawText(frame, kMarginX, kTitleTextY, std::string_view(titleText()).substr(0, kColumns), palette::kTitleText);
+    drawText(frame, kMarginX, kTitleTextY, titleText().substr(0, kColumns), palette::kTitleText);
 
     forEachVisibleRow([&](int row, const Line& line, std::uint16_t len) {
       const int y = kBodyTop + row * kLineHeight;
@@ -769,7 +949,7 @@ struct Game::Impl {
       }
       return s;
     };
-    std::string out = trimmed(std::string(std::string_view(titleText()).substr(0, kColumns)));
+    std::string out = trimmed(std::string(titleText().substr(0, kColumns)));
     std::string rows[kBodyRows];
     forEachVisibleRow([&](int row, const Line& line, std::uint16_t len) {
       std::string& r = rows[row];
@@ -828,21 +1008,31 @@ struct Game::Impl {
 
   ScreenId screen = ScreenId::Error;
   ScreenId inventoryReturn = ScreenId::Scene;
+  ScreenId menuReturn = ScreenId::Scene;
+  MenuEntry menu[3] = {};
+  int menuCount = 0;
+  bool confirming = false;  // the menu asks to confirm a restart
   int selected = 0;
   std::vector<std::uint16_t> visible;
 
-  const std::string* messageText = nullptr;
-  const std::string* messageTitle = nullptr;
+  // Point into the content, a constant or `notice`; all outlive the screen.
+  std::string_view messageText;
+  std::string_view messageTitle;
   ScreenId afterMessage = ScreenId::Scene;
   bool afterMessageReveal = false;
 
   int promptAction = -1;
-  char input[kMaxMaxLength] = {};
+  char input[kMaxInputChars] = {};
   std::uint8_t inputLength = 0;
-  char inputRow[kMaxMaxLength + 3] = {};  // "> " + input + "_"
+  char inputRow[kMaxInputChars + 3] = {};  // "> " + input + "_"
 
   std::string error;
   std::string errorDisplay;
+  // A note under the error, such as the outcome of a reset; cleared when a
+  // new error is shown.
+  std::string_view errorNotice;
+  // Text for a message screen that isn't content (a refused reset).
+  std::string_view notice;
 
   std::vector<Line> lines;
   int scroll = 0;
@@ -864,7 +1054,7 @@ void Game::tick(std::uint32_t elapsedMs) { impl_->tick(elapsedMs); }
 void Game::render(Framebuffer& frame) { impl_->render(frame); }
 bool Game::needsRender() const { return impl_->dirty; }
 void Game::reloadContent() { impl_->reload(); }
-void Game::resetProgress() { impl_->resetProgress(); }
+bool Game::resetProgress() { return impl_->resetProgress(); }
 GameSnapshot Game::snapshot() const { return impl_->snapshot(); }
 std::string Game::screenText() const { return impl_->screenText(); }
 

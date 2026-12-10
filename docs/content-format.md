@@ -27,13 +27,13 @@ Version 1 is deliberately small: text, choices, typed answers, flags and an inve
 ```toml
 format = 1                 # required: this document's version
 id = "example"             # required: identifier, used for the save directory
-title = "The Two Keys"     # required: shown on the title screen
+title = "The Two Keys"     # required, at most 38 characters: shown on the title screen
 text_speed = 60            # optional: typewriter reveal in characters per second; 0 = instant (default 60)
 
 [[roles]]                  # one or more; the example has two
 id = "archivist"           # required: identifier
-name = "The Archivist"     # required: shown on the role selection screen
-description = "..."        # required: one or two sentences, shown on the role selection screen
+name = "The Archivist"     # required, at most 30 characters: shown on the role selection screen
+description = "..."        # required, at most 160 characters: shown on the role selection screen
 start = "reading_room"     # required: the scene this role starts in
 file = "archivist.toml"    # required: this role's file, in the same directory
 ```
@@ -69,7 +69,7 @@ The engine shows a scene's `text`, then each `details` paragraph whose condition
 
 An ending scene has no actions. Reaching it finishes that role's story. Scenes themselves have no `show_if`. To make something conditional, use `details` and actions.
 
-Keys the format doesn't define are reported by the validator as warnings (often a typo, such as `show-if`), and the engine ignores them.
+**Unknown keys are errors** in both the validator and the engine. A key the format doesn't define is almost always a typo, and a typo such as `show-if` for `show_if` would silently remove a lock. The only exception is the reserved `image` key (see [Not yet supported](#not-yet-supported)).
 
 ### Actions
 
@@ -87,7 +87,9 @@ give = ["item_b"]               # optional: items to add to the inventory
 goto = "stacks"                 # optional: scene to move to, in the same role
 ```
 
-When the player chooses an action, its effects apply in this order: `clear`, `set`, `take`, `give`. Then `text` is shown, and finally the player moves to `goto`. An action with no effects and only `text` is a way to "look at" something.
+When the player chooses an action, its effects apply in this order: `clear`, `set`, `take`, `give`. Then `text` is shown, and finally the player moves to `goto`. Without a `goto`, the player returns to the scene, which shows any details that changed. An action with no effects and only `text` is a way to "look at" something.
+
+Give every action some visible feedback, a `text` or a `goto`. Otherwise choosing it seems to do nothing; the validator warns about this.
 
 ### Prompts: typed answers
 
@@ -97,9 +99,9 @@ An action with a `prompt` asks the player to type something. Its effects apply o
 [[scenes.reading_room.actions]]
 label = "Try the cabinet dials"
 show_if = ["!cabinet_open"]
-prompt = "Four dials. Enter four digits."   # shown above the input line
+prompt = "Four dials. Enter four digits."   # shown above the input line, at most 120 characters
 answers = ["4127"]                          # required with a prompt: one or more accepted answers
-max_length = 4                              # optional: input length limit (default 24, at most 32)
+max_length = 4                              # optional: most non-space characters the player can type (default 24, at most 32)
 wrong_text = "The dials click, but the door holds."  # optional (default "Nothing happens.")
 clue = "gardener:greenhouse"                # optional: where the other player finds the answer
 text = "The door swings open."
@@ -107,11 +109,18 @@ set = ["cabinet_open"]
 give = ["brass_key"]
 ```
 
-**Matching answers.** The engine uppercases the typed text and the accepted answers, and removes all whitespace from both, before comparing them. So `fern`, `FERN` and ` f e r n ` all match `"FERN"`. Punctuation counts. Answers must be printable ASCII, because the player types them on the keyboard. The typographic conversions under [Text](#text) don't apply to answers. `max_length` is compared with the answer after whitespace is removed.
+**Matching answers.** The engine uppercases the typed text and the accepted answers, and removes all whitespace from both, before comparing them. So `fern`, `FERN` and ` f e r n ` all match `"FERN"`. Punctuation counts. Answers must be printable ASCII, because the player types them on the keyboard. The only whitespace allowed is the ordinary space, and a non-breaking space is an error. The typographic conversions under [Text](#text) don't apply to answers.
+
+**`max_length`** limits the characters other than spaces. The input line always accepts spaces, up to 32 characters in total. So `answers = ["NEW YORK"]` works with `max_length = 7`. An answer longer than its `max_length`, or longer than 32 characters including spaces, can never be typed, and the validator reports it as an error.
 
 **Wrong answers** show `wrong_text` and change nothing. Players can try again as often as they like.
 
-**`clue`** names a role and scene, `"<role>:<scene>"`, and documents the co-op link: the answer is found in that scene of another role (pointing at the same role is reported as a warning). The validator checks that the answer actually appears there; with several accepted answers, one appearing is enough. It removes everything except letters and digits from that scene's texts (its `text`, its `details` and its actions' `text`) and from the answer, ignores case, and looks for the answer as a substring. So a greenhouse that says "4, 1, 2, 7" satisfies the answer `4127`.
+**`clue`** documents the co-op link: where in another role the answer is found. Pointing at the same role is reported as a warning. It takes one of two forms:
+
+- `"<role>:<scene>"`: the answer is in that scene, in its `text`, its `details` or its actions' `text`.
+- `"<role>:item:<item>"`: the answer is in that item's `name` or `description`, for example a note the other player carries.
+
+The validator checks that the answer actually appears there; with several accepted answers, one appearing is enough. It removes everything except letters and digits from those texts and from the answer, ignores case, and looks for the answer as a substring. So a greenhouse that says "4, 1, 2, 7" satisfies the answer `4127`.
 
 ## Conditions
 
@@ -147,27 +156,73 @@ These rules apply to every displayed string (`title`, `text`, `label`, `prompt`,
   | non-breaking space | space |
 
   Any other non-ASCII character is shown as `?`, and the validator reports it.
-- **Lengths:** the screen shows about 40 characters per line. The length limits above keep titles and menu entries on one line. They are measured after the character conversions.
+- **Lengths:** the screen shows 39 characters per line and 11 lines of text below the title bar. The length limits keep titles and menu entries on one line, and keep a prompt's input line on screen. They are measured after the character conversions, and going over a limit is an error. The adventure's `title` has the same 38-character limit as a scene's.
+
+### Size limits
+
+The device has little memory: parsing a file needs several times its size in RAM. So the engine and the validator refuse files over these limits:
+
+| File | At most |
+|---|---|
+| `adventure.toml` | 8 KB (8,192 bytes) |
+| each role file | 24 KB (24,576 bytes), about 4,000 words |
+| `walkthrough.toml` | 64 KB (desktop only) |
+
+**Nesting and counts.** The engine also refuses a file that nests deeper than the format ever needs. That is 6 levels as the parser counts them, where table headers and each dotted-key part are levels, so `[[scenes.x.actions]]` with `show_if` is already 6. It also refuses a file with more keys, tables and values in total than:
+
+| File | Keys, tables and values |
+|---|---|
+| `adventure.toml` | 512 |
+| each role file | 1,536 |
+| `walkthrough.toml` | 8,192 |
+
+Real content uses about 30 per KB, so a 24 KB role file stays well under its budget. These limits protect the device's small stack and memory from hostile files, which would otherwise need 24–35 times their size in RAM. They may be raised once they are measured on the device [HW].
+
+**TOML version.** Write TOML 1.0. The engine's parser also accepts TOML 1.1 syntax, but the validator reads 1.0 only, so 1.1-only syntax (for example, newlines inside inline tables) fails validation.
+
+**Adventure ids:** saves are kept per adventure `id`. So two adventures with the same `id` share saves and overwrite each other's progress. Give every adventure its own `id`; the validator warns about the example's `id` used anywhere else.
+
+### TOML pitfalls
+
+- **Quotes inside text:** in a `"..."` string, write `\"` for a quote, or use single quotes on the outside (`'She said "no".'`), or a `"""` multi-line string. An unescaped quote is the most common syntax error.
+- **Backslashes:** in `"..."` and `"""..."""` strings a backslash starts an escape, so `\q` is an error. Write `\\`, or use `'...'` / `'''...'''` literal strings.
+- **Tables in order:** each `[[scenes.<id>.actions]]` belongs to the scene named in its header. The header has to name the scene; its position in the file doesn't decide that.
+- **One value per key:** a key can't appear twice in the same table. A second `text =` in one action is a syntax error.
 
 ## `walkthrough.toml`: the automated solution
 
 A walkthrough plays each role through its solution with the real engine and checks where it ends. It is a regression test for the content: if an edit breaks the solution, the test fails.
 
 ```toml
-[roles.archivist]
+[roles.gardener]
 steps = [
-  { choose = "Walk to the stacks" },
-  { choose = "Try the cabinet dials", answer = "1111" },   # a wrong answer: must change nothing
-  { choose = "Try the cabinet dials", answer = "4127" },
+  { hidden = "Enter the greenhouse" },                         # the lock holds before the puzzle
+  { choose = "Take the watering can" },
+  { choose = "Turn the letter wheels", answer = "rose", wrong = true },  # must be rejected and change nothing
+  { choose = "Turn the letter wheels", answer = "fern" },      # must be accepted
+  { choose = "Enter the greenhouse" },
+  { choose = "Water the trays", answer = "1 2 3", wrong = true },
+  { choose = "Water the trays", answer = "3 1 4" },
 ]
-end_scene = "drawer"            # required: the scene the role must end in
-flags = ["cabinet_open"]        # optional: flags that must be set at the end
-items = ["brass_key"]           # optional: items that must be carried at the end
+end_scene = "bloom"             # required: the ending the role must reach
+flags = ["greenhouse_open"]     # optional: flags that must be set at the end
+items = ["watering_can"]        # optional: items that must be carried at the end
 ```
 
-- `steps` and `end_scene` are required for each role in the walkthrough.
-- `choose` names a currently visible action by its exact label. The walkthrough fails if no visible action has that label.
-- `answer` is required for a prompt action, and not allowed otherwise.
+The steps run in order, in the scene the player is in at that point:
+
+| Step | Checks |
+|---|---|
+| `{ choose = "<label>" }` | An action with this label is visible, and the step chooses it. |
+| `{ choose = "<label>", answer = "<text>" }` | The action is a prompt, and the step types the answer, which the engine must accept. |
+| `{ choose = "<label>", answer = "<text>", wrong = true }` | The engine must reject the answer, and nothing may change. |
+| `{ hidden = "<label>" }` | No visible action has this label, although some action in the role does (so a typo cannot make the check pass). Use it to prove that a lock holds until its puzzle is solved. |
+
+- `steps` and `end_scene` are required for each role in the walkthrough, and `end_scene` must be an ending. A role without a section is reported as skipped, not as a failure.
+- Labels are compared as displayed, after the character conversions, so a curly apostrophe matches a straight one.
+- An answer has to be typeable: printable ASCII, within the action's `max_length` and 32 characters in total, even with `wrong = true`.
+- `flags` and `items` must name flags that the content sets and items it declares.
+- [`content/example/walkthrough.toml`](../content/example/walkthrough.toml) is the complete, working example.
 
 ## Checks
 
@@ -186,4 +241,4 @@ The first two catch mistakes. Only the third tells you whether the game is good.
 
 ## Versioning
 
-`format` is the version of this document. The engine refuses content with a version it doesn't know and shows an error screen. Changes that keep old content valid don't bump the version.
+`format` is the version of this document, an integer (`1`, not `1.0`). The engine refuses content with a version it doesn't know and shows an error screen. Changes that keep old content valid don't bump the version.

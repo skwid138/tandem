@@ -1,13 +1,19 @@
 #include <doctest.h>
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <string>
 
 #include "host_storage.hpp"
 
 namespace fs = std::filesystem;
+using tandem::ReadResult;
 using tandem::host::HostStorage;
+using Status = tandem::ReadResult::Status;
 
 namespace {
 // A fresh directory per test under the system temp dir, removed afterwards.
@@ -23,6 +29,18 @@ struct TempDir {
     fs::remove_all(path, ec);
   }
 };
+
+void put(const fs::path& p, const std::string& data) {
+  fs::create_directories(p.parent_path());
+  std::ofstream(p, std::ios::binary) << data;
+}
+
+std::string get(const fs::path& p) {
+  std::ifstream in(p, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+constexpr std::size_t kBig = 1 << 20;
 }  // namespace
 
 TEST_CASE("a written file reads back byte for byte, binary included") {
@@ -30,9 +48,9 @@ TEST_CASE("a written file reads back byte for byte, binary included") {
   HostStorage storage(dir.path);
   const std::string data("line one\nline two\0with a NUL\r\n", 30);
   REQUIRE(storage.write("saves/example/a.sav", data));
-  const auto back = storage.read("saves/example/a.sav");
-  REQUIRE(back.has_value());
-  CHECK(*back == data);
+  const ReadResult back = storage.read("saves/example/a.sav", kBig);
+  REQUIRE(back.ok());
+  CHECK(back.data == data);
 }
 
 TEST_CASE("write replaces the whole file, including a longer old one") {
@@ -40,21 +58,41 @@ TEST_CASE("write replaces the whole file, including a longer old one") {
   HostStorage storage(dir.path);
   REQUIRE(storage.write("f.txt", "a much longer original content"));
   REQUIRE(storage.write("f.txt", "short"));
-  CHECK(storage.read("f.txt").value() == "short");
+  CHECK(storage.read("f.txt", kBig).data == "short");
 }
 
-TEST_CASE("a missing file reads as nullopt") {
+TEST_CASE("write creates a missing root and its directories") {
   TempDir dir;
-  HostStorage storage(dir.path);
-  CHECK_FALSE(storage.read("nope.toml").has_value());
-  CHECK_FALSE(storage.read("missing/dir/nope.toml").has_value());
+  HostStorage storage(dir.path / "players" / "one");
+  REQUIRE(storage.write("example/archivist.0.sav", "x"));
+  CHECK(get(dir.path / "players" / "one" / "example" / "archivist.0.sav") == "x");
 }
 
-TEST_CASE("a directory is not a readable file") {
+TEST_CASE("a missing file is Missing; a directory or other non-file is Failed") {
   TempDir dir;
   fs::create_directories(dir.path / "sub");
   HostStorage storage(dir.path);
-  CHECK_FALSE(storage.read("sub").has_value());
+  CHECK(storage.read("nope.toml", kBig).status == Status::Missing);
+  CHECK(storage.read("missing/dir/nope.toml", kBig).status == Status::Missing);
+  CHECK(storage.read("sub", kBig).status == Status::Failed);
+  REQUIRE(::mkfifo((dir.path / "fifo").c_str(), 0600) == 0);
+  CHECK(storage.read("fifo", kBig).status == Status::Failed);  // and doesn't hang
+  CHECK_FALSE(storage.write("fifo", "x"));                      // nor here
+}
+
+TEST_CASE("the size limit is checked before reading") {
+  TempDir dir;
+  put(dir.path / "f.toml", std::string(100, 'x'));
+  HostStorage storage(dir.path);
+  const ReadResult exact = storage.read("f.toml", 100);
+  CHECK(exact.ok());
+  CHECK(exact.data.size() == 100);
+  const ReadResult over = storage.read("f.toml", 99);
+  CHECK(over.status == Status::TooLarge);
+  CHECK(over.data.empty());
+  CHECK(storage.read("f.toml", 0).status == Status::TooLarge);
+  put(dir.path / "empty.toml", "");
+  CHECK(storage.read("empty.toml", 0).ok());
 }
 
 TEST_CASE("paths that escape the root are refused") {
@@ -67,5 +105,50 @@ TEST_CASE("paths that escape the root are refused") {
   CHECK_FALSE(storage.write((dir.path / "abs.txt").string(), "x"));
   CHECK_FALSE(fs::exists(dir.path / "abs.txt"));
   CHECK_FALSE(storage.write("", "x"));
-  CHECK_FALSE(storage.read("../root/x").has_value());
+  CHECK_FALSE(storage.write(std::string("a\0b", 3), "x"));
+  CHECK(storage.read("../root/x", kBig).status == Status::Failed);
+  CHECK(storage.read(std::string("x\0y", 3), kBig).status == Status::Failed);
+}
+
+TEST_CASE("symlinks below the root are never followed") {
+  TempDir dir;
+  put(dir.path / "outside" / "secret.txt", "secret");
+  fs::create_directories(dir.path / "root" / "real");
+  put(dir.path / "root" / "real" / "file.txt", "inside");
+  fs::create_symlink(dir.path / "outside" / "secret.txt", dir.path / "root" / "link.txt");
+  fs::create_directory_symlink(dir.path / "outside", dir.path / "root" / "linkdir");
+  fs::create_directory_symlink(dir.path / "root" / "real", dir.path / "root" / "inner");
+  HostStorage storage(dir.path / "root");
+
+  CHECK(storage.read("real/file.txt", kBig).data == "inside");
+  // A symlinked file, a symlinked directory pointing out, and even one
+  // pointing inside the root: all refused.
+  CHECK(storage.read("link.txt", kBig).status == Status::Failed);
+  CHECK(storage.read("linkdir/secret.txt", kBig).status == Status::Failed);
+  CHECK(storage.read("inner/file.txt", kBig).status == Status::Failed);
+  CHECK_FALSE(storage.write("link.txt", "overwritten"));
+  CHECK_FALSE(storage.write("linkdir/secret.txt", "overwritten"));
+  CHECK_FALSE(storage.write("linkdir/new.txt", "x"));
+  CHECK(get(dir.path / "outside" / "secret.txt") == "secret");
+  CHECK_FALSE(fs::exists(dir.path / "outside" / "new.txt"));
+}
+
+TEST_CASE("the root itself may be a symlink: the platform chose it") {
+  TempDir dir;
+  fs::create_directories(dir.path / "real");
+  fs::create_directory_symlink(dir.path / "real", dir.path / "root");
+  HostStorage storage(dir.path / "root");
+  REQUIRE(storage.write("a.txt", "x"));
+  CHECK(storage.read("a.txt", kBig).data == "x");
+}
+
+TEST_CASE("a file that can't be written reports failure") {
+  TempDir dir;
+  fs::create_directories(dir.path / "locked");
+  HostStorage storage(dir.path);
+  REQUIRE(::chmod((dir.path / "locked").c_str(), 0500) == 0);
+  if (::geteuid() != 0) {  // root ignores permissions
+    CHECK_FALSE(storage.write("locked/a.txt", "x"));
+  }
+  ::chmod((dir.path / "locked").c_str(), 0700);
 }

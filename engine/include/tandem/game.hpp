@@ -14,7 +14,8 @@ namespace tandem {
 // A read-only view of a game for tests, the headless runner and debugging.
 struct GameSnapshot {
   // The UI view: "title", "scene", "actions", "prompt", "message",
-  // "inventory", "ending" or "error".
+  // "inventory", "ending", "menu" (Escape from a scene or an ending) or
+  // "error".
   std::string screen;
   std::string roleId;   // empty before a role is chosen
   std::string sceneId;  // empty before a role is chosen
@@ -60,8 +61,10 @@ class Game {
   // where it still fits the new content.
   void reloadContent();
 
-  // Starts this role over and discards its saved progress.
-  void resetProgress();
+  // Starts this role over and discards its saved progress. Returns false if
+  // the fresh state couldn't be saved; the old progress may then come back
+  // after a restart. Does nothing, and returns false, when no role is loaded.
+  bool resetProgress();
 
   GameSnapshot snapshot() const;
 
