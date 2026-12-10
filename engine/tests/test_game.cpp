@@ -598,10 +598,11 @@ TEST_CASE("both example roles can be played to their endings with keys") {
     REQUIRE(chooseAction(p.g(), "Return to the reading room"));
     REQUIRE(chooseAction(p.g(), "Try the cabinet dials"));
     answerPrompt(p.g(), "1234");
-    CHECK(bodyRow(p.g(), 0) == "The dials click, but the door holds.");
+    CHECK(flatBody(p.g()).rfind("The dials click, but the door holds.", 0) == 0);
     press(p.g(), Key::Enter);
     answerPrompt(p.g(), "4127");
-    REQUIRE(chooseAction(p.g(), "Unlock the desk drawer"));
+    REQUIRE(chooseAction(p.g(), "Try the drawer's letter wheels"));
+    answerPrompt(p.g(), "roots");
     CHECK(p.screen() == "ending");
     CHECK(p.snap().sceneId == "drawer");
     CHECK(p.snap().flags == std::vector<std::string>{"cabinet_open", "read_botany"});
@@ -614,7 +615,8 @@ TEST_CASE("both example roles can be played to their endings with keys") {
     answerPrompt(p.g(), "fern");
     REQUIRE(chooseAction(p.g(), "Enter the greenhouse"));
     CHECK(flatBody(p.g()).find("4, 1, 2, 7.") != std::string::npos);
-    REQUIRE(chooseAction(p.g(), "Water the third tray"));
+    REQUIRE(chooseAction(p.g(), "Water the trays"));
+    answerPrompt(p.g(), "3 1 4");
     CHECK(p.screen() == "ending");
     CHECK(p.snap().sceneId == "bloom");
   }

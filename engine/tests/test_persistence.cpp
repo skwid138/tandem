@@ -23,7 +23,7 @@ struct Step {
   const char* answer;  // nullptr: not a prompt
 };
 
-// The archivist's walkthrough as a player would key it in, wrong answer
+// The archivist's walkthrough as a player would key it in, wrong answers
 // included: five state-changing actions, so five saves.
 const std::vector<Step> kArchivist = {
     {"Walk to the stacks", nullptr},
@@ -31,7 +31,8 @@ const std::vector<Step> kArchivist = {
     {"Return to the reading room", nullptr},
     {"Try the cabinet dials", "1234"},
     {"Try the cabinet dials", "4127"},
-    {"Unlock the desk drawer", nullptr},
+    {"Try the drawer's letter wheels", "seeds"},
+    {"Try the drawer's letter wheels", "roots"},
 };
 
 const Game::Options kOptions{"example", "archivist"};
@@ -285,7 +286,7 @@ TEST_CASE("a save from different content: unknown items dropped, flags kept, a l
   }
   std::string role = content.files["example/archivist.toml"];
   role = replaced(role, "[items.note]", "[items.letter]");
-  role = replaced(role, "give = [\"brass_key\", \"note\"]", "give = [\"brass_key\", \"letter\"]");
+  role = replaced(role, "give = [\"note\"]", "give = [\"letter\"]");
   role = replaced(role, "[scenes.drawer]", "[scenes.desk]");
   role = replaced(role, "goto = \"drawer\"", "goto = \"desk\"");
   role = replaced(role, "show_if = [\"read_botany\"]", "show_if = [\"read_ferns\"]");

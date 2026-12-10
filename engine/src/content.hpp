@@ -18,6 +18,18 @@ inline constexpr std::uint32_t kDefaultTextSpeed = 60;
 inline constexpr std::uint32_t kMaxTextSpeed = 100000;
 inline constexpr std::uint8_t kDefaultMaxLength = 24;
 inline constexpr std::uint8_t kMaxMaxLength = 32;
+// The prompt's input line holds this many characters, spaces included;
+// max_length limits only the others (spec, "max_length").
+inline constexpr std::size_t kMaxInputChars = 32;
+
+// Display length limits, measured on the normalized text (spec, "Text",
+// "Lengths"). Each keeps its line, or a prompt's input line, on screen.
+inline constexpr std::size_t kMaxTitleChars = 38;  // adventure and scene titles
+inline constexpr std::size_t kMaxRoleNameChars = 30;
+inline constexpr std::size_t kMaxRoleDescriptionChars = 160;
+inline constexpr std::size_t kMaxItemNameChars = 30;
+inline constexpr std::size_t kMaxLabelChars = 36;
+inline constexpr std::size_t kMaxPromptChars = 120;
 inline constexpr const char* kDefaultWrongText = "Nothing happens.";
 inline constexpr int kSupportedFormat = 1;
 

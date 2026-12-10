@@ -1,11 +1,14 @@
 #include <doctest.h>
 
+#include <cstdint>
 #include <string>
 
 #include "text.hpp"
 
 using tandem::detail::isIdentifier;
-using tandem::detail::isTypeable;
+using tandem::detail::codePointName;
+using tandem::detail::findUntypeable;
+using tandem::detail::nonSpaceLength;
 using tandem::detail::normalizeAnswer;
 using tandem::detail::normalizeLine;
 using tandem::detail::normalizeText;
@@ -61,11 +64,27 @@ TEST_CASE("answers are uppercased with all whitespace removed and nothing else c
   CHECK(normalizeAnswer("\tA\nb\r") == "AB");
 }
 
-TEST_CASE("answers must be typeable ASCII") {
-  CHECK(isTypeable("FERN 42!"));
-  CHECK_FALSE(isTypeable("caf\xC3\xA9"));
-  CHECK_FALSE(isTypeable("it\xE2\x80\x99s"));  // a curly apostrophe can't be typed
-  CHECK_FALSE(isTypeable("a\x01"));
+TEST_CASE("answers must be typeable: printable ASCII, and the space is the only whitespace") {
+  std::uint32_t cp = 0;
+  CHECK_FALSE(findUntypeable("FERN 42! ~", cp));
+  REQUIRE(findUntypeable("caf\xC3\xA9", cp));
+  CHECK(codePointName(cp) == "U+00E9");
+  REQUIRE(findUntypeable("NEW\xC2\xA0YORK", cp));  // a no-break space
+  CHECK(codePointName(cp) == "U+00A0");
+  REQUIRE(findUntypeable("it\xE2\x80\x99s", cp));  // a curly apostrophe
+  CHECK(codePointName(cp) == "U+2019");
+  REQUIRE(findUntypeable("a\tb", cp));
+  CHECK(codePointName(cp) == "U+0009");
+  REQUIRE(findUntypeable("x\xF0\x9F\x8C\xBF", cp));
+  CHECK(codePointName(cp) == "U+1F33F");
+  REQUIRE(findUntypeable("\xFF", cp));
+  CHECK(codePointName(cp) == "U+00FF");
+}
+
+TEST_CASE("max_length counts the characters other than spaces") {
+  CHECK(nonSpaceLength("NEW YORK") == 7);
+  CHECK(nonSpaceLength("  ") == 0);
+  CHECK(nonSpaceLength("") == 0);
 }
 
 TEST_CASE("identifiers match [a-z][a-z0-9_]*") {

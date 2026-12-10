@@ -120,7 +120,29 @@ TEST_CASE("a missing or unparsable file names the file") {
 TEST_CASE("an unknown or missing format is refused before anything else") {
   CHECK(loadError("format = 2\n") == "mini/adventure.toml, line 1: unsupported format 2 (this engine reads format 1)");
   CHECK(loadError("id = \"x\"\n") == "mini/adventure.toml: missing 'format'");
-  CHECK(loadError("format = \"1\"\n") == "mini/adventure.toml, line 1: 'format' must be an integer");
+  CHECK(loadError("format = \"1\"\n") ==
+        "mini/adventure.toml, line 1: 'format' must be an integer, such as 1 (not 1.0 or \"1\")");
+  CHECK(loadError("format = 1.0\n").find("'format' must be an integer") != std::string::npos);
+}
+
+TEST_CASE("files over the size limits are refused before reading, naming the limit") {
+  auto storage = miniContent(std::string(kMiniAdventure) + "#" + std::string(8192, 'x') + "\n");
+  Adventure adventure;
+  std::string error;
+  CHECK_FALSE(loadAdventure(storage, "mini", adventure, error));
+  CHECK(error == "mini/adventure.toml: the file is larger than 8192 bytes, the limit for adventure.toml");
+  CHECK(storage.lastMaxBytes == 8192);
+
+  std::string role = std::string(kMiniRole) + "#";
+  role += std::string(24576 - role.size(), 'x');
+  CHECK(roleError(role).empty());  // exactly at the limit
+  CHECK(roleError(role + "x") == "mini/solo.toml: the file is larger than 24576 bytes, the limit for a role file");
+
+  storage = miniContent();
+  storage.files["mini/walkthrough.toml"] = "#" + std::string(65536, 'x');
+  WalkthroughSpec spec;
+  CHECK(loadWalkthrough(storage, "mini", "solo", spec, error) == WalkthroughLoad::Failed);
+  CHECK(error == "mini/walkthrough.toml: the file is larger than 65536 bytes, the limit for walkthrough.toml");
 }
 
 TEST_CASE("each required field of adventure.toml is reported by name") {
@@ -218,20 +240,34 @@ TEST_CASE("prompts are checked: answers, max_length and clue") {
   const std::string prompt = "answers = [\"open\"]";
   CHECK(roleError(replaced(kMiniRole, prompt, "answers = []")).find("'answers' must be a non-empty array") !=
         std::string::npos);
-  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"caf\xC3\xA9\"]")).find("must be printable ASCII") !=
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"caf\xC3\xA9\"]"))
+            .find("answer 'caf\xC3\xA9' has U+00E9, which can't be typed") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"NEW\xC2\xA0YORK\"]")).find("has U+00A0") !=
         std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"NEW\\tYORK\"]")).find("has U+0009") != std::string::npos);
   CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"   \"]")).find("an answer is empty") !=
         std::string::npos);
   CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"opens\"]\nmax_length = 4"))
-            .find("answer 'opens' is longer than max_length 4") != std::string::npos);
-  // Whitespace doesn't count towards max_length.
+            .find("answer 'opens' has 5 characters other than spaces; max_length is 4") != std::string::npos);
+  // Spaces don't count towards max_length...
   CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\" o p e n \"]\nmax_length = 4")).empty());
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"NEW YORK\"]\nmax_length = 7")).empty());
+  // ...but the input line holds 32 characters in all.
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"o p e n o p e n o p e n o p e n o\"]"))
+            .find("is 33 characters long; the input line holds 32") != std::string::npos);
   CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nmax_length = 0"))
             .find("'max_length' must be between 1 and 32") != std::string::npos);
   CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nmax_length = 33"))
             .find("'max_length' must be between 1 and 32") != std::string::npos);
   CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nclue = \"solo\""))
-            .find("must look like \"role:scene\"") != std::string::npos);
+            .find("must look like \"<role>:<scene>\" or \"<role>:item:<item>\"") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nclue = \"solo:item:\"")).find("must look like") !=
+        std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nclue = \"solo:thing:lamp\"")).find("must look like") !=
+        std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nclue = \"solo:item:lamp\"")).empty());
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nclue = \"ghost:item:lamp\"")).find("names an unknown role") !=
+        std::string::npos);
   CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nclue = \"ghost:hall\""))
             .find("names an unknown role") != std::string::npos);
   CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nclue = \"solo:hall\"")).empty());
@@ -244,12 +280,84 @@ TEST_CASE("an ending scene can't have actions") {
   CHECK(roleError(role).find("scene 'out': an ending scene can't have actions") != std::string::npos);
 }
 
-TEST_CASE("keys the format doesn't define are ignored") {
-  std::string adventure = std::string(kMiniAdventure) + "author = \"someone\"\n";
-  adventure = replaced(adventure, "title = \"Mini\"", "title = \"Mini\"\nsubtitle = \"x\"");
-  std::string role = replaced(kMiniRole, "show_if = [\"!has:lamp\"]", "show-if = [\"!has:lamp\"]");
-  role = replaced(role, "text = \"Fresh air.\"", "text = \"Fresh air.\"\nimage = \"images/out.bmp\"\nshow_if = [\"x\"]");
-  CHECK(loadError(adventure, role).empty());
+TEST_CASE("keys the format doesn't define are errors, with a hint for typos") {
+  struct Case {
+    std::string adventure;
+    std::string role;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {replaced(kMiniAdventure, "title = \"Mini\"", "title = \"Mini\"\nauthor = \"x\""), kMiniRole,
+       "mini/adventure.toml, line 4: unknown key 'author'"},
+      {replaced(kMiniAdventure, "start = \"hall\"", "start = \"hall\"\nstrat = \"x\""), kMiniRole,
+       "role 'solo': unknown key 'strat' (did you mean 'start'?)"},
+      {kMiniAdventure, replaced(kMiniRole, "show_if = [\"!has:lamp\"]", "show-if = [\"!has:lamp\"]"),
+       "scene 'hall', action 1: unknown key 'show-if' (did you mean 'show_if'?)"},
+      {kMiniAdventure, replaced(kMiniRole, "text = \"Fresh air.\"", "text = \"Fresh air.\"\nshow_if = [\"x\"]"),
+       "scene 'out': unknown key 'show_if'"},
+      {kMiniAdventure, replaced(kMiniRole, "description = \"Bright.\"", "description = \"Bright.\"\nweight = 2"),
+       "item 'lamp': unknown key 'weight'"},
+      {kMiniAdventure, std::string(kMiniRole) + "\n[extras]\nx = 1\n", "mini/solo.toml, line 28: unknown key 'extras'"},
+  };
+  for (const Case& c : cases) {
+    const std::string expected = c.expected;
+    const std::string actual = loadError(c.adventure, c.role);
+    CAPTURE(expected);
+    CAPTURE(actual);
+    CHECK(actual.find(expected) != std::string::npos);
+  }
+  // `image` is reserved for illustrated scenes and ignored for now.
+  CHECK(loadError(kMiniAdventure, replaced(kMiniRole, "text = \"Fresh air.\"",
+                                           "text = \"Fresh air.\"\nimage = \"images/out.bmp\""))
+            .empty());
+}
+
+TEST_CASE("display lengths over the spec's limits are errors") {
+  const std::string n39(39, 'n');
+  const std::string n31(31, 'n');
+  CHECK(loadError(replaced(kMiniAdventure, "title = \"Mini\"", "title = \"" + n39 + "\""))
+            .find("'title' is 39 characters long; the limit is 38") != std::string::npos);
+  CHECK(loadError(replaced(kMiniAdventure, "name = \"Solo\"", "name = \"" + n31 + "\""))
+            .find("role 'solo': 'name' is 31 characters long; the limit is 30") != std::string::npos);
+  CHECK(loadError(replaced(kMiniAdventure, "description = \"Plays alone.\"",
+                           "description = \"" + std::string(161, 'd') + "\""))
+            .find("'description' is 161 characters long; the limit is 160") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, "name = \"Lamp\"", "name = \"" + n31 + "\""))
+            .find("item 'lamp': 'name' is 31 characters long") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, "title = \"Hall\"", "title = \"" + n39 + "\""))
+            .find("scene 'hall': 'title' is 39 characters long") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, "label = \"Take the lamp\"", "label = \"" + std::string(37, 'l') + "\""))
+            .find("'label' is 37 characters long; the limit is 36") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, "prompt = \"Say the word.\"", "prompt = \"" + std::string(121, 'p') + "\""))
+            .find("'prompt' is 121 characters long; the limit is 120") != std::string::npos);
+  // Measured after the conversions: an em dash counts as two, a run of
+  // spaces as one.
+  CHECK(roleError(replaced(kMiniRole, "label = \"Take the lamp\"",
+                           "label = \"" + std::string(35, 'l') + "\xE2\x80\x94\""))
+            .find("'label' is 37 characters long") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, "label = \"Take the lamp\"", "label = \"" + std::string(30, 'l') + "        x\""))
+            .empty());
+}
+
+TEST_CASE("every content form loads: inline actions and details, dotted keys") {
+  const std::string role = R"(
+items.lamp = { name = "Lamp", description = "Bright." }
+
+[scenes.hall]
+title = "Hall"
+text = "A hall."
+details = [ { show_if = ["lit", "has:lamp"], text = "Lit." } ]
+actions = [
+  { label = "Light", show_if = ["!lit"], set = ["lit"], give = ["lamp"] },
+  { label = "Open the door", prompt = "Say it.", answers = ["open"], goto = "out" },
+]
+
+[scenes.out]
+title = "Outside"
+text = "Air."
+ending = true
+)";
+  CHECK(roleError(role).empty());
 }
 
 TEST_CASE("display strings are normalized at load time") {
@@ -274,17 +382,21 @@ items = ["lamp"]
 )";
   WalkthroughSpec spec;
   std::string error;
-  REQUIRE(loadWalkthrough(storage, "mini", "solo", spec, error));
+  REQUIRE(loadWalkthrough(storage, "mini", "solo", spec, error) == WalkthroughLoad::Loaded);
   REQUIRE(spec.steps.size() == 2);
   CHECK(spec.steps[1].hasAnswer);
   CHECK(spec.steps[1].answer == "open");
+  CHECK_FALSE(spec.steps[1].wrong);
   CHECK(spec.endScene == "out");
-  CHECK_FALSE(loadWalkthrough(storage, "mini", "other", spec, error));
-  CHECK(error == "mini/walkthrough.toml: no walkthrough for role 'other'");
+  CHECK(loadWalkthrough(storage, "mini", "other", spec, error) == WalkthroughLoad::Skipped);
+  CHECK(error == "mini/walkthrough.toml: no section for role 'other'");
   storage.files["mini/walkthrough.toml"] = "[roles.solo]\nend_scene = \"out\"\n";
-  CHECK_FALSE(loadWalkthrough(storage, "mini", "solo", spec, error));
+  CHECK(loadWalkthrough(storage, "mini", "solo", spec, error) == WalkthroughLoad::Failed);
   CHECK(error.find("role 'solo': missing 'steps'") != std::string::npos);
-  storage.files["mini/walkthrough.toml"] = "[roles.solo]\nsteps = []\n";
-  CHECK_FALSE(loadWalkthrough(storage, "mini", "solo", spec, error));
-  CHECK(error.find("role 'solo': missing 'end_scene'") != std::string::npos);
+  storage.files["mini/walkthrough.toml"] =
+      "[roles.solo]\nend_scene = \"out\"\nsteps = [ { hidden = \"a\" }, { choose = \"b\", answer = \"c\", wrong = true } ]\n";
+  REQUIRE(loadWalkthrough(storage, "mini", "solo", spec, error) == WalkthroughLoad::Loaded);
+  CHECK(spec.steps[0].hidden);
+  CHECK(spec.steps[0].label == "a");
+  CHECK(spec.steps[1].wrong);
 }

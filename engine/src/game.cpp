@@ -421,7 +421,9 @@ struct Game::Impl {
     const Action& action = scene().actions[static_cast<std::size_t>(promptAction)];
     switch (command) {
       case Command::Type:
-        if (inputLength < action.maxLength) {
+        // Spaces are always welcome up to the line's length; max_length
+        // limits only the other characters (spec, "max_length").
+        if (inputLength < kMaxInputChars && (ch == ' ' || nonSpaceLength({input, inputLength}) < action.maxLength)) {
           input[inputLength++] = ch;
           rebuild();
         }
@@ -838,9 +840,9 @@ struct Game::Impl {
   bool afterMessageReveal = false;
 
   int promptAction = -1;
-  char input[kMaxMaxLength] = {};
+  char input[kMaxInputChars] = {};
   std::uint8_t inputLength = 0;
-  char inputRow[kMaxMaxLength + 3] = {};  // "> " + input + "_"
+  char inputRow[kMaxInputChars + 3] = {};  // "> " + input + "_"
 
   std::string error;
   std::string errorDisplay;

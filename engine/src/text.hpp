@@ -3,6 +3,8 @@
 // Text rules shared by the loader, the rules and the UI. The single source is
 // docs/content-format.md ("Text", "Matching answers", "Identifiers").
 
+#include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -24,8 +26,17 @@ std::string normalizeLine(std::string_view raw);
 // printable ASCII because the player types them (spec, "Matching answers").
 std::string normalizeAnswer(std::string_view raw);
 
-// True when every byte is printable ASCII (0x20..0x7E) or ASCII whitespace.
-bool isTypeable(std::string_view s);
+// Finds the first character a player can't type: anything outside printable
+// ASCII (0x20..0x7E), so tabs and line breaks too; the only whitespace an
+// answer may hold is the ordinary space. Sets `codePoint` (decoded from
+// UTF-8) and returns true if there is one.
+bool findUntypeable(std::string_view s, std::uint32_t& codePoint);
+
+// "U+00A0": how messages name a character, so an invisible one is visible.
+std::string codePointName(std::uint32_t codePoint);
+
+// Characters other than the ordinary space: what max_length limits.
+std::size_t nonSpaceLength(std::string_view s);
 
 // [a-z][a-z0-9_]*
 bool isIdentifier(std::string_view s);
