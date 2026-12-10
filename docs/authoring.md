@@ -1,0 +1,109 @@
+# Writing and playtesting an adventure
+
+This is the workflow for writing a real adventure without touching C++: write TOML files, check them, play them in the simulator, and lock the solution in with a walkthrough. The format is defined in [content-format.md](content-format.md), and [`content/example/`](../content/example/) is a complete small adventure to copy from.
+
+Everything here runs on the Mac. Nothing here says anything about the device.
+
+## 1. Set up once
+
+Build the project ([README](../README.md#build-and-test-macos)):
+
+```sh
+cmake -S . -B build
+cmake --build build -j
+```
+
+Keep personal adventures in `private/`, which Git ignores ([private/README.md](../private/README.md)):
+
+```sh
+mkdir -p private/adventures
+cp -R content/example private/adventures/mygame
+```
+
+Then change `id` and `title` in `private/adventures/mygame/adventure.toml`.
+
+## 2. Write
+
+- Each role gets its own file of scenes, items and actions. Each role's world is separate. The co-op comes from clues: put the answer to one role's prompt in the other role's text, and record it with `clue = "<role>:<scene>"`. The validator then checks that the answer really appears there.
+- **Writing with an AI assistant:** give it [content-format.md](content-format.md) and the example's four files, and ask it to write in exactly that format. Then validate what comes back. Expect a few broken references, and fix them from the validator's messages.
+- Typographic quotes, dashes and `…` are fine; the engine converts them. Other non-ASCII characters (accents, emoji) can't be displayed, and the validator flags them.
+
+## 3. Check the structure
+
+```sh
+uv run --project tools/validate tandem-validate --format text private/adventures/mygame
+```
+
+This catches broken references, typos in key names, unreachable scenes, missing endings, text too long for the screen, undisplayable characters, and clues whose answer isn't where the `clue` says. **Exit 0 means valid** (warnings are allowed). It doesn't tell you whether the game can actually be finished, or whether it's fun.
+
+## 4. Play it
+
+Both players side by side, one Mac:
+
+```sh
+build/platform/desktop/tandem-sim --content private/adventures --adventure mygame --saves private/saves
+```
+
+- F1 and F2 switch the active player.
+- **F5 reloads the files after an edit and keeps your progress.**
+- F6 starts the active player over.
+- F12 saves screenshots to `out/`.
+- Ctrl+Q quits.
+- On a Mac keyboard, hold fn for the F-keys.
+
+**A real playtest:** two people, each seeing only their own screen, talking as they would on the day. Run one window per person, on separate Macs if possible:
+
+```sh
+build/platform/desktop/tandem-sim --role archivist --content private/adventures --adventure mygame --saves private/saves/a
+build/platform/desktop/tandem-sim --role gardener --content private/adventures --adventure mygame --saves private/saves/b
+```
+
+Game keys, provisional until the Cardputer keyboard is verified (`engine/src/keys.cpp`):
+
+| Key | Does |
+|---|---|
+| any key while text is appearing | show all of it at once |
+| Enter | open the actions; confirm |
+| 1–9 | pick that action (or role) |
+| Up/Down, or `;` and `.` | move or scroll |
+| `i` | inventory |
+| Esc or Backspace | back |
+| at a prompt: type, Backspace, Enter, Esc | type an answer, erase, try it, cancel |
+
+The screen shows 39 characters per line, with 11 lines of text below the title bar.
+
+## 5. Lock in the solution
+
+Write `walkthrough.toml` with each role's steps (see the spec), then:
+
+```sh
+build/platform/headless/tandem-headless walkthrough --content private/adventures --adventure mygame
+```
+
+It plays every role through the real engine and checks that each reaches its ending. Run it after every edit: if a change breaks the solution, it fails and says at which step.
+
+Screenshots of any moment, without a window:
+
+```sh
+build/platform/headless/tandem-headless play --content private/adventures --adventure mygame --role archivist --keys "wait:5000 enter" --screenshot out/archivist-actions.png
+```
+
+## Three kinds of checking
+
+| | Answers | Tool |
+|---|---|---|
+| Structural validation | Are the files well formed and consistent? | `tandem-validate` |
+| Deterministic progression | Can each role be finished, exactly as written? | `tandem-headless walkthrough` |
+| Human playtesting | Is it fair, clear and fun? Are the clues findable? Does it take about ten minutes? | people |
+
+Only the last one tells you whether the game is good. Playtest early with people who don't know the answers.
+
+## Playtest checklist
+
+- [ ] Each player needs something only the other can see, at least once in each direction.
+- [ ] Every clue can be read out loud unambiguously: numbers, spelling, left and right.
+- [ ] Neither player is stuck waiting for long. Alternate who needs help.
+- [ ] Wrong answers give a gentle hint, not just "Nothing happens".
+- [ ] Multiple-choice puzzles can't be solved by trying every option, unless that's fine.
+- [ ] The endings land at about the same time for both players.
+- [ ] Nothing personal is in `content/`: personal adventures stay in `private/`.

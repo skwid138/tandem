@@ -10,12 +10,15 @@ Early development (started 2026-12-10). The three states are kept apart:
 
 | Part | Implemented | Automatically validated | Hardware-validated |
 |---|---|---|---|
-| Platform contract (`Game`, `Framebuffer`, `KeyEvent`, `Storage`) | Yes; `Game` is a placeholder | Framebuffer and host storage unit tests | n/a |
-| Content format v1 and example adventure | Spec and example written | Example parses as TOML; validator and walkthrough pending | n/a |
-| Engine core | In progress | — | — |
-| Desktop simulator | In progress | — | n/a |
-| Content validator | In progress | — | n/a |
+| Platform contract (`Game`, `Framebuffer`, `KeyEvent`, `Storage`, `screenText`) | Yes | Unit tests | n/a |
+| Content format v1 and example adventure | Spec, example and walkthrough | The validator passes it clean; walkthroughs of both roles pass through the engine (CTest) | n/a |
+| Engine core: loader, rules, screens, typewriter, 6×10 font, saves | Yes (`engine/`) | 104 test cases. Torn-write and power-loss tests at every byte offset of every save. A targeted mutation check (`engine/tests/mutation_check.py`) kills all 20 mutants. No allocation per frame or key (measured) | Not started (SD durability, RAM, keyboard and legibility are [HW]) |
+| Headless runner (`tandem-headless`) | Yes (`platform/headless/`) | CLI tests; walkthrough on the example | n/a |
+| Desktop simulator (`tandem-sim`) | Yes (`platform/desktop/`) | Unit tests; dummy-video tests compare each view's pixels with its game; smoke runs | n/a (interactive use not yet checked by the owner) |
+| Content validator (`tandem-validate`) | Yes (`tools/validate/`) | 131 pytest tests, ruff, mypy --strict | n/a |
 | Cardputer firmware | Feasibility in progress | — | Not started |
+
+To write and playtest content, see [docs/authoring.md](docs/authoring.md).
 
 ## Build and test (macOS)
 
@@ -27,7 +30,9 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Set `-DTANDEM_BUILD_SIMULATOR=OFF` to build without SDL2.
+Set `-DTANDEM_BUILD_SIMULATOR=OFF` to build without SDL2. The content validation test needs `uv` and is skipped without it.
+
+macOS's `make` 3.81 judges file freshness to the second. An edit saved within a second of the previous build can be missed. If a result looks stale, build again from clean (`rm -rf build`); the engine's mutation script does this for every mutant.
 
 ## Layout
 
@@ -45,6 +50,9 @@ private/      git-ignored: personal content and assets (README only is tracked)
 ## Documentation
 
 - [docs/content-format.md](docs/content-format.md): how to write an adventure
+- [docs/authoring.md](docs/authoring.md): writing, validating, playing and playtesting, step by step
+- [docs/deployment.md](docs/deployment.md): what the firmware must do as a Launcher guest
+- [engine/font/PROVENANCE.md](engine/font/PROVENANCE.md): the bundled font (X.org misc-fixed 6×10, public domain)
 - [docs/architecture.md](docs/architecture.md): modules, contract and constraints
 - [docs/adr/](docs/adr/): decisions
 - [CONTEXT.md](CONTEXT.md): glossary

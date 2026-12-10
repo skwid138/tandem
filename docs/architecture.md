@@ -33,7 +33,9 @@ The engine knows nothing about SDL, Arduino, M5Stack, MeshCore, radios or Launch
 - **Failure:** never crash on bad content or a bad save. Show an error screen with the file and the problem.
 - **Determinism:** no wall-clock time and no randomness in game rules. Animations advance only by `tick(ms)`, so tests are exact.
 
-## Screens (provisional; key bindings settle once the keyboard is verified)
+## Screens (key bindings provisional until the keyboard is verified)
+
+The layout is a title bar, 11 body rows of 39 columns (X.org misc-fixed 6×10), a 2 px scroll bar and a footer of key hints. Every binding and its hint live in `engine/src/keys.cpp`. `Game::screenText()` returns the rows exactly as drawn, for tests and the headless runner.
 
 | Screen | Purpose |
 |---|---|
