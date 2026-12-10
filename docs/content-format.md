@@ -158,6 +158,20 @@ These rules apply to every displayed string (`title`, `text`, `label`, `prompt`,
   Any other non-ASCII character is shown as `?`, and the validator reports it.
 - **Lengths:** the screen shows 39 characters per line and 11 lines of text below the title bar. The length limits keep titles and menu entries on one line, and keep a prompt's input line on screen. They are measured after the character conversions, and going over a limit is an error. The adventure's `title` has the same 38-character limit as a scene's.
 
+### Size limits
+
+The device has little memory: parsing a file needs several times its size in RAM. So the engine and the validator refuse files over these limits:
+
+| File | At most |
+|---|---|
+| `adventure.toml` | 8 KB (8,192 bytes) |
+| each role file | 24 KB (24,576 bytes), about 4,000 words |
+| `walkthrough.toml` | 64 KB (desktop only) |
+
+Arrays and inline tables can be nested at most 4 deep. The format never needs more than 3, and the limit protects the device's small stack from hostile files. These limits may be raised once they are measured on the device [HW].
+
+**Adventure ids:** saves are kept per adventure `id`. So two adventures with the same `id` share saves and overwrite each other's progress. Give every adventure its own `id`; the validator warns about the example's `id` used anywhere else.
+
 ### TOML pitfalls
 
 - **Quotes inside text:** in a `"..."` string, write `\"` for a quote, or use single quotes on the outside (`'She said "no".'`), or a `"""` multi-line string. An unescaped quote is the most common syntax error.

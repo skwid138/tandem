@@ -27,3 +27,7 @@ __pycache__/
 !/private/README.md
 
 .DS_Store
+
+# IDE build folders and generated compile databases (absolute paths)
+/cmake-build-*/
+compile_commands.json

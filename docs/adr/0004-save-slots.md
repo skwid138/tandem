@@ -17,9 +17,14 @@ The usual desktop pattern, writing a temporary file and renaming it over the old
 - **Loading** reads both slots, keeps those that parse, have a matching CRC, a known format and the right adventure and role, and uses the one with the higher sequence. If neither is valid, the role starts fresh, and the screen says so if a save file existed.
 - **Content that changed since the save** (an updated game on the card): unknown items are dropped, flags are kept, and if the saved scene no longer exists the role goes back to its start scene.
 
+- **A save counts only once it is verified:** the record is read back, decoded, and compared with the state that was saved. Only then is that slot the newest. Otherwise the next save goes to the same slot again.
+
 ## Consequences
 
-- Correctness relies only on "a write may tear", not on rename semantics. A torn or corrupt slot fails its CRC, and the other slot still holds the previous save.
+- Correctness doesn't depend on rename semantics. It does rely on two assumptions:
+  - **A write may tear but is never reordered:** `Storage::write` returns true only once the data has been handed to the medium (fsync on a host, `f_sync`/close on FAT). So save N is on the medium before save N+1 starts overwriting the other slot.
+  - **A torn or corrupt slot fails its CRC**, so the other slot still holds the previous save.
+- **Residual risk [HW]:** a read-back may be served from a cache rather than the medium, and an SD card's controller may hold acknowledged writes in its own cache. Neither is visible to the game. If the medium loses a write it acknowledged, and the next save then tears, both slots can be lost. Desktop tests model this only as a contract violation; it is checked on hardware.
 - Host tests inject torn writes, failed writes, corrupt and truncated reads, and missing slots through a `Storage` wrapper.
 - **Residual risk [?]:** a power cut during a FAT metadata update (directory entry, FAT table) can damage more than the file being written, and SD cards don't promise that a sector write is atomic. Two slots don't fully protect against that. For a short game the worst case, losing progress, is acceptable. It is documented here, not engineered away.
 - Desktop test results are evidence about the logic, not about SD-card durability. That needs physical validation [HW].

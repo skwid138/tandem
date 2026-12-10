@@ -60,8 +60,10 @@ class Game {
   // where it still fits the new content.
   void reloadContent();
 
-  // Starts this role over and discards its saved progress.
-  void resetProgress();
+  // Starts this role over and discards its saved progress. Returns false if
+  // the fresh state couldn't be saved; the old progress may then come back
+  // after a restart. Does nothing, and returns false, when no role is loaded.
+  bool resetProgress();
 
   GameSnapshot snapshot() const;
 
