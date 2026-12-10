@@ -42,8 +42,8 @@ Each stage lists what to do, what should happen, what counts as a failure, and h
 ### Stage 1: boot and screen (`cardputer-diag`, no SD card)
 
 - **Do:** write `cardputer-diag`, remove the SD card, switch on. Optionally open the USB serial console (115200). The diagnostics build first shows "Diagnostics: writes test files to the SD card ... Press any key to start"; press a key.
-- **Expect:** a "No SD card" screen in a 6 × 8 font, readable, right way up, the version line at the bottom matching the build. Serial: `[tandem] tandem-adventure 0.1.0+g...` and a `boot:` line with heap figures, `flash writes refused 0` and `formats refused 0`. The `boot:` line is printed after the frame is allocated: **record its free heap and largest block**, the figures the engine's content-size limits depend on (estimate 230–280 KB).
-- **Failure:** repeated boot banners (reboot loop), a blank or white screen, wrong orientation, `flash writes refused` above 0.
+- **Expect:** a "No SD card" screen in a 6 × 8 font, readable, right way up, the version line at the bottom matching the build. Serial: `[tandem] tandem-adventure 0.1.0+g...` and a status line `[tandem] status v=1 ev=boot ...` with `flash_refused=0` and `formats_refused=0` (format: [firmware/cardputer/README.md](../firmware/cardputer/README.md#status-lines); if the console opened too late, press Enter in it to get the `boot` line again). It is sampled after the frame is allocated: **record its `heap_total`, `heap_free` and `heap_largest`**, the figures the engine's content-size limits depend on (estimate 230–280 KB free).
+- **Failure:** repeated boot banners (reboot loop), a blank or white screen, wrong orientation, `flash_refused` above 0.
 - **Recovery:** switch off; reflash the previous firmware in download mode.
 
 ### Stage 2: SD, content load and frame (`cardputer-diag`, SD card in)
@@ -110,7 +110,7 @@ Edit files **on the test card only**, never in the repository:
 
 - **Do (cardputer-lab):** install `cardputer` `firmware.bin` as a guest with the lab's gates, then start it from Launcher. Before and after, read back (read only) and hash the NVS, otadata and coredump partitions and check the MeshCore identity with the lab's tools.
 - **Software reset:** with `cardputer-diag` installed the same way, type `reset` and Enter on the diagnostics screen; it calls `esp_restart()`. **Expect** (per the lab's Launcher research) the diagnostics build to come back, not Launcher.
-- **Expect:** the game boots to the title screen. Power off and on returns to Launcher. A software reset returns to the game. NVS, otadata and coredump hashes unchanged; MeshCore identity unchanged; `flash writes refused 0` in the log.
+- **Expect:** the game boots to the title screen. Power off and on returns to Launcher. A software reset returns to the game. NVS, otadata and coredump hashes unchanged; MeshCore identity unchanged; `flash_refused=0` in the status lines.
 - **Failure:** any changed partition hash or identity check; the game not starting from Launcher (bootloader compatibility); Launcher not returning on power-on.
 - **Recovery:** the lab's restore procedure, with its own approvals.
 

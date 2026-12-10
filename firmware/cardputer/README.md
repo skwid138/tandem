@@ -23,6 +23,7 @@ src/sd_paths.*        SD path rules (pure C++, host-tested)
 src/sd_storage.*      tandem::Storage over the ESP-IDF VFS (FatFs; host-tested)
 src/screen.*          frame present and text screens (M5GFX)
 src/flash_guard.*     keeps the firmware from writing the flash or formatting the card
+src/status_report.*   status lines: heap, stack, frame timing (pure C++, host-tested)
 src/diag.*            diagnostics build only (SD self-test, key display)
 src/version.hpp       firmware version string
 scripts/              build hooks: reproducibility, version, image check and audit
@@ -114,6 +115,49 @@ python3 -I firmware/cardputer/scripts/test_image_check.py
 
 FAT32 (FAT12/16 also work; exFAT does not). Copy an adventure directory to `/tandem/adventures/<adventure>/`; the build plays `example` (`TANDEM_ADVENTURE_DIR`). Saves go to `/tandem/saves/<id>/slot0/<role>.sav` and `slot1/`, where `<id>` is the adventure's `id`; the firmware creates those folders. The diagnostics build writes only under `/tandem/saves/_diag/`, and only after a key press. The card is never formatted. Nothing outside `/tandem` is read or written. With no card, or no `adventure.toml`, the firmware shows an error screen and retries on any key.
 
+## Status lines
+
+Both environments report memory, stack and frame timing on the USB serial console (the ESP32-S3's USB-Serial/JTAG port, `/dev/cu.usbmodem*` on macOS; the baud rate is ignored on this port). Each report is one line of `key=value` pairs:
+
+```text
+[tandem] status v=1 ev=play up_ms=61000 heap_total=... heap_free=... ... formats_refused=0 fw=0.1.0+g1234567
+```
+
+When a line is written (`ev`):
+
+| `ev` | When |
+|---|---|
+| `boot` | once, right after the 64,800-byte frame buffer is allocated (also before the "Out of memory" screen) |
+| `start` | the game was created: `adventure.toml` loaded, and a role if one was resumed |
+| `slow` | after a key the game took 20 ms or more to handle: a role load, a save |
+| `play` | every 10 s while playing; frame and key figures cover those 10 s, then start again |
+| `ask` | any input from the host (press Enter in the monitor): first the kept `boot` and `start` lines again, unchanged, then `ask` with the figures now. A console opened late still gets the startup figures. The diagnostics build does the same once after its report |
+
+Keys, always all of them and in this order. Every value is a decimal integer except `ev` and `fw`:
+
+| Key | Meaning |
+|---|---|
+| `v` | format version, 1. New keys are only ever appended; `v` changes when a meaning changes |
+| `up_ms` | `millis()` when the line was sampled |
+| `heap_total` | size of all internal, byte-addressable heap regions (`heap_caps_get_total_size(MALLOC_CAP_INTERNAL \| MALLOC_CAP_8BIT)`): the application's heap, not the chip's 512 KiB of SRAM |
+| `heap_free` | free bytes in those regions now |
+| `heap_largest` | the largest block one allocation could get now (fragmentation shows as `heap_largest` far below `heap_free`) |
+| `heap_min` | the lowest `heap_free` since boot (ESP-IDF's low-water mark) |
+| `stack_size` | the loop task's stack, 16,384 B |
+| `stack_free_min` | the loop task's high-water mark: bytes of its stack never touched since it started |
+| `frames` | frames rendered and pushed in the window |
+| `push_avg_us`, `push_max_us` | time to push one frame to the panel (`presentFrame`: 64,800 bytes over SPI) |
+| `render_avg_us`, `render_max_us` | time for `Game::render` to draw one frame into the buffer |
+| `key_max_us` | the slowest key the game handled in the window |
+| `key_us` | the key that caused an `ev=slow` line; 0 otherwise |
+| `dropped` | lines not written since boot because the port had no room |
+| `flash_refused`, `formats_refused` | flash writes and SD formats refused by `flash_guard` since boot; anything but 0 is a finding |
+| `fw` | the firmware version (`X.Y.Z+g<commit>`, `.dirty` for a changed tree) |
+
+What the figures mean and how to read them on a device: [docs/hardware-session-1.md](../../docs/hardware-session-1.md#reading-the-status-lines).
+
+The lines never slow the game: one is written only if the USB transmit buffer (2 KB) can take all of it at once, otherwise it is dropped and counted. Arduino's `HWCDC::write()` would otherwise wait up to about 2 s per call once the buffer is full while USB is connected and nothing reads (Arduino-ESP32 3.3.12 `cores/esp32/HWCDC.cpp`: 20 retries of `tx_timeout_ms` = 100 ms) [V source]. Nothing allocates: a frame costs two pairs of `micros()` calls, and a line is formatted into a static buffer. The `ev=start` line replaces the earlier `game started:` report, and `ev=boot` the `boot:` report.
+
 ## Standalone install (owner only, never for Launcher)
 
 Under Launcher, only `firmware.bin` is used. For a standalone test on a **disposable** device, a merged image holds the bootloader, partition table (`default_8MB.csv`), `boot_app0.bin` and the app. This command only creates a file; it was not run, and writing it to a device needs the owner's approval and the validation plan's preconditions:
@@ -129,7 +173,7 @@ cd firmware/cardputer
 - Everything compiles as the framework's C++20 (`gnu++2a`). Forcing `-std=gnu++17` links Matter, Bluetooth and Wi-Fi (+581 KB); see the research doc.
 - `-D BOARD_ID=24` fixes the board. Without it M5GFX probes pins the LoRa Cap uses and writes NVS.
 - The `-Wl,--wrap` flags and `src/flash_guard.cpp` belong together. The post-build audit fails if one is missing.
-- `src/main.cpp` sets the loop task's stack to 16 KB (content loading needs more than Arduino's 8 KB), mounts the SD card with two file slots (each costs 4 KB of heap), and pushes at most about 30 frames per second. After a crash, watchdog or brownout reset it waits for a key before loading content.
+- `src/main.cpp` sets the loop task's stack to 16 KB (content loading needs more than Arduino's 8 KB), mounts the SD card with two file slots (each costs 4 KB of heap), sets the USB serial transmit buffer to 2 KB (status lines), and pushes at most about 30 frames per second. After a crash, watchdog or brownout reset it waits for a key before loading content.
 - M5Cardputer is started without its keyboard reader (`begin(cfg, false)`); `src/keyboard.cpp` reads the TCA8418 itself (docs/keyboard.md, "Our own reader"). Don't turn the library's reader back on.
 - toml++ is configured only by the engine (`engine/src/toml_config.hpp`); the firmware adds just its include path. Don't define `TOML_*` macros here.
 - `scripts/stack_bound.py` computes the static worst-case stack of a built image (measurement only): `python3 -I firmware/cardputer/scripts/stack_bound.py firmware/cardputer/.pio/build/cardputer/firmware.elf --toolchain .cache/platformio/packages/toolchain-xtensa-esp-elf/bin`, from the repository root.
