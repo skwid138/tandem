@@ -12,6 +12,7 @@ from .model import Role
 from .reader import Reader, join
 from .role_file import parse_role_file
 from .toml_io import load_toml
+from .wording import humanize
 
 SUPPORTED_FORMAT = 1
 DEFAULT_TEXT_SPEED = 60
@@ -43,7 +44,7 @@ def validate(root: Path) -> list[Finding]:
             walkthrough.check_walkthrough(walk, roles, sink)
 
     crosscheck.check_roles(roles, sink)
-    return _sorted(sink.findings)
+    return humanize(_sorted(sink.findings), roles)
 
 
 def _sorted(findings: list[Finding]) -> list[Finding]:
