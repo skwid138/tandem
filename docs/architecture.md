@@ -28,6 +28,37 @@ The engine knows nothing about SDL, Arduino, M5Stack, MeshCore, radios or Launch
 
 `Storage` has one optional hook, `refresh()`, with a default that does nothing and succeeds. The engine calls it just before it reads its storage again at the player's request (Enter on the error screen, or `Game::reloadContent()`): once per request, on the content storage and then on the saves storage (once if both are one object), never by itself or in a loop. After a save failed, the engine also calls it on the saves storage once before the next save attempt (the player's next state-changing action), so a card put back mid-game takes saves again; the saves storage must therefore be able to remount on its own. A backend on removable media re-establishes access there: a card pulled and put back leaves a stale mount, so the firmware remounts the SD card. It returns false while the medium is unavailable; the engine then reads nothing and stays on the error screen. It must not create, change or delete any file.
 
+## Adventure library (issue #2)
+
+One firmware can offer every adventure on the card; each adventure and role keeps its own saves.
+
+- **Contract, additive:**
+  - `Storage::listDirectories(path, maxEntries)` returns the names of the directories directly inside `path` (`""` is the root), or `Missing`, `TooMany` or `Failed`. Its default returns `Failed`, so existing backends compile and behave as before.
+  - `Game::Options::library` (default false) turns the library on. `adventureDir` is then unused, and `roleId`, if set, applies to whichever adventure is chosen.
+  - `GameSnapshot` gains `adventureDir` and the screen name `"library"`.
+  - A game without `library` is exactly the single-adventure game of before.
+- **Discovery:**
+  - The library lists the content root and skips hidden names (starting with `.`).
+  - It reads each remaining directory's `adventure.toml` with the ordinary loader, under its size and value limits; it never reads a role file. It keeps only the directory, `id` and `title`, then drops the parsed file.
+  - The order is by directory name (byte order), whatever order the medium lists them in.
+  - More than 16 directories is an error, not an arbitrary subset.
+  - A directory whose `adventure.toml` doesn't load stays listed, marked as unplayable. Choosing it shows its error screen, and Enter retries as usual.
+- **Saves stay apart:**
+  - Saves are kept under the adventure's `id` (ADR-0004), so two directories with the same `id` would share them. Every directory with a duplicated `id` is unplayable: all of them, not all but the first, so adding a copy can never hand an existing adventure's saves to another directory.
+  - The check runs on every load in library mode (a choice, a retry, a reload), against the latest scan.
+  - An `id` is an identifier (`[a-z][a-z0-9_]*`), so it can never be a reserved name such as the firmware diagnostics' `_diag` folder or a hidden one.
+- **Screens and menu:**
+  - A **library** screen lists the titles, numbered; unplayable entries are dimmed with the reason. Choosing one opens the adventure's role selection (or its fixed role), where each role resumes its own saves.
+  - In library mode the in-game menu adds **Choose another adventure**. The error screen's Escape opens the menu too (Continue, Restart this role for a saves error, Choose another adventure), so a broken adventure is never a dead end.
+  - Leaving a role or an adventure keeps its progress, which is on the card after every state change. If the last save failed, leaving first tries to save once more (refreshing the storage). If that fails too, the game stays and says so, rather than drop progress held only in memory.
+- **RAM:**
+  - The listing holds at most 16 names. The library keeps three short strings per entry plus a display line, a few KB at most.
+  - The scan parses one `adventure.toml` at a time, the same peak as loading one adventure today.
+  - Nothing is allocated per frame or key; scanning allocates like loading.
+- **Platforms:**
+  - The simulator gains `--library`; the headless runner's `play` gains `--library`. Existing options and commands are unchanged.
+  - The firmware keeps playing its one adventure until it implements `listDirectories` (opendir/readdir on the SD card) and sets `library`.
+
 ## Constraints the engine keeps
 
 - **C++17, no exceptions, no RTTI needed.** The engine library is built with `-fno-exceptions -Werror` on the desktop, so code that wouldn't build for the device fails early.
