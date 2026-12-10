@@ -178,6 +178,15 @@ TEST_CASE("open loads the higher sequence whichever slot holds it, and saves ove
   }
 }
 
+TEST_CASE("equal sequences, which this engine never writes, resolve to slot 0") {
+  MemoryStorage storage;
+  storage.files[kSlot0] = encodeSaveRecord(9, "mini", "solo", stepState(1));
+  storage.files[kSlot1] = encodeSaveRecord(9, "mini", "solo", stepState(2));
+  PortableState loaded;
+  REQUIRE(reopen(storage, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(1)));
+}
+
 TEST_CASE("an invalid slot is ignored; with no valid slot the role starts fresh") {
   struct Case {
     const char* name;
