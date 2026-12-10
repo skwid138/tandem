@@ -11,7 +11,6 @@
 #include "headless_cli.hpp"
 
 namespace fs = std::filesystem;
-using tandem::headless::roleIdsFromAdventureToml;
 using tandem::headless::runHeadless;
 
 namespace {
@@ -67,16 +66,21 @@ bool looksLikePng240x135(const fs::path& p) {
          png.compare(16, 8, std::string("\0\0\0\xF0\0\0\0\x87", 8)) == 0;
 }
 
-// A two-role adventure with no walkthrough file: its walkthroughs fail with
-// any engine, which makes it a stable fixture for the failure path.
-void writeAdventureWithoutWalkthrough(const TempDir& dir) {
+// A two-role adventure: "first" has a walkthrough section that fails at
+// step 1 unless `firstPasses`; "second" has none and is skipped.
+void writeFixture(const TempDir& dir, bool firstPasses) {
   dir.write("adv/adventure.toml",
             "format = 1\nid = \"adv\"\ntitle = \"Fixture\"\n"
             "[[roles]]\nid = \"first\"\nname = \"First\"\ndescription = \"One.\"\nstart = \"a\"\nfile = \"first.toml\"\n"
             "[[roles]]\nid = \"second\"\nname = \"Second\"\ndescription = \"Two.\"\nstart = \"a\"\nfile = \"second.toml\"\n");
-  const char* role = "[scenes.a]\ntitle = \"A\"\ntext = \"End.\"\nending = true\n";
+  const char* role =
+      "[scenes.a]\ntitle = \"A\"\ntext = \"Start.\"\n"
+      "[[scenes.a.actions]]\nlabel = \"Go on\"\ngoto = \"b\"\n"
+      "[scenes.b]\ntitle = \"B\"\ntext = \"The end.\"\nending = true\n";
   dir.write("adv/first.toml", role);
   dir.write("adv/second.toml", role);
+  dir.write("adv/walkthrough.toml", std::string("[roles.first]\nsteps = [ { choose = \"") +
+                                        (firstPasses ? "Go on" : "Go back") + "\" } ]\nend_scene = \"b\"\n");
 }
 
 }  // namespace
@@ -146,43 +150,26 @@ TEST_CASE("a missing content root is an I/O failure, reported as JSON too") {
   CHECK(p.code == 5);
 }
 
-TEST_CASE("walkthrough without --role needs a readable adventure.toml") {
+TEST_CASE("walkthrough without --role needs an adventure the engine can load") {
   TempDir dir;
   const Run missing = run({"walkthrough", "--content", dir.path.string(), "--adventure", "nope"});
-  CHECK(missing.code == 5);
-  CHECK(contains(missing.out, "cannot read"));
+  CHECK(missing.code == 1);
+  CHECK(contains(missing.out, "\"error\": \"cannot list the roles: "));
+  CHECK(contains(missing.err, "cannot list the roles"));
 
   dir.write("broken/adventure.toml", "format = = 1\n");
   const Run broken = run({"walkthrough", "--content", dir.path.string(), "--adventure", "broken"});
   CHECK(broken.code == 1);
-  CHECK(contains(broken.out, "broken/adventure.toml: "));
+  CHECK(contains(broken.out, "cannot list the roles"));
 
   dir.write("empty/adventure.toml", "format = 1\n");
   const Run empty = run({"walkthrough", "--content", dir.path.string(), "--adventure", "empty"});
   CHECK(empty.code == 1);
-  CHECK(contains(empty.out, "no [[roles]] listed"));
 }
 
-TEST_CASE("role ids come from adventure.toml in file order") {
-  const auto example = roleIdsFromAdventureToml(readAll(kExampleContent / "example" / "adventure.toml"));
-  REQUIRE(example.ok);
-  CHECK(example.ids == std::vector<std::string>{"archivist", "gardener"});
-
-  const auto noId = roleIdsFromAdventureToml("[[roles]]\nid = \"a\"\n[[roles]]\nname = \"B\"\n");
-  CHECK_FALSE(noId.ok);
-  CHECK(noId.ids.empty());
-  CHECK(noId.error == "role 2 has no id");
-
-  CHECK_FALSE(roleIdsFromAdventureToml("roles = \"not an array\"\n").ok);
-  CHECK_FALSE(roleIdsFromAdventureToml("[[roles]]\nid = 7\n").ok);
-  const auto bad = roleIdsFromAdventureToml("x = [\n");
-  CHECK_FALSE(bad.ok);
-  CHECK(contains(bad.error, "(line "));
-}
-
-TEST_CASE("a failing walkthrough exits 1 and reports every role") {
+TEST_CASE("a failing walkthrough exits 1; a role without a section is skipped") {
   TempDir dir;
-  writeAdventureWithoutWalkthrough(dir);
+  writeFixture(dir, false);
   const Run r = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv"});
   CHECK(r.code == 1);
   CHECK(contains(r.out, "\"version\": 1"));
@@ -190,30 +177,74 @@ TEST_CASE("a failing walkthrough exits 1 and reports every role") {
   CHECK(contains(r.out, "\"ok\": false"));
   const auto first = r.out.find("\"role\": \"first\"");
   const auto second = r.out.find("\"role\": \"second\"");
-  CHECK(first != std::string::npos);
-  CHECK(second != std::string::npos);
+  REQUIRE(first != std::string::npos);
+  REQUIRE(second != std::string::npos);
   CHECK(first < second);
-  CHECK_FALSE(contains(r.out, "\"passed\": true"));
-  CHECK_FALSE(contains(r.out, "\"message\": \"\""));
-  CHECK(contains(r.err, "first: FAILED"));
-  CHECK(contains(r.err, "second: FAILED"));
+  const std::string firstEntry = r.out.substr(first, second - first);
+  const std::string secondEntry = r.out.substr(second);
+  CHECK(contains(firstEntry, "\"passed\": false"));
+  CHECK(contains(firstEntry, "\"skipped\": false"));
+  CHECK(contains(firstEntry, "Go back"));
+  CHECK(contains(secondEntry, "\"passed\": false"));
+  CHECK(contains(secondEntry, "\"skipped\": true"));
+  CHECK(contains(r.err, "first: FAILED after"));
+  CHECK(contains(r.err, "second: skipped"));
+}
+
+TEST_CASE("passed and skipped roles together are a success") {
+  TempDir dir;
+  writeFixture(dir, true);
+  const Run r = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv"});
+  CHECK(r.code == 0);
+  CHECK(contains(r.out, "\"ok\": true"));
+  CHECK(contains(r.out, "\"skipped\": true"));
+  CHECK(contains(r.err, "first: passed (1 steps)"));
+  CHECK(contains(r.err, "second: skipped"));
 }
 
 TEST_CASE("walkthrough --role runs only that role") {
   TempDir dir;
-  writeAdventureWithoutWalkthrough(dir);
+  writeFixture(dir, false);
   const Run r = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--role", "second"});
-  CHECK(r.code == 1);
+  CHECK(r.code == 0);
   CHECK(contains(r.out, "\"role\": \"second\""));
   CHECK_FALSE(contains(r.out, "\"role\": \"first\""));
+
+  const Run unknown = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--role", "third"});
+  CHECK(unknown.code == 1);
+  CHECK(contains(unknown.out, "\"skipped\": false"));
 }
 
-TEST_CASE("the example walkthrough's exit code agrees with its report") {
+TEST_CASE("content can't reach the terminal raw through stderr") {
+  TempDir dir;
+  writeFixture(dir, true);
+  // A role id carrying an escape sequence (clear screen) and a bidi override.
+  const Run r = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--role",
+                     "x\x1b[2J\xE2\x80\xAEy"});
+  CHECK(r.code == 1);
+  CHECK_FALSE(contains(r.err, "\x1b"));
+  CHECK_FALSE(contains(r.err, "\xE2\x80\xAE"));
+  CHECK(contains(r.err, "x\\x1b[2J\\u202ey: FAILED"));
+  // stdout is JSON, escaped by the JSON writer.
+  CHECK(contains(r.out, "x\\u001b[2J"));
+}
+
+TEST_CASE("the example walkthrough passes for both roles") {
   const Run r = run({"walkthrough", "--content", kExampleContent.string(), "--adventure", "example"});
+  CHECK(r.code == 0);
+  CHECK(contains(r.out, "\"ok\": true"));
   CHECK(contains(r.out, "\"role\": \"archivist\""));
   CHECK(contains(r.out, "\"role\": \"gardener\""));
-  const bool ok = contains(r.out, "\"ok\": true");
-  CHECK(r.code == (ok ? 0 : 1));
+  CHECK_FALSE(contains(r.out, "\"passed\": false"));
+}
+
+TEST_CASE("Escape on a scene opens the in-game menu") {
+  // The wait finishes the typewriter reveal, so Escape isn't spent on it.
+  const Run r = run({"play", "--content", kExampleContent.string(), "--adventure", "example", "--role", "archivist",
+                     "--keys", "wait:60000 esc"});
+  CHECK(r.code == 0);
+  CHECK(contains(r.out, "\"screen\": \"menu\""));
+  CHECK(contains(r.out, "\"sceneId\": \"reading_room\""));
 }
 
 TEST_CASE("play reports the final snapshot and writes the screenshots it was asked for") {

@@ -11,6 +11,7 @@
 
 #include "host_storage.hpp"
 #include "key_mapping.hpp"
+#include "present_pacer.hpp"
 #include "sim_options.hpp"
 #include "tandem/framebuffer.hpp"
 #include "tandem/game.hpp"
@@ -30,8 +31,10 @@ class Simulator {
   };
 
   // Starts SDL video and opens the window. SDL is shut down again when the
-  // simulator is destroyed, so only one may exist at a time.
-  static CreateResult create(const SimOptions& options);
+  // simulator is destroyed, so only one may exist at a time. Presents are at
+  // least `presentIntervalMs` apart (see PresentPacer).
+  static CreateResult create(const SimOptions& options,
+                             std::uint32_t presentIntervalMs = kDefaultPresentIntervalMs);
   ~Simulator();
   Simulator(const Simulator&) = delete;
   Simulator& operator=(const Simulator&) = delete;
@@ -40,7 +43,9 @@ class Simulator {
   int run();
 
   // One frame: waits up to waitMs for input, handles it, advances every game
-  // by the real elapsed time, and presents only if something changed.
+  // by the real elapsed time, and presents only if something changed and the
+  // present interval allows it. Pending changes stay pending, so the last
+  // state is always presented.
   void frame(int waitMs);
 
   void handleEvent(const SDL_Event& event);
@@ -74,12 +79,14 @@ class Simulator {
     SDL_Texture* texture = nullptr;
   };
 
-  explicit Simulator(const SimOptions& options);
+  Simulator(const SimOptions& options, std::uint32_t presentIntervalMs);
   bool initialise(std::string& error, int& exitCode);
   void runCommand(SimCommand command);
   void setActive(std::size_t index);
   void updateTitle();
   void compose();
+  // True when a game or the chrome has something not yet presented.
+  bool pending() const;
   // The role a view is playing: the game's choice once made, else --role.
   std::string roleId(const View& view) const;
 
@@ -89,6 +96,7 @@ class Simulator {
   std::size_t active_ = 0;
   bool quit_ = false;
   bool chromeDirty_ = true;  // highlight or window contents need redrawing
+  PresentPacer pacer_;
   std::uint64_t presents_ = 0;
   std::uint64_t lastTicks_ = 0;
   unsigned screenshotCounter_ = 0;
