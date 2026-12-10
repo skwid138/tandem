@@ -4,7 +4,7 @@ Standalone firmware that runs the tandem-adventure engine on the M5Stack Cardput
 
 | State | |
 |---|---|
-| Implemented | yes; the engine is still the placeholder `Game` |
+| Implemented | yes, with the real engine; `main` at `6d97dfe` needs one engine helper renamed to compile for the device (see the research doc) |
 | Automatically validated | builds, host tests, image check, reproducible builds |
 | Hardware-validated | **no**: see [docs/hardware-validation-plan.md](../../docs/hardware-validation-plan.md) |
 
@@ -13,14 +13,13 @@ Building never touches a device. Uploading, monitoring or anything else that ope
 ## Layout
 
 ```text
-platformio.ini        pinned platform, packages, libraries; four environments
+platformio.ini        pinned platform, packages, libraries; two environments
 src/main.cpp          setup, loop, error screens, SD mount, radio NSS
 src/key_translator.*  keys -> KeyEvent (pure C++, host-tested)
 src/sd_paths.*        SD path rules (pure C++, host-tested)
 src/sd_storage.*      tandem::Storage over the ESP-IDF VFS (FatFs)
 src/screen.*          frame present and text screens (M5GFX)
 src/flash_guard.*     keeps the firmware from writing the flash
-src/toml_probe.*      measurement builds only
 src/diag.*            diagnostics build only (SD self-test, key display)
 src/version.hpp       firmware version string
 scripts/              build hooks: reproducibility, version, image check and audit
@@ -44,19 +43,17 @@ uv venv --python 3.13.18 .cache/pio-venv
 uv pip install --python .cache/pio-venv/bin/python 'platformio==6.2.0'
 ```
 
-Build all four environments:
+Build both environments:
 
 ```sh
 cd firmware/cardputer
-PLATFORMIO_CORE_DIR="$PWD/../../.cache/platformio" PLATFORMIO_SETTING_ENABLE_TELEMETRY=no ../../.cache/pio-venv/bin/pio run -e cardputer -e cardputer-diag -e cardputer-tomlprobe -e cardputer-tomlprobe-charconv
+PLATFORMIO_CORE_DIR="$PWD/../../.cache/platformio" PLATFORMIO_SETTING_ENABLE_TELEMETRY=no ../../.cache/pio-venv/bin/pio run -e cardputer -e cardputer-diag
 ```
 
 | Environment | Purpose |
 |---|---|
 | `cardputer` (default) | the firmware |
-| `cardputer-diag` | hardware validation: SD self-test, frame-push timing, a screen showing every key event (no game) |
-| `cardputer-tomlprobe` | measurement only: also parses the adventure's TOML files at startup and shows what that cost |
-| `cardputer-tomlprobe-charconv` | the same with toml++'s `TOML_FLOAT_CHARCONV=1` |
+| `cardputer-diag` | hardware validation: SD self-test, a measured content load (time, heap, stack), frame-push timing, a screen showing every key event (no game) |
 
 Outputs, in `firmware/cardputer/.pio/build/<environment>/` (git-ignored; never commit them):
 
@@ -112,7 +109,7 @@ python3 -I firmware/cardputer/scripts/test_image_check.py
 
 ## SD card
 
-FAT32 (FAT12/16 also work; exFAT does not). Copy an adventure directory to `/tandem/adventures/<adventure>/`; the build plays `example` (`TANDEM_ADVENTURE_DIR`). Saves go to `/tandem/saves/`. Nothing outside `/tandem` is read or written. With no card, or no `adventure.toml`, the firmware shows an error screen and retries on any key.
+FAT32 (FAT12/16 also work; exFAT does not). Copy an adventure directory to `/tandem/adventures/<adventure>/`; the build plays `example` (`TANDEM_ADVENTURE_DIR`). Saves go to `/tandem/saves/<id>/slot0/<role>.sav` and `slot1/`, where `<id>` is the adventure's `id`; the diagnostics build writes only under `/tandem/saves/_diag/`. Nothing outside `/tandem` is read or written. With no card, or no `adventure.toml`, the firmware shows an error screen and retries on any key.
 
 ## Standalone install (owner only, never for Launcher)
 
@@ -130,3 +127,5 @@ cd firmware/cardputer
 - `-D BOARD_ID=24` fixes the board. Without it M5GFX probes pins the LoRa Cap uses and writes NVS.
 - The `-Wl,--wrap` flags and `src/flash_guard.cpp` belong together. The post-build audit fails if one is missing.
 - `src/main.cpp` sets the loop task's stack to 16 KB (content loading needs more than Arduino's 8 KB), mounts the SD card with two file slots (each costs 4 KB of heap), and pushes at most about 30 frames per second.
+- toml++ is configured only by the engine (`engine/src/toml_config.hpp`); the firmware adds just its include path. Don't define `TOML_*` macros here.
+- `scripts/stack_bound.py` computes the static worst-case stack of a built image (measurement only): `python3 -I firmware/cardputer/scripts/stack_bound.py firmware/cardputer/.pio/build/cardputer/firmware.elf --toolchain .cache/platformio/packages/toolchain-xtensa-esp-elf/bin`, from the repository root.

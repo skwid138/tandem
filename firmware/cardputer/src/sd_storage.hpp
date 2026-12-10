@@ -1,7 +1,6 @@
 #pragma once
 
 #include <cstddef>
-#include <optional>
 #include <string>
 #include <utility>
 #include <sys/stat.h>
@@ -37,25 +36,18 @@ class SdStorage final : public Storage {
   // `root` is a VFS path inside the mount point, e.g. "/sd/tandem".
   explicit SdStorage(std::string root, const FileIo& io = posixFileIo()) : root_(std::move(root)), io_(io) {}
 
-  // The adapter's own ceiling for any read: the heap has roughly 250-300 KB
-  // free after the frame [HW: measure]. The content format's limits are
-  // lower (adventure.toml 8 KB, role files 24 KB).
+  // The adapter's own ceiling for any read, whatever the caller asks. The
+  // content format's limits are lower (adventure.toml 8 KB, role files
+  // 24 KB, saves smaller still); the heap has roughly 230-280 KB free after
+  // the frame [I; HW: measure].
   static constexpr std::size_t kMaxFileBytes = 64 * 1024;
 
-  // The outcome of a size-limited read. It mirrors tandem::ReadResult in the
-  // reviewed Storage contract, which the engine has not adopted yet: once it
-  // has, read(path, maxBytes) is readLimited() and this struct goes.
-  struct Read {
-    enum class Status { Ok, Missing, TooLarge, Failed };
-    Status status = Status::Failed;
-    std::string data;
-  };
-
-  // Checks the size with fstat() before reading anything, so an oversized
-  // file never costs RAM.
-  Read readLimited(const std::string& path, std::size_t maxBytes) const;
-
-  std::optional<std::string> read(const std::string& path) override;
+  // The whole file if it is at most `maxBytes` (and kMaxFileBytes) long.
+  // The size is checked with fstat() before anything is read, so an
+  // oversized file never costs RAM. Missing means the file or a directory on
+  // its path doesn't exist (FatFs reports both as ENOENT); every other
+  // failure, including a path outside the root, is Failed.
+  ReadResult read(const std::string& path, std::size_t maxBytes) override;
 
   // Truncates and rewrites the file, then fsync()s and closes it, checking
   // every step: true only once FatFs has written the data and the directory

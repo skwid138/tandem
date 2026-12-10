@@ -5,8 +5,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#include <utility>
-
 #include "sd_paths.hpp"
 
 namespace tandem::cardputer {
@@ -47,9 +45,9 @@ const FileIo& posixFileIo() {
   return io;
 }
 
-SdStorage::Read SdStorage::readLimited(const std::string& path, std::size_t maxBytes) const {
-  using Status = Read::Status;
-  Read result;
+ReadResult SdStorage::read(const std::string& path, std::size_t maxBytes) {
+  using Status = ReadResult::Status;
+  ReadResult result;
   const auto full = joinSdPath(root_, path);
   if (!full) {
     return result;  // Failed: a path outside the root is not "missing"
@@ -81,14 +79,6 @@ SdStorage::Read SdStorage::readLimited(const std::string& path, std::size_t maxB
   }
   result.status = Status::Ok;
   return result;
-}
-
-std::optional<std::string> SdStorage::read(const std::string& path) {
-  Read r = readLimited(path, kMaxFileBytes);
-  if (r.status != Read::Status::Ok) {
-    return std::nullopt;
-  }
-  return std::move(r.data);
 }
 
 bool SdStorage::write(const std::string& path, const std::string& data) {

@@ -41,42 +41,65 @@ Each stage lists what to do, what should happen, what counts as a failure, and h
 - **Failure:** repeated boot banners (reboot loop), a blank or white screen, wrong orientation, `flash writes refused` above 0.
 - **Recovery:** switch off; reflash the previous firmware in download mode.
 
-### Stage 2: SD and frame (`cardputer-diag`, SD card in)
+### Stage 2: SD, content load and frame (`cardputer-diag`, SD card in)
 
-- **Do:** insert the card, press any key (retries the mount).
-- **Expect:** the engine's test pattern: dark blue with a 1-pixel white border exactly on all four screen edges. Serial: `SD self-test 6/6 ok`, write and read times, `frame push avg ... us`.
-- **Failure:** border missing on an edge or off by a few pixels (panel offsets), wrong colours (byte order), self-test below 6/6, frame push far above about 13 ms.
+- **Do:** insert the card (with `content/example/` copied to `/tandem/adventures/example/`), press any key (retries the mount).
+- **Expect:** a test pattern: dark blue with a 1-pixel white border exactly on all four screen edges. Serial:
+  - `SD self-test 6/6 ok` with write and read times (files under `/tandem/saves/_diag/`);
+  - `roles ...` and `archivist ...` lines: load time, heap kept by the loaded game, heap peak;
+  - `screen scene` (the archivist's first scene loaded), `after load stack min free ... B`;
+  - `frame push avg ... us`.
+- **Record:** the load's heap peak and the stack's minimum free bytes. The static bound is 12.8 KB of the 16 KB stack, so expect at least about 3.5 KB free.
+- **Failure:** border missing on an edge or off by a few pixels (panel offsets), wrong colours (byte order), self-test below 6/6, `screen error`, a reboot during the load, less than 1 KB of stack left, frame push far above about 13 ms.
 - **Recovery:** none needed on the device; the card can be reformatted on a computer.
 
 ### Stage 3: keyboard (`cardputer-diag`)
 
-- **Do:** press keys and watch the diagnostics screen (and serial): every letter, digit and symbol, with and without Shift; Enter, Backspace, Tab, Space; Fn + `;` `.` `,` `/`; Fn + `` ` ``; hold an arrow and Backspace; Ctrl, Alt and Opt chords; type fast.
-- **Expect:** each key shows the event in docs/keyboard.md's mapping table. A held arrow or Backspace starts repeating after about half a second, then about 14 per second. Ctrl/Alt/Opt chords, Fn + letters, Fn + Backspace and Fn + digits show nothing. No missed or doubled keys when typing quickly.
+- **Do:** press keys and watch the diagnostics screen (and serial): every letter, digit and symbol, with and without Shift; Enter, Backspace, Tab, Space; bare `` ` `` `;` `.` `,` `/`; Fn + `;` `.` `,` `/`; Fn + `` ` ``; hold an arrow and Backspace; Ctrl, Alt and Opt chords; type fast.
+- **Expect:** each key shows the event in docs/keyboard.md's mapping table: bare `` ` `` `;` `.` `,` `/` as characters, Fn + them as Escape and arrows. A held arrow or Backspace starts repeating after about half a second, then about 14 per second. Ctrl/Alt/Opt chords, Fn + letters, Fn + Backspace and Fn + digits show nothing. No missed or doubled keys when typing quickly.
 - **Failure:** wrong characters, missed keys, stuck repeats, phantom keys during three-key chords (record which), repeat timing that feels wrong.
-- **Record:** the loop stack's minimum free bytes (the task has 16 KB) and the heap figures shown. Repeat after stage 4 once the real engine loads content.
 
-### Stage 4: TOML cost (`cardputer-tomlprobe`, then `cardputer-tomlprobe-charconv`)
+### Stage 4: stack and size limits (`cardputer-diag`, then `cardputer`; test card only)
 
-- **Do:** write each probe build with the card in, switch on.
-- **Expect:** a "TOML probe ok" screen and serial report: each file's size and parsed-tree size, scene/action/item counts (archivist and gardener each with several scenes), free heap and low-water mark. Any key continues to the test pattern.
-- **Failure:** "TOML probe FAILED", a crash or reboot during the parse, a tree size that would not fit the heap budget.
+Edit files **on the test card only**, never in the repository:
 
-### Stage 5: with the Cap fitted (repeat stages 1–3)
+- **Stack at the nesting cap:** replace `/tandem/adventures/example/archivist.toml` on the card with exactly these two lines:
 
-- **Do:** switch off, fit the Cap with its antenna attached, repeat stages 1–3.
-- **Expect:** the same results, in particular `SD self-test 6/6 ok` (the radio's NSS is held high, so it stays off the shared SPI lines).
+  ```toml
+  k1 = [[[[[1.0000000000000000000000000000000000000000000000000000001e-300]]]]]
+  k2 = [[[[[[0]]]]]]
+  ```
+
+  `k1` nests to the cap with a long float (the deepest parse path); `k2` goes one level past it. With `cardputer-diag`: **expect** `screen error` naming the nesting depth, no reboot, and `after load stack min free` of at least about 3 KB. Record the figure.
+- **Size limits:** pad `adventure.toml` with comment lines past 8,192 bytes, and separately a role file past 24,576 bytes. With `cardputer`: **expect** the engine's error screen naming the file and the limit, and "Fix the content files, then restart." No reboot.
+- **Missing content:** remove `adventure.toml`: **expect** the adapter's "Adventure missing" screen; any key retries. Remove the card: "No SD card".
+- **Restore** the card from `content/example/` afterwards.
+- **Note:** after a content error, "restart" means switching off and on. Under Launcher that returns to Launcher first.
+
+### Stage 5: play (`cardputer`)
+
+- **Do:** write `cardputer`, switch on with the example on the card. Choose a role (`1`, `2`, or `;` `.` and Enter). Play a few actions, a prompt and the inventory (`i`).
+- **In-game menu:** from a scene press bare `` ` `` (or Fn + `` ` ``). **Expect** a menu with Restart this role and Choose another role.
+  - **Restart:** choose it; **expect** "Enter: start over  Esc: keep playing"; Enter starts the role over, Escape keeps the progress.
+  - **Choose another role:** **expect** the role selection; the other role starts from its own save or fresh.
+- **Saves:** switch off mid-role and on again; **expect** the role to resume where it was. On a computer, the card holds `/tandem/saves/example/slot0/<role>.sav` and `slot1/`.
+- **Failure:** keys that do nothing, the menu not opening without Fn, a restart that doesn't take after a power cycle, "Saving failed! Progress may be lost." in the footer, any file written outside `/tandem/`.
+
+### Stage 6: with the Cap fitted (repeat stages 1–3 and 5)
+
+- **Do:** switch off, fit the Cap with its antenna attached, repeat stages 1–3 and 5.
+- **Expect:** the same results, in particular `SD self-test 6/6 ok` and saves that load (the radio's NSS is held high, so it stays off the shared SPI lines).
 - **Failure:** SD errors only with the Cap fitted (bus contention, or 10 MHz too fast with the extra load).
 - **Optional:** an SDR or spectrum view at 902–928 MHz shows no transmissions. The firmware has no radio code, so this is a sanity check only.
 
-### Stage 6: as a Launcher guest (lab procedure)
+### Stage 7: as a Launcher guest (lab procedure)
 
 - **Do (cardputer-lab):** install `cardputer` `firmware.bin` as a guest with the lab's gates, then start it from Launcher. Before and after, read back (read only) and hash the NVS, otadata and coredump partitions and check the MeshCore identity with the lab's tools.
-- **Expect:** the game boots (with the card: the test pattern now; the real game later). Power off and on returns to Launcher. A software reset returns to the game. NVS, otadata and coredump hashes unchanged; MeshCore identity unchanged; `flash writes refused 0` in the log.
+- **Expect:** the game boots to the title screen. Power off and on returns to Launcher. A software reset returns to the game. NVS, otadata and coredump hashes unchanged; MeshCore identity unchanged; `flash writes refused 0` in the log.
 - **Failure:** any changed partition hash or identity check; the game not starting from Launcher (bootloader compatibility); Launcher not returning on power-on.
 - **Recovery:** the lab's restore procedure, with its own approvals.
 
-### Later, once the engine exists
+### Stage 8: save durability (later, many runs)
 
-- Play the example adventure on two devices.
-- **Save durability:** save repeatedly and cut the power (side switch, then battery removal if possible) during saves; afterwards the game must load the previous or the newest save, never nothing (ADR-0004). Repeat many times; record the card model. This is the only evidence about SD durability.
-- Typewriter speed, redraw rate and battery runtime.
+- Save repeatedly and cut the power (side switch, then battery removal if possible) during saves; afterwards the game must load the previous or the newest save, never nothing (ADR-0004). Repeat many times; record the card model. This is the only evidence about SD durability.
+- Also: two devices playing the example together, typewriter speed, redraw rate and battery runtime.

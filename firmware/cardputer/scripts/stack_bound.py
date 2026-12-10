@@ -1,0 +1,282 @@
+#!/usr/bin/env python3
+"""Static worst-case stack bound for the Cardputer firmware (Xtensa, windowed ABI).
+
+    python3 -I firmware/cardputer/scripts/stack_bound.py \\
+        firmware/cardputer/.pio/build/cardputer/firmware.elf \\
+        --toolchain .cache/platformio/packages/toolchain-xtensa-esp-elf/bin \\
+        [ROOT ...]      (default roots: loopTask(, tandem::Game::Game()
+
+Prints, for each root, the bound in bytes and the path that reaches it.
+Measurement only; not part of the build. Results and limits are recorded
+in docs/research/embedded-platform.md ("Stack").
+
+Method:
+- A function's frame is the operand of its `entry a1, N`, which in the
+  windowed ABI includes the register-spill areas. Direct calls are
+  call0/4/8/12 to a function's first address.
+- Indirect calls (callx) are resolved only by the EDGES table below: the
+  engine's Storage calls, SdStorage's FileIo pointers, newlib syscalls to
+  the FAT VFS, and FatFs disk I/O to Arduino's SD driver.
+- objdump leaves some precompiled ESP-IDF functions undecoded (shown as data
+  words). OVERRIDES gives those on the load path their frame (from objdump of
+  the library objects) and their callees.
+- Exception paths are left out: the firmware never catches, so a throw ends
+  in abort.
+- Each recursive strongly connected component counts as its heaviest simple
+  path plus (depth - 1) times its heaviest simple cycle, with depth from
+  DEPTH; the longest path over the component DAG is the bound. A recursive
+  component without a DEPTH entry is reported as UNBOUNDED and counted once.
+
+Limits: the bound is only as complete as EDGES for indirect calls; data words
+that objdump decodes as calls can add spurious (pessimistic) edges.
+"""
+
+import argparse
+import os
+import re
+import subprocess
+import sys
+from collections import defaultdict
+
+# (caller, callee) for indirect calls. "ENGINE" means any tandem:: function
+# outside the adapter. A name ending in "(" or "::" is a demangled prefix.
+EDGES = [
+    ("ENGINE", "tandem::cardputer::SdStorage::read("),
+    ("ENGINE", "tandem::cardputer::SdStorage::write("),
+    ("tandem::cardputer::SdStorage::read(", "tandem::cardputer::(anonymous namespace)::openRead("),
+    ("tandem::cardputer::SdStorage::read(", "read"),
+    ("tandem::cardputer::SdStorage::read(", "fstat"),
+    ("tandem::cardputer::SdStorage::read(", "close"),
+    ("tandem::cardputer::SdStorage::read(", "_open_r"),
+    ("tandem::cardputer::SdStorage::read(", "_read_r"),
+    ("tandem::cardputer::SdStorage::read(", "_fstat_r"),
+    ("tandem::cardputer::SdStorage::read(", "_close_r"),
+    ("tandem::cardputer::SdStorage::write(", "tandem::cardputer::(anonymous namespace)::openWrite("),
+    ("tandem::cardputer::SdStorage::write(", "write"),
+    ("tandem::cardputer::SdStorage::write(", "close"),
+    ("tandem::cardputer::SdStorage::write(", "esp_vfs_fsync"),
+    ("tandem::cardputer::SdStorage::write(", "esp_vfs_mkdir"),
+    ("tandem::cardputer::SdStorage::write(", "_open_r"),
+    ("tandem::cardputer::SdStorage::write(", "_write_r"),
+    ("tandem::cardputer::SdStorage::write(", "_close_r"),
+    ("open", "_open_r"),
+    ("read", "_read_r"),
+    ("write", "_write_r"),
+    ("close", "_close_r"),
+    ("fstat", "_fstat_r"),
+    ("ff_disk_read", "ff_sd_read("),
+    ("ff_disk_write", "ff_sd_write("),
+    ("ff_disk_ioctl", "ff_sd_ioctl("),
+]
+
+# Undecoded functions: frame (from `objdump -d libvfs.a` / `libfatfs.a`:
+# `entry a1, 32`) and callees. VFS_LOOKUP stands for get_vfs_for_path (48)
+# and translate_path (32), called and returned from before the dispatch.
+OVERRIDES = {
+    "_open_r": (32, ["vfs_fat_open", "VFS_LOOKUP"]),
+    "_read_r": (32, ["vfs_fat_read", "VFS_LOOKUP"]),
+    "_write_r": (32, ["vfs_fat_write", "VFS_LOOKUP"]),
+    "_close_r": (32, ["vfs_fat_close", "VFS_LOOKUP"]),
+    "_fstat_r": (32, ["vfs_fat_fstat", "VFS_LOOKUP"]),
+    "esp_vfs_fsync": (32, ["vfs_fat_fsync", "VFS_LOOKUP"]),
+    "esp_vfs_mkdir": (32, ["vfs_fat_mkdir", "VFS_LOOKUP"]),
+    "ff_disk_read": (32, ["ff_sd_read("]),
+    "ff_disk_write": (32, ["ff_sd_write("]),
+    "ff_disk_ioctl": (32, ["ff_sd_ioctl("]),
+}
+
+# Recursion bounds: frames of a component's heaviest cycle on the stack at once.
+# - toml++'s parser: parse_value raises the nesting count on entry and fails
+#   once it exceeds TOML_MAX_NESTED_VALUES (6), so at most 7 frames.
+# - toml++'s update_region_ends follows tree depth: at most 7.
+# - std sorting of at most 1,536 values (the role-file budget): introsort and
+#   stable-sort recursion at most 2 * ceil(log2(1536)) = 22.
+# - sdCommand re-enters once (CMD55 + ACMDn); _vfprintf_r once through
+#   __sbprintf; the ostream sentry/flush pair once.
+DEPTH = {
+    "toml::": 7,
+    "void std::__merge": 22,
+    "void std::__inplace_stable_sort": 22,
+    "void std::__stable_sort": 22,
+    "_ZSt16__introsort_loop": 22,
+    "std::basic_ostream": 2,
+    "sdCommand(": 2,
+    "__sbprintf": 2,
+    "_vfprintf_r": 2,
+}
+
+EXCLUDE_PREFIXES = (
+    "std::__throw_", "__cxa_throw", "__cxa_allocate_exception", "_Unwind_", "__cxa_begin_catch",
+    "std::terminate", "__cxxabiv1::__terminate", "abort",
+)
+
+FN_RE = re.compile(r"^([0-9a-f]+) <([^>]+)>:$")
+ENTRY_RE = re.compile(r"\sentry\s+a1, (0x[0-9a-f]+|\d+)")
+CALL_RE = re.compile(r"\scall(?:0|4|8|12)\s+([0-9a-f]+) <")
+CALLX_RE = re.compile(r"\scallx(?:0|4|8|12)\s")
+
+
+def parse(disassembly):
+    frame, raw, start_of, indirect = {}, defaultdict(set), {}, set()
+    cur, seen_entry = None, False
+    for line in disassembly.splitlines():
+        m = FN_RE.match(line)
+        if m:
+            cur = m.group(2)
+            frame.setdefault(cur, 0)
+            start_of[int(m.group(1), 16)] = cur
+            seen_entry = False
+            continue
+        if cur is None:
+            continue
+        if not seen_entry:
+            e = ENTRY_RE.search(line)
+            if e:
+                frame[cur] = int(e.group(1), 0)
+                seen_entry = True
+        c = CALL_RE.search(line)
+        if c:
+            raw[cur].add(int(c.group(1), 16))
+        if CALLX_RE.search(line):
+            indirect.add(cur)
+    calls = defaultdict(set)
+    for f, addrs in raw.items():
+        for a in addrs:
+            if a in start_of:  # otherwise a data word decoded as a call
+                calls[f].add(start_of[a])
+    return frame, calls, indirect
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    ap.add_argument("elf")
+    ap.add_argument("--toolchain", required=True, help="directory with xtensa-esp32s3-elf-objdump and -c++filt")
+    ap.add_argument("roots", nargs="*", default=["loopTask(", "tandem::Game::Game("])
+    args = ap.parse_args(argv)
+    objdump = os.path.join(args.toolchain, "xtensa-esp32s3-elf-objdump")
+    cxxfilt = os.path.join(args.toolchain, "xtensa-esp32s3-elf-c++filt")
+    dis = subprocess.run([objdump, "-d", args.elf], check=True, capture_output=True, text=True).stdout
+    frame, calls, indirect = parse(dis)
+    names = list(frame)
+    demangled = subprocess.run([cxxfilt], input="\n".join(names), check=True, capture_output=True, text=True)
+    dem = dict(zip(names, demangled.stdout.splitlines()))
+
+    def matches(n, p):
+        d = dem[n]
+        if p == "ENGINE":
+            return d.startswith("tandem::") and not d.startswith("tandem::cardputer::")
+        if p.endswith("(") or p.endswith("::"):
+            return d.startswith(p)
+        return d == p or n == p
+
+    frame["VFS_LOOKUP"], dem["VFS_LOOKUP"] = 48, "VFS_LOOKUP"
+    names.append("VFS_LOOKUP")
+    for fname, (size, targets) in OVERRIDES.items():
+        if fname in frame:
+            frame[fname] = size
+            for t in targets:
+                calls[fname].update(n for n in names if matches(n, t))
+    for caller, callee in EDGES:
+        targets = [n for n in names if matches(n, callee)]
+        for n in indirect:
+            if matches(n, caller):
+                calls[n].update(targets)
+    excluded = {n for n in names if dem[n].startswith(EXCLUDE_PREFIXES)}
+    for f in list(calls):
+        calls[f] -= excluded
+
+    roots = [n for r in args.roots for n in names if matches(n, r)]
+    reach, todo = set(), list(roots)
+    while todo:
+        n = todo.pop()
+        if n not in reach:
+            reach.add(n)
+            todo.extend(t for t in calls.get(n, ()) if t in frame)
+
+    # Tarjan's strongly connected components (emitted in reverse topological order).
+    sys.setrecursionlimit(100000)
+    index, low, on_stack, stack, comps = {}, {}, set(), [], []
+
+    def strong(v):
+        index[v] = low[v] = len(index)
+        stack.append(v)
+        on_stack.add(v)
+        for w in calls.get(v, ()):
+            if w not in reach:
+                continue
+            if w not in index:
+                strong(w)
+                low[v] = min(low[v], low[w])
+            elif w in on_stack:
+                low[v] = min(low[v], index[w])
+        if low[v] == index[v]:
+            comp = []
+            while True:
+                w = stack.pop()
+                on_stack.discard(w)
+                comp.append(w)
+                if w == v:
+                    break
+            comps.append(comp)
+
+    for r in roots:
+        if r not in index:
+            strong(r)
+    comp_of = {v: i for i, c in enumerate(comps) for v in c}
+
+    def heaviest(comp, cycle):
+        members, best = set(comp), 0
+
+        def dfs(v, start, total, seen):
+            nonlocal best
+            if not cycle:
+                best = max(best, total)
+            for w in calls.get(v, ()):
+                if w not in members:
+                    continue
+                if cycle and w == start:
+                    best = max(best, total)
+                elif w not in seen:
+                    seen.add(w)
+                    dfs(w, start, total + frame[w], seen)
+                    seen.discard(w)
+
+        for s in comp:
+            dfs(s, s, frame[s], {s})
+        return best
+
+    weight, notes = {}, []
+    for i, c in enumerate(comps):
+        if len(c) > 1 or c[0] in calls.get(c[0], ()):
+            depth = next((d for p, d in DEPTH.items() if any(dem[v].startswith(p) or v.startswith(p) for v in c)), None)
+            path, cyc = heaviest(c, False), heaviest(c, True)
+            if depth is None:
+                notes.append(f"UNBOUNDED recursion counted once: {dem[c[0]][:80]} (+{len(c) - 1})")
+                depth = 1
+            weight[i] = path + (depth - 1) * cyc
+            notes.append(f"recursion {dem[c[0]][:60]} (+{len(c) - 1}): path {path}, cycle {cyc}, depth {depth} -> {weight[i]}")
+        else:
+            weight[i] = frame[c[0]]
+
+    best, succ = {}, {}
+    for i, c in enumerate(comps):
+        b, bs = 0, None
+        for v in c:
+            for w in calls.get(v, ()):
+                if w in reach and comp_of[w] != i and best[comp_of[w]] > b:
+                    b, bs = best[comp_of[w]], comp_of[w]
+        best[i], succ[i] = weight[i] + b, bs
+
+    for r in roots:
+        i = comp_of[r]
+        print(f"{dem[r][:100]}: {best[i]} bytes")
+        while i is not None:
+            print(f"  {weight[i]:6d}  {dem[comps[i][0]][:100]}")
+            i = succ[i]
+    for n in notes:
+        print(n)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

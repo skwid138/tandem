@@ -84,6 +84,19 @@ TEST_CASE("plain keys type their base character") {
   CHECK(isChar(press(t, kGrave), '`'));
 }
 
+TEST_CASE("the bare navigation keys reach the engine as characters") {
+  // The engine binds bare ` (Escape), ; . (up, down) and , / (page up,
+  // down) outside text entry, and types them in text entry
+  // (engine/src/keys.cpp), so the platform must pass them through as typed.
+  KeyTranslator t;
+  CHECK(isChar(press(t, kGrave), '`'));
+  CHECK(isChar(press(t, kSemicolon), ';'));
+  CHECK(isChar(press(t, kPeriod), '.'));
+  CHECK(isChar(press(t, kComma), ','));
+  CHECK(isChar(press(t, kSlash), '/'));
+  CHECK_FALSE(t.repeat(100000));  // characters never repeat
+}
+
 TEST_CASE("Shift selects the shifted character while it is held") {
   KeyTranslator t;
   CHECK_FALSE(press(t, kShift));
