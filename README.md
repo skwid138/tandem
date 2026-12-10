@@ -16,7 +16,7 @@ Early development (started 2026-12-10). The three states are kept apart:
 | Headless runner (`tandem-headless`) | Yes (`platform/headless/`) | CLI tests; walkthrough on the example | n/a |
 | Desktop simulator (`tandem-sim`) | Yes (`platform/desktop/`) | Unit tests; dummy-video tests compare each view's pixels with its game; smoke runs | n/a (interactive use not yet checked by the owner) |
 | Content validator (`tandem-validate`) | Yes (`tools/validate/`) | 194 pytest tests, ruff, mypy --strict (Python 3.12–3.14, TOML 1.0) | n/a |
-| Cardputer firmware (`firmware/cardputer/`) | Yes: pinned PlatformIO build, app-only Launcher guest image | Byte-identical rebuilds. Image, slot-budget and symbol checks. No flash writes, enforced at link time. Host tests of the key and SD adapters. Adopting the round-1 storage contract is next | Not started ([hardware validation plan](docs/hardware-validation-plan.md)) |
+| Cardputer firmware (`firmware/cardputer/`) | Yes: pinned PlatformIO build, app-only Launcher guest image | Byte-identical rebuilds (706,784 B; slot 0xB0000 of 0x200000). Image, slot-budget and symbol gates, each proven by a deliberately broken build that is rejected. Flash and SD-format writes refused at link time. Its own keyboard reader. 55 host test cases. Two independent firmware reviews ([round 2](docs/reviews/2026-12-10-round-2-firmware.md)) | Not started ([hardware validation plan](docs/hardware-validation-plan.md)) |
 
 To write and playtest content, see [docs/authoring.md](docs/authoring.md).
 
