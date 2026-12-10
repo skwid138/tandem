@@ -232,7 +232,8 @@ TEST_CASE("progress held in memory survives failed retries and comes back once t
       {"the content card out (the refresh fails)", nullptr, nullptr},
   };
   for (const Breakage& b : breakages) {
-    CAPTURE(b.name);
+    const std::string name = b.name;
+    CAPTURE(name);
     MemoryStorage files = miniContent();
     RemovableStorage content(files);
     MemoryStorage card;
@@ -337,7 +338,8 @@ TEST_CASE("saves are byte-identical across failed loads and retries, and progres
   };
   for (const Breakage& b : breakages) {
     for (const bool restart : {true, false}) {
-      CAPTURE(b.name);
+      const std::string name = b.name;
+      CAPTURE(name);
       CAPTURE(restart);
       World w;
       auto g = std::make_unique<Game>(w.content, w.saves, kMini);
