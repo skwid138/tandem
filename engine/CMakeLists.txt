@@ -11,6 +11,7 @@ set(TANDEM_ENGINE_SOURCES
   src/layout.cpp
   src/draw.cpp
   src/keys.cpp
+  src/cues.cpp
 )
 # The engine must build for the ESP32 too: no exceptions, strict warnings.
 set(TANDEM_ENGINE_FLAGS
@@ -62,6 +63,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_allocation.cpp
     tests/test_toml_hardening.cpp
     tests/test_recovery.cpp
+    tests/test_cues.cpp
   )
   # The tests exercise the facade and, for the pure modules (text rules,
   # layout, save records), their internal headers in src/.
