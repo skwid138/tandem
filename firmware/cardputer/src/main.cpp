@@ -106,6 +106,7 @@ struct App {
 #if defined(TANDEM_DIAG)
   std::string diagReport;
   unsigned keyCount = 0;
+  std::string typed;  // the last few characters, for the "reset" command
 #endif
 };
 
@@ -286,6 +287,19 @@ void handle(const tandem::KeyEvent& event) {
     ++app.keyCount;
     const std::string text = describeKey(event);
     Serial.printf("[tandem] key %u: %s\n", app.keyCount, text.c_str());
+    // Typing "reset" and Enter restarts the chip in software (esp_restart),
+    // for the validation plan's Launcher stage.
+    if (event.key == tandem::Key::Character) {
+      app.typed = (app.typed + event.ch).substr(app.typed.size() >= 7 ? 1 : 0);
+    } else if (event.key == tandem::Key::Enter && app.typed.size() >= 5 &&
+               app.typed.compare(app.typed.size() - 5, 5, "reset") == 0) {
+      showMessage("Software reset", {"esp_restart() in a moment."});
+      Serial.println("[tandem] software reset requested");
+      delay(300);
+      esp_restart();
+    } else {
+      app.typed.clear();
+    }
     showDiag(text);
     return;
   }
