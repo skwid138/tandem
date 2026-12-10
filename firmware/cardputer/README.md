@@ -77,6 +77,8 @@ Outputs, in `firmware/cardputer/.pio/build/<environment>/` (git-ignored; never c
 - the link map shows no remaining callers of the ESP-IDF flash write/erase functions or of `f_mkfs` (all go to `src/flash_guard.cpp`), no reference to the flash chip driver outside the flash libraries, and the rollback hook from `flash_guard`;
 - the final ELF contains none of: the real flash write/erase functions, ROM flash writers, the flash status-register setters, NVS init (any variant) or erase, `f_mkfs`, OTA writes, core-dump erase, Wi-Fi or Bluetooth start-up, SPIFFS, LittleFS or wear-levelled FAT, `Update`, `Preferences`, `EEPROM`, Matter.
 
+What the checks can't cover: before `setup()` runs, ESP-IDF's flash driver sets the flash's Quad Enable bit if it is clear. That is a status-register write, not a partition write. Under Launcher, Launcher's QIO bootloader has already set the bit, so nothing is written. See [docs/deployment.md](../../docs/deployment.md). Standalone, the merged image's own bootloader (`bootloader_qio_80m.elf` from the framework libraries, in a DIO image header) sets it once if it is clear.
+
 The same checks by hand, for any image:
 
 ```sh
