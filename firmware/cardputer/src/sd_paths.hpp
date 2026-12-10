@@ -15,8 +15,8 @@ namespace tandem::cardputer {
 std::optional<std::string> joinSdPath(const std::string& root, const std::string& relative);
 
 // The directories that must exist before `relative` can be created under
-// `root`, outermost first, as full paths: "saves/example/a.sav" gives
-// {root/saves, root/saves/example}. Assumes joinSdPath accepted `relative`.
+// `root`, outermost first, as full paths: "example/slot0/a.sav" gives
+// {root/example, root/example/slot0}. Assumes joinSdPath accepted `relative`.
 std::vector<std::string> parentDirectories(const std::string& root, const std::string& relative);
 
 }  // namespace tandem::cardputer
