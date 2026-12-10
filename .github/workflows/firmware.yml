@@ -1,0 +1,170 @@
+# Firmware build, build only: the Cardputer firmware with its pinned PlatformIO
+# toolchain, on Linux, with the commands from firmware/cardputer/README.md.
+#
+# Runs when the engine, the firmware or the vendored libraries change, and by
+# hand. Every build runs the firmware's own gates (scripts/post_build.py): the
+# app-only image check, the Launcher slot budget and the flash-write symbol
+# audit; a failed gate fails the build. The cardputer image is then built a
+# second time from clean on the same runner and the two must be byte-identical.
+#
+# Nothing is uploaded: no firmware, ELF or map leaves the runner (public
+# repository; firmware binaries never go into Git). Digests, sizes and the
+# version go to the job summary. No secrets. Not a required check: it depends
+# on the PlatformIO registry, PyPI and GitHub being reachable. Rationale and
+# limits: docs/development.md, "Firmware in CI".
+name: firmware
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - engine/**
+      - firmware/**
+      - third_party/**
+      - .github/workflows/firmware.yml
+  push:
+    branches: [main]
+    paths:
+      - engine/**
+      - firmware/**
+      - third_party/**
+      - .github/workflows/firmware.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  UV_VERSION: "0.13.10"
+  # PlatformIO Core and the Python it runs on, as in firmware/cardputer/README.md.
+  PIO_VERSION: "6.2.0"
+  PIO_PYTHON: "3.13.18"
+  PLATFORMIO_SETTING_ENABLE_TELEMETRY: "no"
+  PLATFORMIO_DISABLE_PROGRESSBAR: "true"
+
+jobs:
+  build:
+    name: firmware build (PlatformIO, Linux)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      # The README's layout: PlatformIO Core's packages in .cache/platformio
+      # (git-ignored), so the version string stays clean.
+      PLATFORMIO_CORE_DIR: ${{ github.workspace }}/.cache/platformio
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          require-checksums: true
+          # The PlatformIO packages are cached below; the venv is rebuilt.
+          enable-cache: false
+
+      - name: Install PlatformIO Core
+        run: |
+          uv venv --python "$PIO_PYTHON" .cache/pio-venv
+          uv pip install --python .cache/pio-venv/bin/python "platformio==$PIO_VERSION"
+          uv pip freeze --python .cache/pio-venv/bin/python
+          .cache/pio-venv/bin/pio --version
+
+      # The pinned platform, toolchain and framework packages (about 1.2 GB
+      # to download for Linux), keyed on every pin in platformio.ini. Not
+      # PlatformIO's own download cache (.cache/platformio/.cache), which would
+      # store every archive a second time.
+      - name: Restore the PlatformIO packages
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/platformio/packages
+            .cache/platformio/platforms
+          key: platformio-${{ runner.os }}-${{ runner.arch }}-pio${{ env.PIO_VERSION }}-${{ hashFiles('firmware/cardputer/platformio.ini') }}
+
+      - name: Install the pinned platform, packages and libraries
+        working-directory: firmware/cardputer
+        run: ../../.cache/pio-venv/bin/pio pkg install -e cardputer -e cardputer-diag
+
+      - name: Save the PlatformIO packages
+        if: steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .cache/platformio/packages
+            .cache/platformio/platforms
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+
+      - name: Build both environments (runs the image and symbol gates)
+        working-directory: firmware/cardputer
+        run: |
+          ../../.cache/pio-venv/bin/pio run -e cardputer -e cardputer-diag 2>&1 | tee "$RUNNER_TEMP/build.log"
+          # A CI build must come from a clean tree, as the hardware plan requires.
+          if grep -E '^tandem firmware version: ' "$RUNNER_TEMP/build.log" | grep -q '\.dirty'; then
+            echo "::error title=firmware::the build reports a dirty tree"
+            exit 1
+          fi
+
+      - name: Rebuild the firmware from clean and compare
+        working-directory: firmware/cardputer
+        run: |
+          first=$(sha256sum .pio/build/cardputer/firmware.bin | cut -d' ' -f1)
+          rm -rf .pio/build/cardputer
+          ../../.cache/pio-venv/bin/pio run -e cardputer >"$RUNNER_TEMP/rebuild.log" 2>&1 || {
+            cat "$RUNNER_TEMP/rebuild.log"
+            exit 1
+          }
+          second=$(sha256sum .pio/build/cardputer/firmware.bin | cut -d' ' -f1)
+          echo "first build:  $first"
+          echo "second build: $second"
+          if [ "$first" != "$second" ]; then
+            echo "::error title=firmware::two clean builds of one commit differ"
+            exit 1
+          fi
+          echo "REBUILD_SHA256=$second" >>"$GITHUB_ENV"
+
+      - name: Report
+        if: ${{ !cancelled() }}
+        working-directory: firmware/cardputer
+        env:
+          CACHE_HIT: ${{ steps.restore.outputs.cache-hit }}
+        run: |
+          {
+            echo "### Firmware build: Linux $(uname -m)"
+            echo
+            echo "Build only: nothing is uploaded. $(../../.cache/pio-venv/bin/pio --version 2>/dev/null || echo 'PlatformIO not installed')."
+            if [ "$CACHE_HIT" = true ]; then echo "PlatformIO packages: restored from the cache."; else echo "PlatformIO packages: downloaded."; fi
+            grep -E '^tandem firmware version: ' "$RUNNER_TEMP/build.log" 2>/dev/null | sort -u | sed 's/^/- /' || true
+            echo
+            echo "| Environment | Image bytes | SHA-256 | Gates |"
+            echo "|---|---|---|---|"
+            for env_name in cardputer cardputer-diag; do
+              dir=.pio/build/$env_name
+              if [ -f "$dir/firmware.bin" ]; then
+                bytes=$(wc -c <"$dir/firmware.bin" | tr -d ' ')
+                digest=$(sha256sum "$dir/firmware.bin" | cut -d' ' -f1)
+              else
+                bytes="-"
+                digest="no image"
+              fi
+              if [ -f "$dir/image-check.json" ]; then
+                gates=$(python3 -I -c 'import json, sys; f = json.load(open(sys.argv[1]))["failures"]; print("passed" if not f else "FAILED: " + "; ".join(f))' "$dir/image-check.json")
+              else
+                gates="no report"
+              fi
+              echo "| $env_name | $bytes | \`$digest\` | $gates |"
+            done
+            echo
+            if [ -n "${REBUILD_SHA256:-}" ]; then
+              echo "Second clean build of cardputer: identical (\`$REBUILD_SHA256\`)."
+            fi
+            echo
+            echo "Digests differ from the development Mac's: the version string holds the commit (a pull request builds its merge commit), and host toolchain packages embed their own paths."
+          } >>"$GITHUB_STEP_SUMMARY"
