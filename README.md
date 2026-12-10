@@ -12,11 +12,11 @@ Early development (started 2026-12-10). The three states are kept apart:
 |---|---|---|---|
 | Platform contract (`Game`, `Framebuffer`, `KeyEvent`, `Storage`, `screenText`) | Yes | Unit tests | n/a |
 | Content format v1 and example adventure | Spec, example and walkthrough | The validator passes it clean; walkthroughs of both roles pass through the engine (CTest) | n/a |
-| Engine core: loader, rules, screens, typewriter, 6×10 font, saves | Yes (`engine/`) | 104 test cases. Torn-write and power-loss tests at every byte offset of every save. A targeted mutation check (`engine/tests/mutation_check.py`) kills all 20 mutants. No allocation per frame or key (measured) | Not started (SD durability, RAM, keyboard and legibility are [HW]) |
+| Engine core: loader, rules, screens, in-game menu, typewriter, 6×10 font, saves | Yes (`engine/`) | 142 test cases. Torn-write, power-loss and verified-save tests. The mutation check (`engine/tests/mutation_check.py`) kills 33 of 34 mutants; one is equivalent. Size, nesting and count limits. A toml++ hardening corpus and a fuzz smoke test. A C++20 compile guard. No allocation per frame or key | Not started (SD durability, RAM, keyboard and legibility are [HW]) |
 | Headless runner (`tandem-headless`) | Yes (`platform/headless/`) | CLI tests; walkthrough on the example | n/a |
 | Desktop simulator (`tandem-sim`) | Yes (`platform/desktop/`) | Unit tests; dummy-video tests compare each view's pixels with its game; smoke runs | n/a (interactive use not yet checked by the owner) |
-| Content validator (`tandem-validate`) | Yes (`tools/validate/`) | 131 pytest tests, ruff, mypy --strict | n/a |
-| Cardputer firmware | Feasibility in progress | — | Not started |
+| Content validator (`tandem-validate`) | Yes (`tools/validate/`) | 194 pytest tests, ruff, mypy --strict (Python 3.12–3.14, TOML 1.0) | n/a |
+| Cardputer firmware (`firmware/cardputer/`) | Yes: pinned PlatformIO build, app-only Launcher guest image | Byte-identical rebuilds. Image, slot-budget and symbol checks. No flash writes, enforced at link time. Host tests of the key and SD adapters. Adopting the round-1 storage contract is next | Not started ([hardware validation plan](docs/hardware-validation-plan.md)) |
 
 To write and playtest content, see [docs/authoring.md](docs/authoring.md).
 
@@ -52,6 +52,8 @@ private/      git-ignored: personal content and assets (README only is tracked)
 - [docs/content-format.md](docs/content-format.md): how to write an adventure
 - [docs/authoring.md](docs/authoring.md): writing, validating, playing and playtesting, step by step
 - [docs/deployment.md](docs/deployment.md): what the firmware must do as a Launcher guest
+- [docs/keyboard.md](docs/keyboard.md): the Cardputer ADV keyboard and the key mapping
+- [docs/reviews/](docs/reviews/): independent review records and their outcomes
 - [engine/font/PROVENANCE.md](engine/font/PROVENANCE.md): the bundled font (X.org misc-fixed 6×10, public domain)
 - [docs/architecture.md](docs/architecture.md): modules, contract and constraints
 - [docs/adr/](docs/adr/): decisions
