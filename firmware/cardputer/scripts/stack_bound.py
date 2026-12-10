@@ -41,6 +41,9 @@ from collections import defaultdict
 # (caller, callee) for indirect calls. "ENGINE" means any tandem:: function
 # outside the adapter. A name ending in "(" or "::" is a demangled prefix.
 EDGES = [
+    # The keyboard delivers events through a function pointer to main.cpp's
+    # handle(), which can start the game (or the diagnostics).
+    ("tandem::cardputer::Keyboard::poll(", "(anonymous namespace)::handle("),
     ("ENGINE", "tandem::cardputer::SdStorage::read("),
     ("ENGINE", "tandem::cardputer::SdStorage::write("),
     ("tandem::cardputer::SdStorage::read(", "tandem::cardputer::(anonymous namespace)::openRead("),

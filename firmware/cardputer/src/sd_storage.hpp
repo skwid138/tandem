@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <utility>
 #include <sys/stat.h>
@@ -33,8 +34,12 @@ const FileIo& posixFileIo();
 // sync would go unnoticed. Paths outside the root are refused (sd_paths.hpp).
 class SdStorage final : public Storage {
  public:
-  // `root` is a VFS path inside the mount point, e.g. "/sd/tandem".
-  explicit SdStorage(std::string root, const FileIo& io = posixFileIo()) : root_(std::move(root)), io_(io) {}
+  // `mount` is a directory that exists (the VFS mount point, e.g. "/sd");
+  // `root` is this storage's directory below it, e.g. "tandem/saves", or
+  // empty for the mount point itself.
+  SdStorage(std::string mount, std::string root, const FileIo& io = posixFileIo())
+      : mount_(std::move(mount)), rootRel_(std::move(root)),
+        root_(rootRel_.empty() ? mount_ : mount_ + "/" + rootRel_), io_(io) {}
 
   // The adapter's own ceiling for any read, whatever the caller asks. The
   // content format's limits are lower (adventure.toml 8 KB, role files
@@ -58,6 +63,12 @@ class SdStorage final : public Storage {
   const std::string& root() const { return root_; }
 
  private:
+  // `path` relative to the mount point, or nullopt if the root or the path
+  // would leave it.
+  std::optional<std::string> belowMount(const std::string& path) const;
+
+  std::string mount_;
+  std::string rootRel_;
   std::string root_;
   const FileIo& io_;
 };

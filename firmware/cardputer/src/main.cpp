@@ -1,7 +1,8 @@
 // Cardputer ADV backend for tandem-adventure: presents the engine's frame,
 // turns key presses into KeyEvents, gives the engine SD-card storage and runs
 // the tick loop. Hardware access stays here; the logic worth testing lives in
-// key_translator, sd_paths and sd_storage, which the host tests cover.
+// key_translator, tca8418, sd_paths, sd_storage and loop_timing, which the
+// host tests cover.
 //
 // SD layout: /sd/tandem/adventures/<dir>/...         content, read only
 //            /sd/tandem/saves/<id>/slot0/<role>.sav   saves, written by the
@@ -12,14 +13,16 @@
 #include <M5Cardputer.h>
 #include <SD.h>
 #include <SPI.h>
+#include <driver/gpio.h>
 #include <esp_heap_caps.h>
+#include <esp_system.h>
 #include <sys/stat.h>
 
 #include <memory>
-#include <vector>
 
 #include "flash_guard.hpp"
-#include "key_translator.hpp"
+#include "keyboard.hpp"
+#include "loop_timing.hpp"
 #include "screen.hpp"
 #include "sd_paths.hpp"
 #include "sd_storage.hpp"
@@ -67,21 +70,27 @@ constexpr std::uint32_t kSdHz = 10'000'000;
 // Arduino's default of 5 (ESP-IDF v5.5.5 vfs_fat.c, ffconf.h).
 constexpr std::uint8_t kSdMaxOpenFiles = 2;
 
+// Storage roots below the mount point. SdStorage creates any missing
+// directory from just below "/sd" down, so a card needs only the content.
 constexpr const char* kMountPoint = "/sd";
-constexpr const char* kContentRoot = "/sd/tandem/adventures";
-constexpr const char* kSavesRoot = "/sd/tandem/saves";
+constexpr const char* kContentRoot = "tandem/adventures";
+constexpr const char* kSavesRoot = "tandem/saves";
+constexpr const char* kDiagSavesRoot = "tandem/saves/_diag";  // no adventure id starts with '_'
 constexpr const char* kAdventureDir = TANDEM_ADVENTURE_DIR;
 
-constexpr int kKeyColumns = 14;
-constexpr int kKeyRows = 4;
-// Idle between loop passes. The keyboard controller queues up to 10 events,
-// so a pass every few ms cannot lose a key.
+// Idle between loop passes. Each pass drains the keyboard controller's whole
+// FIFO (10 events), so a key is lost only if more than 10 events arrive
+// during one pass, which takes a long blocking step (a content load); then
+// the overflow is detected and every key counts as released.
 constexpr std::uint32_t kLoopDelayMs = 5;
 // At most about 30 pushes per second. The typewriter can ask for a redraw on
 // nearly every tick, and each full push takes about 13 ms of SPI time.
 constexpr std::uint32_t kMinFrameIntervalMs = 33;
 
-enum class Mode { Error, Playing, Diag };
+// Error: an adapter error screen; any key retries.
+// Waiting: a notice (after a crash reset, or before diagnostics write to
+//   the card); any key goes on to startGame().
+enum class Mode { Error, Waiting, Playing, Diag };
 
 struct App {
   Mode mode = Mode::Error;
@@ -90,26 +99,26 @@ struct App {
   std::unique_ptr<SdStorage> content;
   std::unique_ptr<SdStorage> saves;
   std::unique_ptr<tandem::Game> game;
-  KeyTranslator keys;
-  std::vector<Point2D_t> held;  // keys down at the previous poll
-  std::vector<Point2D_t> down;  // keys down now
+  Keyboard keyboard;
   std::uint32_t lastTickMs = 0;
   std::uint32_t lastPresentMs = 0;
   bool presentedOnce = false;
 #if defined(TANDEM_DIAG)
   std::string diagReport;
   unsigned keyCount = 0;
+  std::string typed;  // the last few characters, for the "reset" command
 #endif
 };
 
 App app;
 
 void logBootReport(const char* stage) {
-  Serial.printf("[tandem] %s: version %s, heap free %u, largest %u, min %u, flash writes refused %u\n", stage,
-                kFirmwareVersion, static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
-                static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
-                static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
-                static_cast<unsigned>(refusedFlashWrites()));
+  Serial.printf(
+      "[tandem] %s: version %s, heap free %u, largest %u, min %u, flash writes refused %u, formats refused %u\n",
+      stage, kFirmwareVersion, static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
+      static_cast<unsigned>(refusedFlashWrites()), static_cast<unsigned>(refusedFormats()));
 }
 
 bool isFile(const std::string& path) {
@@ -130,6 +139,8 @@ bool mountSd() {
 void showDiag(const std::string& last) {
   std::string text = app.diagReport;
   text += "keys " + std::to_string(app.keyCount) + ", last: " + last + "\n";
+  text += "kbd overflows " + std::to_string(app.keyboard.overflows()) + ", resets " +
+          std::to_string(app.keyboard.recoveries()) + "\n";
   text += "loop stack min free " + std::to_string(uxTaskGetStackHighWaterMark(nullptr)) + " B\n";
   text += "heap " + std::to_string(heap_caps_get_free_size(MALLOC_CAP_8BIT)) + " min " +
           std::to_string(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)) + "\n";
@@ -150,12 +161,13 @@ std::string heapLine(const char* what, std::size_t before, std::size_t after, st
 // would, and reports time, heap and stack. Saves are read from a separate
 // root, so the player's slots are never touched.
 void measureContentLoad() {
-  const std::string adventureFile = std::string(kContentRoot) + "/" + kAdventureDir + "/adventure.toml";
+  const std::string adventureFile =
+      std::string(kMountPoint) + "/" + kContentRoot + "/" + kAdventureDir + "/adventure.toml";
   if (!isFile(adventureFile)) {
     app.diagReport += "no adventure: load not measured\n";
     return;
   }
-  SdStorage diagSaves(std::string(kSavesRoot) + "/_diag");
+  SdStorage diagSaves(kMountPoint, kDiagSavesRoot);
   std::vector<std::string> roles;
   std::string error;
   std::size_t before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
@@ -203,8 +215,8 @@ void drawTestPattern(tandem::Framebuffer& f) {
 // measurement, frame timing, then a screen that shows every KeyEvent. The
 // test pattern stays on screen until the first key.
 void startDiag() {
-  app.content = std::make_unique<SdStorage>(kContentRoot);
-  SdStorage selfTest(std::string(kSavesRoot) + "/_diag");
+  app.content = std::make_unique<SdStorage>(kMountPoint, kContentRoot);
+  SdStorage selfTest(kMountPoint, kDiagSavesRoot);
   app.diagReport = runSdSelfTest(selfTest);
   measureContentLoad();
   drawTestPattern(*app.frame);
@@ -242,7 +254,8 @@ void startGame() {
   startDiag();
   return;
 #endif
-  const std::string adventureFile = std::string(kContentRoot) + "/" + kAdventureDir + "/adventure.toml";
+  const std::string adventureFile =
+      std::string(kMountPoint) + "/" + kContentRoot + "/" + kAdventureDir + "/adventure.toml";
   if (!isFile(adventureFile)) {
     // A pulled card also lands here: retrying remounts it.
     SD.end();
@@ -253,8 +266,8 @@ void startGame() {
     return;
   }
 
-  app.content = std::make_unique<SdStorage>(kContentRoot);
-  app.saves = std::make_unique<SdStorage>(kSavesRoot);
+  app.content = std::make_unique<SdStorage>(kMountPoint, kContentRoot);
+  app.saves = std::make_unique<SdStorage>(kMountPoint, kSavesRoot);
 
   tandem::Game::Options options;
   options.adventureDir = kAdventureDir;
@@ -265,8 +278,8 @@ void startGame() {
 }
 
 void handle(const tandem::KeyEvent& event) {
-  if (app.mode == Mode::Error) {
-    startGame();  // any key retries
+  if (app.mode == Mode::Error || app.mode == Mode::Waiting) {
+    startGame();  // any key retries, or goes on past the notice
     return;
   }
 #if defined(TANDEM_DIAG)
@@ -274,6 +287,19 @@ void handle(const tandem::KeyEvent& event) {
     ++app.keyCount;
     const std::string text = describeKey(event);
     Serial.printf("[tandem] key %u: %s\n", app.keyCount, text.c_str());
+    // Typing "reset" and Enter restarts the chip in software (esp_restart),
+    // for the validation plan's Launcher stage.
+    if (event.key == tandem::Key::Character) {
+      app.typed = (app.typed + event.ch).substr(app.typed.size() >= 7 ? 1 : 0);
+    } else if (event.key == tandem::Key::Enter && app.typed.size() >= 5 &&
+               app.typed.compare(app.typed.size() - 5, 5, "reset") == 0) {
+      showMessage("Software reset", {"esp_restart() in a moment."});
+      Serial.println("[tandem] software reset requested");
+      delay(300);
+      esp_restart();
+    } else {
+      app.typed.clear();
+    }
     showDiag(text);
     return;
   }
@@ -281,43 +307,18 @@ void handle(const tandem::KeyEvent& event) {
   app.game->handleKey(event);
 }
 
-bool contains(const std::vector<Point2D_t>& list, const Point2D_t& p) {
-  for (const auto& q : list) {
-    if (q == p) return true;
+// A crash or watchdog reset means the last run went wrong, maybe while
+// loading content: wait for a key before loading it again, so a bad file
+// can't turn into a reboot loop that the player can't interrupt.
+const char* crashReason(esp_reset_reason_t why) {
+  switch (why) {
+    case ESP_RST_PANIC: return "a crash";
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: return "a watchdog";
+    case ESP_RST_BROWNOUT: return "low power (brownout)";
+    default: return nullptr;
   }
-  return false;
-}
-
-bool onKeyboard(const Point2D_t& p) { return p.x >= 0 && p.x < kKeyColumns && p.y >= 0 && p.y < kKeyRows; }
-
-KeyCodes codesAt(const Point2D_t& p) {
-  const KeyValue_t v = M5Cardputer.Keyboard.getKeyValue(p);
-  return KeyCodes{static_cast<std::uint8_t>(v.value_first), static_cast<std::uint8_t>(v.value_second),
-                  static_cast<std::uint8_t>(v.value_third)};
-}
-
-std::uint8_t idOf(const Point2D_t& p) { return static_cast<std::uint8_t>(p.y * kKeyColumns + p.x); }
-
-// The library reports which keys are down, not presses, so presses and
-// releases come from comparing that list with the previous one.
-void pollKeyboard(std::uint32_t now) {
-  M5Cardputer.Keyboard.updateKeyList();
-  // A copy: handling a key can call startGame(), which must not change the
-  // list this loop walks.
-  auto& down = app.down;
-  down.assign(M5Cardputer.Keyboard.keyList().begin(), M5Cardputer.Keyboard.keyList().end());
-  for (const auto& p : app.held) {
-    if (!contains(down, p)) app.keys.release(idOf(p), codesAt(p));
-  }
-  for (const auto& p : down) {
-    if (!onKeyboard(p) || contains(app.held, p)) continue;
-    if (auto event = app.keys.press(idOf(p), codesAt(p), now)) handle(*event);
-  }
-  app.held.clear();
-  for (const auto& p : down) {
-    if (onKeyboard(p)) app.held.push_back(p);
-  }
-  if (auto event = app.keys.repeat(now)) handle(*event);
 }
 
 }  // namespace
@@ -337,10 +338,14 @@ void setup() {
   cfg.external_rtc = false;
   cfg.external_display_value = 0;
   cfg.external_speaker_value = 0;
-  M5Cardputer.begin(cfg, true);
+  // false: not M5Cardputer's keyboard reader (see keyboard.hpp).
+  M5Cardputer.begin(cfg, false);
   M5.Display.setRotation(1);  // landscape, 240 x 135
 
-  // Deselect the radio before anything clocks the shared SPI lines.
+  // Deselect the radio before anything clocks the shared SPI lines. The
+  // level goes into the output latch first, so switching the pin to output
+  // can't pulse it low.
+  gpio_set_level(static_cast<gpio_num_t>(kLoraNss), 1);
   pinMode(kLoraNss, OUTPUT);
   digitalWrite(kLoraNss, HIGH);
   SPI.begin(kSdSck, kSdMiso, kSdMosi, -1);
@@ -348,8 +353,9 @@ void setup() {
   showMessage("tandem-adventure", {"Starting..."});
   Serial.printf("[tandem] tandem-adventure %s\n", kFirmwareVersion);
 
-  app.held.reserve(16);
-  app.down.reserve(16);
+  if (!app.keyboard.begin()) {
+    Serial.println("[tandem] keyboard controller did not answer; retrying while polling");
+  }
   // 64,800 bytes, once. Checked first: if it can't be had, say so on screen
   // instead of aborting into a reboot loop.
   if (heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < sizeof(tandem::Rgb565) * tandem::kScreenWidth * tandem::kScreenHeight + 4096) {
@@ -359,14 +365,33 @@ void setup() {
   }
   app.frame = std::make_unique<tandem::Framebuffer>();
   logBootReport("boot");
+
+  if (const char* why = crashReason(esp_reset_reason())) {
+    Serial.printf("[tandem] last reset: %s; waiting for a key\n", why);
+    const std::string line = std::string("after ") + why + ".";
+    showMessage("The game restarted", {line.c_str(), "", "Press any key to continue.", "",
+                                       "If this keeps happening: switch", "off, take out the SD card and",
+                                       "check the adventure on a computer."});
+    app.mode = Mode::Waiting;
+    return;
+  }
+#if defined(TANDEM_DIAG)
+  // Diagnostics write test files: never before someone asked for them.
+  showMessage("Diagnostics", {"Writes test files to the SD card,", "in /tandem/saves/_diag/.", "",
+                              "Press any key to start."});
+  app.mode = Mode::Waiting;
+  return;
+#endif
   startGame();
 }
 
 void loop() {
-  const std::uint32_t now = millis();
-  pollKeyboard(now);
+  app.keyboard.poll(millis(), handle);
   if (app.mode == Mode::Playing) {
-    app.game->tick(now - app.lastTickMs);
+    // Read the time after the keys: a key can start the game, which sets
+    // lastTickMs from a later millis() (review 2, C3).
+    const std::uint32_t now = millis();
+    app.game->tick(tickDelta(now, app.lastTickMs));
     app.lastTickMs = now;
     // render() only when the frame is pushed, so a skipped frame costs
     // nothing and the next push shows the latest state.

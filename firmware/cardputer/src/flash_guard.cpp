@@ -21,15 +21,18 @@
 #include <esp_err.h>
 #include <esp_flash.h>
 #include <esp_partition.h>
+#include <ff.h>
 
 namespace {
 // Counts refused attempts since boot, for the boot report. DRAM, because the
 // stubs may run with the flash cache disabled (e.g. from the panic handler).
 DRAM_ATTR volatile std::uint32_t s_refused = 0;
+volatile std::uint32_t s_refusedFormats = 0;
 }  // namespace
 
 namespace tandem::cardputer {
 std::uint32_t refusedFlashWrites() { return s_refused; }
+std::uint32_t refusedFormats() { return s_refusedFormats; }
 }  // namespace tandem::cardputer
 
 extern "C" {
@@ -70,6 +73,14 @@ IRAM_ATTR esp_err_t __wrap_esp_partition_write_raw(const esp_partition_t*, size_
 IRAM_ATTR esp_err_t __wrap_esp_partition_erase_range(const esp_partition_t*, size_t, size_t) {
   s_refused = s_refused + 1;
   return ESP_ERR_NOT_SUPPORTED;
+}
+
+// The SD card is the player's, holding their saves: never format it.
+// Arduino's SD.begin() calls f_mkfs when format_if_empty is true; the
+// firmware passes false, and this stub makes that a guarantee.
+FRESULT __wrap_f_mkfs(const TCHAR*, const MKFS_PARM*, void*, UINT) {
+  s_refusedFormats = s_refusedFormats + 1;
+  return FR_DENIED;
 }
 
 }  // extern "C"

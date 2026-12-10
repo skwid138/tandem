@@ -42,7 +42,7 @@ void putFile(const std::string& path, const std::string& data) {
 
 TEST_CASE("write creates parent directories and read returns the bytes") {
   TempDir tmp;
-  SdStorage s(tmp.path);
+  SdStorage s(tmp.path, "");
   REQUIRE(s.write("example/slot0/archivist.sav", std::string("abc\0def", 7)));
   const auto r = s.read("example/slot0/archivist.sav", 100);
   CHECK(r.status == Status::Ok);
@@ -52,9 +52,43 @@ TEST_CASE("write creates parent directories and read returns the bytes") {
   CHECK(s.read("example/slot1/archivist.sav", 100).data == "second");
 }
 
+TEST_CASE("write creates the root and every directory below the mount point") {
+  // A card prepared per the validation plan has /tandem/adventures/... but
+  // no /tandem/saves: the first save must create it (review 2, C1).
+  TempDir tmp;
+  REQUIRE(::mkdir((tmp.path + "/tandem").c_str(), 0755) == 0);
+  REQUIRE(::mkdir((tmp.path + "/tandem/adventures").c_str(), 0755) == 0);
+  SdStorage saves(tmp.path, "tandem/saves");
+  REQUIRE(saves.write("example/slot0/archivist.sav", "x"));
+  CHECK(saves.read("example/slot0/archivist.sav", 10).data == "x");
+  struct stat st {};
+  CHECK(::stat((tmp.path + "/tandem/saves/example/slot0/archivist.sav").c_str(), &st) == 0);
+
+  SdStorage diag(tmp.path, "tandem/saves/_diag");
+  CHECK(diag.write("slot1/selftest.sav", "y"));
+  CHECK(diag.read("slot1/selftest.sav", 10).data == "y");
+}
+
+TEST_CASE("an empty card gets the whole tree on the first write") {
+  TempDir tmp;
+  SdStorage saves(tmp.path, "tandem/saves");
+  CHECK(saves.read("example/slot0/archivist.sav", 10).status == Status::Missing);
+  REQUIRE(saves.write("example/slot0/archivist.sav", "z"));
+  CHECK(saves.read("example/slot0/archivist.sav", 10).data == "z");
+}
+
+TEST_CASE("a root that would leave the mount point is refused") {
+  TempDir tmp;
+  for (const char* bad : {"../x", "/abs", "a/../b", "a\\b"}) {
+    SdStorage s(tmp.path, bad);
+    CHECK(s.read("f", 10).status == Status::Failed);
+    CHECK_FALSE(s.write("f", "x"));
+  }
+}
+
 TEST_CASE("write replaces a longer file completely") {
   TempDir tmp;
-  SdStorage s(tmp.path);
+  SdStorage s(tmp.path, "");
   REQUIRE(s.write("a.sav", std::string(5000, 'x')));
   REQUIRE(s.write("a.sav", "short"));
   CHECK(s.read("a.sav", 10000).data == "short");
@@ -62,7 +96,7 @@ TEST_CASE("write replaces a longer file completely") {
 
 TEST_CASE("an empty file reads as Ok and empty") {
   TempDir tmp;
-  SdStorage s(tmp.path);
+  SdStorage s(tmp.path, "");
   REQUIRE(s.write("empty", ""));
   const auto r = s.read("empty", 10);
   CHECK(r.status == Status::Ok);
@@ -71,7 +105,7 @@ TEST_CASE("an empty file reads as Ok and empty") {
 
 TEST_CASE("a missing file is Missing, not Failed") {
   TempDir tmp;
-  SdStorage s(tmp.path);
+  SdStorage s(tmp.path, "");
   CHECK(s.read("nope.toml", 10).status == Status::Missing);
   CHECK(s.read("no/such/dir/x.toml", 10).status == Status::Missing);
 }
@@ -81,7 +115,7 @@ TEST_CASE("a file that can't be opened is Failed, not Missing") {
     return;  // root ignores permissions
   }
   TempDir tmp;
-  SdStorage s(tmp.path);
+  SdStorage s(tmp.path, "");
   putFile(tmp.path + "/locked.toml", "x");
   REQUIRE(::chmod((tmp.path + "/locked.toml").c_str(), 0) == 0);
   CHECK(s.read("locked.toml", 100).status == Status::Failed);
@@ -90,7 +124,7 @@ TEST_CASE("a file that can't be opened is Failed, not Missing") {
 
 TEST_CASE("a file over the limit is TooLarge and nothing is returned") {
   TempDir tmp;
-  SdStorage s(tmp.path);
+  SdStorage s(tmp.path, "");
   putFile(tmp.path + "/big.toml", std::string(101, 'x'));
   const auto r = s.read("big.toml", 100);
   CHECK(r.status == Status::TooLarge);
@@ -100,7 +134,7 @@ TEST_CASE("a file over the limit is TooLarge and nothing is returned") {
 
 TEST_CASE("the adapter's own ceiling applies whatever the caller asks") {
   TempDir tmp;
-  SdStorage s(tmp.path);
+  SdStorage s(tmp.path, "");
   putFile(tmp.path + "/huge.toml", std::string(SdStorage::kMaxFileBytes + 1, 'x'));
   CHECK(s.read("huge.toml", SdStorage::kMaxFileBytes * 2).status == Status::TooLarge);
   CHECK(s.read("huge.toml", static_cast<std::size_t>(-1)).status == Status::TooLarge);
@@ -108,7 +142,7 @@ TEST_CASE("the adapter's own ceiling applies whatever the caller asks") {
 
 TEST_CASE("a directory is not a file") {
   TempDir tmp;
-  SdStorage s(tmp.path);
+  SdStorage s(tmp.path, "");
   REQUIRE(::mkdir((tmp.path + "/dir").c_str(), 0755) == 0);
   CHECK(s.read("dir", 100).status == Status::Failed);
   CHECK_FALSE(s.write("dir", "x"));
@@ -116,7 +150,7 @@ TEST_CASE("a directory is not a file") {
 
 TEST_CASE("paths outside the root are refused for reads and writes") {
   TempDir tmp;
-  SdStorage s(tmp.path + "/root");
+  SdStorage s(tmp.path, "root");
   REQUIRE(::mkdir((tmp.path + "/root").c_str(), 0755) == 0);
   putFile(tmp.path + "/secret", "s");
   CHECK(s.read("../secret", 100).status == Status::Failed);
@@ -128,7 +162,7 @@ TEST_CASE("paths outside the root are refused for reads and writes") {
 
 TEST_CASE("write fails when a parent is a file") {
   TempDir tmp;
-  SdStorage s(tmp.path);
+  SdStorage s(tmp.path, "");
   putFile(tmp.path + "/saves", "not a directory");
   CHECK_FALSE(s.write("saves/example/a.sav", "x"));
 }
@@ -138,7 +172,7 @@ TEST_CASE("write fails when the directory is read-only") {
     return;  // root ignores permissions
   }
   TempDir tmp;
-  SdStorage s(tmp.path);
+  SdStorage s(tmp.path, "");
   REQUIRE(::mkdir((tmp.path + "/ro").c_str(), 0555) == 0);
   CHECK_FALSE(s.write("ro/a.sav", "x"));
   (void)::chmod((tmp.path + "/ro").c_str(), 0755);
@@ -222,7 +256,7 @@ const tandem::cardputer::FileIo& io() {
 TEST_CASE("short writes are completed") {
   TempDir tmp;
   faults::reset();
-  SdStorage s(tmp.path, faults::io());
+  SdStorage s(tmp.path, "", faults::io());
   faults::maxPerCall = 100;
   REQUIRE(s.write("a.sav", std::string(3000, 'q')));
   CHECK(faults::written == 3000);
@@ -232,7 +266,7 @@ TEST_CASE("short writes are completed") {
 
 TEST_CASE("a failed write is reported, also after a partial one") {
   TempDir tmp;
-  SdStorage s(tmp.path, faults::io());
+  SdStorage s(tmp.path, "", faults::io());
   for (int after : {0, 1, 100}) {
     faults::reset();
     faults::failAfterBytes = after;
@@ -248,7 +282,7 @@ TEST_CASE("a failed fsync is reported") {
   TempDir tmp;
   faults::reset();
   faults::fsyncFails = true;
-  SdStorage s(tmp.path, faults::io());
+  SdStorage s(tmp.path, "", faults::io());
   CHECK_FALSE(s.write("a.sav", "data"));
   faults::reset();
 }
@@ -257,7 +291,7 @@ TEST_CASE("a failed close is reported") {
   TempDir tmp;
   faults::reset();
   faults::closeFails = true;
-  SdStorage s(tmp.path, faults::io());
+  SdStorage s(tmp.path, "", faults::io());
   CHECK_FALSE(s.write("a.sav", "data"));
   faults::reset();
 }
@@ -265,7 +299,7 @@ TEST_CASE("a failed close is reported") {
 TEST_CASE("a failed or short read is Failed and returns no data") {
   TempDir tmp;
   faults::reset();
-  SdStorage s(tmp.path, faults::io());
+  SdStorage s(tmp.path, "", faults::io());
   REQUIRE(s.write("a.toml", "some content"));
   faults::readFails = true;
   auto r = s.read("a.toml", 100);

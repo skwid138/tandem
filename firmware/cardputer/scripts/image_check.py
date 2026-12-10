@@ -44,6 +44,7 @@ APP_DESC_MAGIC = 0xABCD5432
 CHIP_ID_ESP32S3 = 9
 FLASH_SIZE_8MB = 3  # high nibble of header byte 3: 0=1MB, 1=2MB, 2=4MB, 3=8MB, 4=16MB
 SLOT_ALIGN = 0x10000
+MERGED_TEST_OFFSET = 0x8000
 # ESP32-S3 DROM (flash-mapped data) window; an app's first segment is its
 # rodata with the app descriptor, a bootloader's is RAM.
 DROM_LOW, DROM_HIGH = 0x3C000000, 0x3E000000
@@ -57,7 +58,17 @@ GUARDED = [
     "esp_partition_write_raw",
     "esp_partition_erase_range",
     "nvs_flash_init",
+    # SD formatting: FatFs's f_mkfs, reached by SD.begin(..., format_if_empty).
+    "f_mkfs",
 ]
+
+# Only the flash libraries may touch the flash chip driver directly; anyone
+# else could write the flash below the wrapped API (review 2, G1).
+XREF_RESTRICTED = r"esp_flash_default_chip|esp_flash_chip_\w+|memspi_host_\w+|spi_flash_hal_(program|erase)\w*"
+XREF_ALLOWED = r"(lib(spi_flash|hal|espcoredump|esp_partition|app_update)\.a\(.*\)|libFrameworkArduino\.a\(Esp\.cpp\.o\))"
+
+# Defined by src/flash_guard.cpp, not by the framework's weak defaults.
+MUST_COME_FROM_FLASH_GUARD = ["verifyRollbackLater"]
 
 # Reported if present. Patterns match whole symbol names.
 WATCHED = [
@@ -91,7 +102,16 @@ FORBIDDEN_LINKED = [
     r"esp_partition_write_raw",
     r"esp_partition_erase_range",
     r"nvs_flash_init",
+    r"nvs_flash_init_partition\w*",
+    r"nvs_flash_secure_init\w*",
     r"nvs_flash_erase\w*",
+    r"f_mkfs",
+    # Flash writers below the esp_flash API: ROM routines and the status
+    # register (review 2, G1). esp_rom_spiflash_write_enable stays allowed:
+    # the octal-flash init references it.
+    r"_?esp_rom_spiflash_(write(?!_enable)\w*|erase\w*|unlock|clear_bp)",
+    r"SPIWrite|SPIErase\w*|SPIUnlock|SPI_Write_Encrypt\w*",
+    r"esp_flash_set_protected_region|esp_flash_set_chip_write_protect|esp_flash_set_io_mode|esp_flash_init",
     r"esp_ota_(begin|write\w*|end|set_boot_partition|erase_last_boot_app_partition)",
     r"esp_core_dump_image_erase",
     r"esp_wifi_init|esp_wifi_start",
@@ -101,6 +121,7 @@ FORBIDDEN_LINKED = [
     r"esp_vfs_fat_spiflash_mount\w*|wl_mount",
     r"\w*UpdateClass\w*",
     r"\w*Preferences\w*",
+    r"\w*EEPROMClass\w*",
     r"\w*esp_matter\w*",
     r"_ZN4chip\w*",
 ]
@@ -183,6 +204,14 @@ def check_image(data, budget):
     if offset != len(data):
         fail(f"{len(data) - offset} bytes after the image (a signature block?)")
 
+    # Launcher tells a merged image from an app by the partition-table magic
+    # AA 50 at 0x8000 (review 2, G3): an app must not have it there, and must
+    # be long enough for the test to mean anything.
+    if len(data) <= MERGED_TEST_OFFSET + 0x10:
+        fail(f"image too short ({len(data)} B) for Launcher's merged-image test at 0x8000")
+    elif data[MERGED_TEST_OFFSET : MERGED_TEST_OFFSET + 2] == b"\xaa\x50":
+        fail("bytes AA 50 at 0x8000: Launcher would take this app for a merged image")
+
     slot = (len(data) + SLOT_ALIGN - 1) // SLOT_ALIGN * SLOT_ALIGN
     facts.update(slot_bytes=slot, slot_budget=budget, slot_headroom=budget - slot)
     if slot > budget:
@@ -229,6 +258,19 @@ def audit_map(map_text):
         wrap = cref.get("__wrap_" + name, [])
         if not wrap or "flash_guard" not in wrap[0]:
             failures.append(f"__wrap_{name} is not defined by flash_guard")
+    restricted = re.compile("^(" + XREF_RESTRICTED + ")$")
+    allowed = re.compile("^" + XREF_ALLOWED + "$")
+    for name, files in sorted(cref.items()):
+        if restricted.match(name):
+            # Files after the first reference the symbol (ld --cref); a symbol
+            # from the linker script has no defining file, so check them all.
+            others = [_short(f) for f in files if not allowed.match(_short(f))]
+            if others:
+                failures.append(f"{name} is referenced outside the flash libraries: {', '.join(others)}")
+    for name in MUST_COME_FROM_FLASH_GUARD:
+        files = cref.get(name, [])
+        if not files or "flash_guard" not in files[0]:
+            failures.append(f"{name} is not defined by flash_guard")
     pattern = re.compile("^(" + "|".join(WATCHED) + ")$")
     for name, files in sorted(cref.items()):
         if pattern.match(name) and name not in GUARDED:

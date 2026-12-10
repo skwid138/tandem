@@ -45,10 +45,23 @@ const FileIo& posixFileIo() {
   return io;
 }
 
+std::optional<std::string> SdStorage::belowMount(const std::string& path) const {
+  // Both the root and the path must stay inside their parents: the root is
+  // checked like any path, so a bad root refuses everything.
+  if (!rootRel_.empty() && !joinSdPath(mount_, rootRel_)) {
+    return std::nullopt;
+  }
+  if (!joinSdPath(root_, path)) {
+    return std::nullopt;
+  }
+  return rootRel_.empty() ? path : rootRel_ + "/" + path;
+}
+
 ReadResult SdStorage::read(const std::string& path, std::size_t maxBytes) {
   using Status = ReadResult::Status;
   ReadResult result;
-  const auto full = joinSdPath(root_, path);
+  const auto rel = belowMount(path);
+  const auto full = rel ? std::optional<std::string>(mount_ + "/" + *rel) : std::nullopt;
   if (!full) {
     return result;  // Failed: a path outside the root is not "missing"
   }
@@ -82,11 +95,14 @@ ReadResult SdStorage::read(const std::string& path, std::size_t maxBytes) {
 }
 
 bool SdStorage::write(const std::string& path, const std::string& data) {
-  const auto full = joinSdPath(root_, path);
-  if (!full) {
+  const auto rel = belowMount(path);
+  if (!rel) {
     return false;
   }
-  for (const auto& dir : parentDirectories(root_, path)) {
+  const std::string full = mount_ + "/" + *rel;
+  // Every directory from just below the mount point down to the file's own,
+  // the root included: a freshly prepared card has none of the save tree.
+  for (const auto& dir : parentDirectories(mount_, *rel)) {
     if (io_.mkdir(dir.c_str(), 0775) != 0 && errno != EEXIST) {
       return false;
     }
@@ -94,7 +110,7 @@ bool SdStorage::write(const std::string& path, const std::string& data) {
   // O_TRUNC makes FatFs free the old clusters at once (f_open with
   // FA_CREATE_ALWAYS), so from here until close the file may be empty or
   // partial on the card. ADR-0004's two slots exist for exactly that.
-  Fd fd(io_, io_.openWrite(full->c_str()));
+  Fd fd(io_, io_.openWrite(full.c_str()));
   if (fd.get() < 0) {
     return false;
   }

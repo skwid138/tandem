@@ -23,7 +23,7 @@ def make_image(
     first_load=0x3C000020,
     desc_magic=0xABCD5432,
     hash_appended=1,
-    payload=4000,
+    payload=0x9000,
     corrupt_checksum=False,
     corrupt_hash=False,
     trailing=b"",
@@ -49,6 +49,26 @@ def make_image(
             digest = bytes([digest[0] ^ 1]) + digest[1:]
         body += digest
     return body + trailing
+
+
+def make_big_image(at_0x8000=b"\x00\x00\x00", payload=0x9000):
+    """An image long enough to have bytes at 0x8000, with chosen bytes there."""
+    image = bytearray(make_image(payload=payload))
+    image[0x8000 : 0x8000 + len(at_0x8000)] = at_0x8000
+    # Re-seal: recompute the checksum and hash over the patched segment.
+    return reseal(bytes(image))
+
+
+def reseal(image):
+    seg_len = struct.unpack_from("<I", image, 24 + 4)[0]
+    seg = image[32 : 32 + seg_len]
+    checksum = 0xEF
+    for b in seg:
+        checksum ^= b
+    end = 32 + seg_len
+    end += 15 - (end % 16)
+    body = image[:end] + bytes([checksum])
+    return body + hashlib.sha256(body).digest()
 
 
 class ImageChecks(unittest.TestCase):
@@ -81,6 +101,16 @@ class ImageChecks(unittest.TestCase):
         image = make_image(payload=0x10000)  # just over 64 KiB
         self.assertEqual(self.failures(image, budget=0x20000), [])
         self.assertTrue(any("slot" in f for f in self.failures(image, budget=0x10000)))
+
+    def test_partition_table_magic_at_0x8000_fails(self):
+        # Launcher takes a .bin with AA 50 at 0x8000 for a merged image (review 2, G3).
+        self.assertEqual(self.failures(make_big_image(b"\x00\x00\x00")), [])
+        failures = self.failures(make_big_image(b"\xaa\x50\x01"))
+        self.assertTrue(any("0x8000" in f for f in failures), failures)
+
+    def test_image_too_short_for_the_merged_image_test_fails(self):
+        failures = self.failures(make_image(payload=0x7000))
+        self.assertTrue(any("too short" in f for f in failures), failures)
 
     def test_truncated_image_fails_cleanly(self):
         image = make_image()
@@ -128,6 +158,89 @@ class MapAudit(unittest.TestCase):
     def test_watched_symbols_are_reported(self):
         report, _ = image_check.audit_map(MAP)
         self.assertIn("esp_ota_begin", report["watched"])
+
+
+class MapAuditReview2(unittest.TestCase):
+    BASE = """Cross Reference Table
+
+Symbol                                            File
+__wrap_esp_flash_write                            .pio/build/cardputer/src/flash_guard.cpp.o
+esp_flash_default_chip                            libspi_flash.a(esp_flash_spi_init.c.obj)
+                                                  libspi_flash.a(esp_flash_api.c.obj)
+                                                  libFrameworkArduino.a(Esp.cpp.o)
+verifyRollbackLater                               .pio/build/cardputer/src/flash_guard.cpp.o
+"""
+
+    def failures(self, text):
+        return image_check.audit_map(text)[1]
+
+    def test_chip_driver_reference_outside_the_flash_libraries_fails(self):
+        self.assertFalse(any("esp_flash_default_chip" in f for f in self.failures(self.BASE)))
+        text = self.BASE.replace(
+            "                                                  libFrameworkArduino.a(Esp.cpp.o)\n",
+            "                                                  libFrameworkArduino.a(Esp.cpp.o)\n"
+            "                                                  .pio/build/cardputer/src/main.cpp.o\n",
+        )
+        self.assertTrue(any("esp_flash_default_chip" in f and "main.cpp.o" in f for f in self.failures(text)))
+
+    def test_rollback_hook_must_come_from_flash_guard(self):
+        self.assertFalse(any("verifyRollbackLater" in f for f in self.failures(self.BASE)))
+        text = self.BASE.replace(
+            "verifyRollbackLater                               .pio/build/cardputer/src/flash_guard.cpp.o",
+            "verifyRollbackLater                               libFrameworkArduino.a(esp32-hal-misc.c.o)",
+        )
+        self.assertTrue(any("verifyRollbackLater" in f for f in self.failures(text)))
+        text = self.BASE.replace("verifyRollbackLater", "somethingElse")
+        self.assertTrue(any("verifyRollbackLater" in f for f in self.failures(text)))
+
+    def test_f_mkfs_is_guarded(self):
+        self.assertIn("f_mkfs", image_check.GUARDED)
+        self.assertTrue(any("__wrap_f_mkfs" in f for f in self.failures(self.BASE)))
+
+
+class ElfAuditReview2(unittest.TestCase):
+    def test_flash_writers_below_the_api_fail(self):
+        for name in [
+            "esp_rom_spiflash_erase_sector",
+            "esp_rom_spiflash_write",
+            "esp_rom_spiflash_write_encrypted",
+            "esp_rom_spiflash_unlock",
+            "esp_rom_spiflash_clear_bp",
+            "_esp_rom_spiflash_erase_area",
+            "SPIWrite",
+            "SPIEraseSector",
+            "SPIUnlock",
+            "SPI_Write_Encrypt_Enable",
+            "esp_flash_set_protected_region",
+            "esp_flash_set_chip_write_protect",
+            "esp_flash_set_io_mode",
+            "esp_flash_init",
+            "f_mkfs",
+            "nvs_flash_init_partition",
+            "nvs_flash_init_partition_ptr",
+            "nvs_flash_secure_init",
+            "nvs_flash_secure_init_partition",
+            "_ZN11EEPROMClass5beginEj",
+        ]:
+            with self.subTest(name=name):
+                _, failures = image_check.audit_elf(f"40000a44 A {name}\n")
+                self.assertIn(f"{name} is linked", failures)
+
+    def test_the_rom_symbols_a_normal_build_links_pass(self):
+        nm = "\n".join(
+            f"40000a44 A {n}"
+            for n in [
+                "esp_rom_spiflash_write_enable",
+                "esp_rom_spiflash_wait_idle",
+                "esp_rom_spiflash_config_param",
+                "esp_rom_spiflash_config_readmode",
+                "esp_rom_spiflash_config_clk",
+                "esp_rom_spiflash_select_qio_pins",
+                "esp_flash_init_default_chip",
+                "esp_flash_init_main",
+            ]
+        )
+        self.assertEqual(image_check.audit_elf(nm)[1], [])
 
 
 class ElfAudit(unittest.TestCase):
