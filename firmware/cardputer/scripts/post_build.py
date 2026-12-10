@@ -1,6 +1,7 @@
 # PlatformIO extra script: after firmware.bin is written, checks the image and
 # audits the link map (scripts/image_check.py), writes the report next to the
-# image, and fails the build if a check fails.
+# image, and fails the build if a check fails. A rejected image is renamed to
+# firmware.bin.rejected so it cannot be mistaken for a good one.
 
 import json
 import os
@@ -49,7 +50,12 @@ def _check(target, source, env):
         )
     for msg in failures:
         print("Image check FAILED: " + msg)
-    return 1 if failures else 0
+    if failures:
+        # Fail closed: a rejected image must not look like a usable one.
+        os.replace(image, image + ".rejected")
+        print(f"Image check: moved the image to {os.path.basename(image)}.rejected")
+        return 1
+    return 0
 
 
 env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", _check)  # noqa: F821
