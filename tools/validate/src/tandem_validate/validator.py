@@ -1,0 +1,142 @@
+"""Validates an adventure directory."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from . import crosscheck, walkthrough
+from .findings import Finding, Sink
+from .model import Role
+from .reader import Reader, join
+from .role_file import parse_role_file
+from .toml_io import load_toml
+
+SUPPORTED_FORMAT = 1
+DEFAULT_TEXT_SPEED = 60
+
+_ADVENTURE_KEYS = ("format", "id", "title", "text_speed", "roles")
+_ROLE_ENTRY_KEYS = ("id", "name", "description", "start", "file")
+_RESERVED_FILES = ("adventure.toml", "walkthrough.toml")
+
+
+def validate(root: Path) -> list[Finding]:
+    """Validate the adventure in `root`. Raises OSError if a file cannot be read."""
+    sink = Sink()
+    adventure = load_toml(root / "adventure.toml", "adventure.toml", sink)
+    roles: dict[str, Role] = {}
+    if adventure is not None:
+        roles = _load_roles(root, adventure, sink)
+
+    walk_path = root / "walkthrough.toml"
+    if walk_path.exists():
+        walk = load_toml(walk_path, "walkthrough.toml", sink)
+        if walk is not None and roles:
+            walkthrough.check_walkthrough(walk, roles, sink)
+
+    crosscheck.check_roles(roles, sink)
+    return _sorted(sink.findings)
+
+
+def _sorted(findings: list[Finding]) -> list[Finding]:
+    order = {"error": 0, "warning": 1}
+    return sorted(findings, key=lambda f: (f.file, order[f.severity], f.location, f.code))
+
+
+def _load_roles(root: Path, adventure: dict[str, Any], sink: Sink) -> dict[str, Role]:
+    reader = Reader(sink, "adventure.toml")
+    reader.check_keys(adventure, _ADVENTURE_KEYS, "")
+    _check_header(adventure, reader)
+
+    entries = reader.table_list(adventure, "roles", "", required=True)
+    if "roles" in adventure and not entries and isinstance(adventure["roles"], list):
+        reader.error("field-missing", "roles", "At least one [[roles]] entry is required.")
+
+    roles: dict[str, Role] = {}
+    for index, entry in entries:
+        role = _load_role(root, entry, join("roles", index), reader, roles)
+        if role is not None:
+            roles[role.id] = role
+    _warn_unlisted_files(root, roles, reader)
+    return roles
+
+
+def _check_header(adventure: dict[str, Any], reader: Reader) -> None:
+    fmt = adventure.get("format")
+    if "format" not in adventure:
+        reader.error(
+            "format-missing",
+            "format",
+            f"'format' is required. Add format = {SUPPORTED_FORMAT} at the top of the file.",
+        )
+    elif isinstance(fmt, bool) or fmt != SUPPORTED_FORMAT:
+        reader.error(
+            "format-unsupported",
+            "format",
+            f"This validator and engine understand format = {SUPPORTED_FORMAT}, "
+            f"but the file says {fmt!r}.",
+        )
+    ident = reader.string(adventure, "id", "", required=True, displayed=False)
+    if ident is not None:
+        reader.identifier(ident, "id", "The adventure id")
+    reader.string(adventure, "title", "", required=True)
+    reader.integer(adventure, "text_speed", "", minimum=0)
+
+
+def _load_role(
+    root: Path, entry: dict[str, Any], where: str, reader: Reader, known: dict[str, Role]
+) -> Role | None:
+    reader.check_keys(entry, _ROLE_ENTRY_KEYS, where)
+    role_id = reader.string(entry, "id", where, required=True, displayed=False)
+    name = reader.string(entry, "name", where, required=True)
+    reader.string(entry, "description", where, required=True)
+    start = reader.string(entry, "start", where, required=True, displayed=False)
+    file = reader.string(entry, "file", where, required=True, displayed=False)
+    if start is not None:
+        reader.identifier(start, join(where, "start"), "The scene id")
+    if role_id is None or file is None:
+        return None
+    if not reader.identifier(role_id, join(where, "id"), "The role id"):
+        return None
+    if role_id in known:
+        reader.error(
+            "role-duplicate",
+            join(where, "id"),
+            f"Two roles are called '{role_id}'. Role ids must be unique.",
+        )
+        return None
+    unavailable = Role(role_id, role_id, file, start or "", join(where, "start"), loaded=False)
+    if "/" in file or "\\" in file or file in ("", ".", "..") or file in _RESERVED_FILES:
+        reader.error(
+            "role-file-path",
+            join(where, "file"),
+            f"'{file}' must be the name of a role file in the same directory as adventure.toml "
+            "(no folders), and not adventure.toml or walkthrough.toml.",
+        )
+        return unavailable
+
+    if not (root / file).is_file():
+        reader.error(
+            "role-file-missing",
+            join(where, "file"),
+            f"Role '{role_id}' names the file '{file}', which does not exist next to "
+            "adventure.toml.",
+        )
+        return unavailable
+    data = load_toml(root / file, file, reader.sink)
+    if data is None:
+        return unavailable
+    items, scenes = parse_role_file(data, file, Reader(reader.sink, file))
+    return Role(role_id, name or role_id, file, start or "", join(where, "start"), scenes, items)
+
+
+def _warn_unlisted_files(root: Path, roles: dict[str, Role], reader: Reader) -> None:
+    listed = {r.file for r in roles.values()} | set(_RESERVED_FILES)
+    for path in sorted(root.glob("*.toml")):
+        if path.name not in listed:
+            reader.sink.warn(
+                path.name,
+                "file-unlisted",
+                "",
+                f"{path.name} is not used: no role in adventure.toml names it as its file.",
+            )

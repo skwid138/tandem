@@ -1,0 +1,160 @@
+# tandem-validate
+
+Structural validator for tandem-adventure content. It checks an adventure directory against
+[`docs/content-format.md`](../../docs/content-format.md) (the spec) and explains each mistake in
+plain language.
+
+**Structural validation is not playtesting.** It finds typos, broken references, impossible
+answers and unreachable scenes. It does not play the game. Whether a role's solution actually
+works with the engine's rules is tested by the engine's walkthrough runner. Whether the puzzles are
+fair, clear and fun is tested by people.
+
+## Install and run
+
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer. The runtime uses only the
+standard library (`tomllib`); pytest, ruff and mypy are development tools in the project's own
+environment, with versions pinned in `uv.lock`.
+
+```sh
+cd tools/validate
+uv sync
+uv run tandem-validate ../../content/example
+uv run tandem-validate ../../content/example --format text
+```
+
+Checks for the project itself:
+
+```sh
+cd tools/validate
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy
+```
+
+## Command line
+
+```text
+tandem-validate [-h] [--format {json,text}] ADVENTURE_DIR
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | valid (warnings are allowed) |
+| 1 | content invalid: at least one error |
+| 2 | usage error |
+| 5 | I/O failure: the directory is missing or a file cannot be read |
+
+The report goes to stdout. Diagnostics about the tool itself go to stderr. A missing
+`adventure.toml` inside an existing directory is a content error (exit 1), not an I/O failure.
+
+## Output
+
+JSON (default):
+
+```json
+{
+  "version": 1,
+  "adventure": "content/example",
+  "valid": false,
+  "summary": {"errors": 1, "warnings": 0},
+  "errors": [
+    {
+      "severity": "error",
+      "code": "ref-missing-scene",
+      "file": "archivist.toml",
+      "location": "scenes.reading_room.actions[2].goto",
+      "line": null,
+      "column": null,
+      "message": "goto 'stackz' does not match any scene in archivist.toml. ..."
+    }
+  ],
+  "warnings": []
+}
+```
+
+`location` is a path inside the file: tables by key, lists by zero-based index
+(`scenes.reading_room.actions[1].goto`). `line` and `column` are set only for TOML syntax
+errors (`toml-syntax`), where the file cannot be read far enough to build a path. Findings are
+sorted by file, then errors before warnings, then location.
+
+`--format text` prints the same findings grouped by file, then a one-line verdict.
+
+## Codes
+
+Errors make the adventure invalid. Warnings do not.
+
+| Code | Severity | Meaning |
+|---|---|---|
+| `toml-syntax` | error | The file is not valid TOML (reports line and column) |
+| `file-missing` | error | `adventure.toml` is absent |
+| `file-encoding` | error | A file is not UTF-8 |
+| `file-unlisted` | warning | A `*.toml` file that no role uses |
+| `format-missing`, `format-unsupported` | error | `format` absent, or not `1` |
+| `field-missing` | error | A required field is absent |
+| `field-empty` | error | A required text field is blank |
+| `field-type` | error | A field has the wrong type |
+| `value-out-of-range` | error | `text_speed < 0`, or `max_length` outside 1 to 32 |
+| `unknown-key` | warning | An unrecognised key, with a "did you mean" hint (catches `show-if`) |
+| `id-invalid` | error | An identifier is not `[a-z][a-z0-9_]*` |
+| `length-exceeded` | error | Item name over 30, scene title over 38, or action label over 36 characters |
+| `role-duplicate` | error | Two roles share an id |
+| `role-file-path` | error | A role `file` is not a plain file name next to `adventure.toml` |
+| `role-file-missing` | error | A role's file does not exist |
+| `ref-missing-scene` | error | `start`, `goto`, `clue` or `end_scene` names a scene that does not exist |
+| `ref-missing-item` | error | `take`, `give`, `has:` or a walkthrough `items` entry names an undeclared item |
+| `ref-missing-role` | error | A `clue` or walkthrough section names an unknown role |
+| `condition-invalid` | error | A `show_if` entry is not `flag`, `!flag`, `has:item` or `!has:item` |
+| `flag-never-set` | error | A condition or walkthrough `flags` entry uses a flag no action sets |
+| `flag-never-set` | warning | A `clear` of a flag no action sets (same code, at a `clear` location) |
+| `flag-never-used` | warning | A flag is set but no condition or `clear` uses it |
+| `item-never-given` | warning | An item is declared but no action gives it |
+| `label-duplicate` | warning | Two actions in one scene have the same label |
+| `scene-unreachable` | warning | No chain of `goto` links from `start` reaches the scene (conditions ignored) |
+| `scene-dead-end` | warning | A scene without actions that is not an ending |
+| `role-no-reachable-ending` | error | No ending is reachable from the role's start |
+| `ending-has-actions` | error | An ending scene has actions |
+| `prompt-answers-missing` | error | A `prompt` without a non-empty `answers` |
+| `answers-without-prompt` | error | `answers` without a `prompt` |
+| `prompt-field-without-prompt` | warning | `max_length`, `wrong_text` or `clue` without a `prompt` |
+| `answer-empty` | error | An answer that is blank |
+| `answer-not-typeable` | error | An answer with a non-ASCII character (answers are not converted) |
+| `answer-exceeds-max-length` | error | An answer longer (spaces removed) than `max_length` (default 24) |
+| `clue-format` | error | `clue` is not `"role_id:scene_id"` |
+| `clue-answer-not-found` | error | The clue scene never shows any accepted answer |
+| `clue-same-role` | warning | A clue points into the asking role itself |
+| `char-not-displayable` | warning | A displayed string has a character outside printable ASCII after the spec's conversions; names the character and where |
+| `image-not-supported` | warning | `image` is reserved and not displayed yet |
+| `walkthrough-role-missing` | warning | A role has no walkthrough section |
+| `walkthrough-no-steps` | warning | A walkthrough `steps` list is empty |
+| `walkthrough-label-missing` | error | A `choose` label matches no action in the role |
+| `walkthrough-answer-missing` | error | A step chooses a prompt action without an `answer` |
+| `walkthrough-answer-unexpected` | error | A step gives an `answer` to an action that has no prompt |
+| `walkthrough-answer-too-long` | warning | A step's answer cannot be typed within `max_length` |
+| `walkthrough-end-not-ending` | warning | `end_scene` is not marked `ending = true` |
+
+## Decisions where the spec is silent
+
+- **Flags read but never set are errors.** A condition on such a flag can never be true (or its
+  negation is always true), which is almost always a typo. Flags set but never read are warnings.
+  Flags are scoped to one role; the walkthrough's `flags` list does not count as "reading" a flag.
+- **Clue answers.** With several accepted answers, one appearing in the clue scene is enough.
+  "Letters and digits" means ASCII `A-Z`, `a-z`, `0-9`. The clue scene's visible text is its
+  `text`, every `details` text and every action's `text`, regardless of conditions.
+- **Answer length** is measured after removing whitespace (the engine removes it too), so
+  `" 4 2 "` counts as 2. Answers are not typographically converted, so a non-ASCII answer can
+  never be typed and is an error.
+- **Length limits** apply to displayed text: the spec's conversions are applied first (an em dash
+  counts as two characters) and runs of whitespace count as one space.
+- **Displayable characters:** printable ASCII, plus line breaks and tabs (layout). Each distinct
+  bad character is reported once per field, with the line it first appears on.
+- **Reachability** follows `goto` links in all actions and ignores conditions, so it
+  over-approximates what a player can reach. An unreachable scene is certainly unreachable;
+  a reachable one might still be blocked by flags.
+- **Walkthrough checks are static.** The validator cannot know which actions are visible at each
+  step, so it checks only that each `choose` label exists somewhere in the role, that `answer`
+  appears exactly on prompt actions, and that `end_scene`, `flags` and `items` refer to things that
+  exist. If a label is shared by a prompt and a non-prompt action, the answer check is skipped.
+  `steps` and `end_scene` are required for each walkthrough role.
+- **Extras beyond the spec's list:** `scene-dead-end`, `file-unlisted`, `clue-same-role`,
+  `walkthrough-*` warnings, and `show_if` on a scene is reported as an unknown key.
