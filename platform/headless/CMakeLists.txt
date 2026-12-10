@@ -8,7 +8,10 @@ add_library(tandem_headless_lib STATIC
   json.cpp
 )
 target_include_directories(tandem_headless_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(tandem_headless_lib PUBLIC tandem_host PRIVATE tomlplusplus)
+# No toml++ here: the engine compiles its own configuration of it, and the
+# runner asks the engine for role ids (tandem::adventureRoleIds) instead of
+# parsing content itself.
+target_link_libraries(tandem_headless_lib PUBLIC tandem_host)
 target_compile_options(tandem_headless_lib PRIVATE ${TANDEM_PLATFORM_WARNINGS})
 
 add_executable(tandem-headless main.cpp)
@@ -44,7 +47,7 @@ if(TANDEM_BUILD_TESTS)
             -DEXPECT_EXIT=5 "-DSTDOUT_MATCHES=\"version\": 1" -P ${expect})
 
   # The reference adventure's walkthrough, for both roles, through the real
-  # engine. It fails until the engine core replaces the placeholder Game.
+  # engine.
   add_test(NAME tandem_headless_walkthrough_example
     COMMAND ${CMAKE_COMMAND} -DCOMMAND=$<TARGET_FILE:tandem-headless>
             "-DARGS=walkthrough|--content|${PROJECT_SOURCE_DIR}/content|--adventure|example"

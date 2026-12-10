@@ -10,12 +10,11 @@
 #include <random>
 #include <system_error>
 
-#include <toml.hpp>
-
 #include "host_storage.hpp"
 #include "json.hpp"
 #include "key_script.hpp"
 #include "png_writer.hpp"
+#include "terminal_text.hpp"
 #include "tandem/framebuffer.hpp"
 #include "tandem/game.hpp"
 #include "tandem/walkthrough.hpp"
@@ -40,9 +39,12 @@ Usage:
 Commands:
   walkthrough  Play <dir>/walkthrough.toml through the engine for one role, or
                for every role listed in <dir>/adventure.toml, and report each.
+               A role without a walkthrough section is skipped, which is not
+               a failure.
   play         Start one role, feed it a key script and report the final game
                snapshot. Without --saves, saves go to a temporary directory
-               that is removed afterwards, so every run starts fresh.
+               that is removed afterwards, so every run starts fresh. Escape
+               on a scene opens the in-game menu (screen "menu").
 
 Options (an option's value may also be given as --option=value):
   --content <root>         directory holding adventures, e.g. content
@@ -68,13 +70,14 @@ Output: one JSON object with "version": 1 on stdout, once the arguments are
 valid. Logs and errors go to stderr.
 
 Exit codes:
-  0  success: every walkthrough passed, or play ended on a non-error screen
+  0  success: no walkthrough failed (skipped roles are fine), or play ended
+     on a non-error screen
   1  soft failure: a walkthrough failed, play ended on the error screen, or
-     adventure.toml does not parse or lists no roles
+     the adventure could not be loaded to list its roles
   2  usage error, including a malformed key script
   3  missing dependency (reserved; the runner has none)
-  5  I/O failure: content root, adventure.toml or key file unreadable, or a
-     screenshot not written
+  5  I/O failure: the content root or key file is unreadable, or a screenshot
+     could not be written
 )";
 
 struct Options {
@@ -176,9 +179,15 @@ std::string parseOptions(const std::vector<std::string>& args, Options& o, bool&
   return {};
 }
 
+// Every stderr line goes through here: messages quote content (role ids,
+// labels, the engine's errors), and content must not reach the terminal raw.
+void logLine(std::ostream& err, const std::string& message) {
+  err << kProgram << ": " << host::printableForTerminal(message) << "\n";
+}
+
 int usageError(std::ostream& err, const std::string& message) {
-  err << kProgram << ": usage error: " << message << "\n"
-      << "Run '" << kProgram << " --help' for usage.\n";
+  logLine(err, "usage error: " + message);
+  err << "Run '" << kProgram << " --help' for usage.\n";
   return kExitUsage;
 }
 
@@ -197,7 +206,7 @@ Json baseReport(const Options& o) {
 // Reports a failure after the arguments were accepted: a JSON object with the
 // error on stdout, and the error on stderr.
 int fail(Json report, int code, const std::string& message, std::ostream& out, std::ostream& err) {
-  err << kProgram << ": error: " << message << "\n";
+  logLine(err, "error: " + message);
   report.set("ok", Json::boolean(false));
   report.set("error", Json::string(message));
   out << report.dump() << "\n";
@@ -244,39 +253,38 @@ int runWalkthroughCommand(const Options& o, std::ostream& out, std::ostream& err
   if (o.role) {
     roles.push_back(*o.role);
   } else {
-    const std::string tomlPath = *o.adventure + "/adventure.toml";
-    const auto text = content.read(tomlPath);
-    if (!text) {
-      return fail(report, kExitIo, "cannot read " + (fs::path(*o.content) / tomlPath).string(), out, err);
+    // The engine lists the roles, so the runner never parses content itself.
+    std::string error;
+    if (!adventureRoleIds(content, *o.adventure, roles, error)) {
+      return fail(report, kExitSoftFailure, "cannot list the roles: " + error, out, err);
     }
-    const RoleList list = roleIdsFromAdventureToml(*text);
-    if (!list.ok) {
-      return fail(report, kExitSoftFailure, tomlPath + ": " + list.error, out, err);
-    }
-    roles = list.ids;
   }
 
-  bool allPassed = true;
+  bool noneFailed = true;
   Json results = Json::array();
   for (const auto& role : roles) {
     const WalkthroughResult r = runWalkthrough(content, *o.adventure, role);
-    allPassed = allPassed && r.passed;
+    // A role without a walkthrough section is skipped: not run, not failed.
+    noneFailed = noneFailed && (r.passed || r.skipped);
     Json entry = Json::object();
     entry.set("role", Json::string(role));
     entry.set("passed", Json::boolean(r.passed));
+    entry.set("skipped", Json::boolean(r.skipped));
     entry.set("stepsRun", Json::number(static_cast<std::int64_t>(r.stepsRun)));
     entry.set("message", Json::string(r.message));
     results.push(std::move(entry));
     if (r.passed) {
-      err << kProgram << ": " << role << ": passed (" << r.stepsRun << " steps)\n";
+      logLine(err, role + ": passed (" + std::to_string(r.stepsRun) + " steps)");
+    } else if (r.skipped) {
+      logLine(err, role + ": skipped" + (r.message.empty() ? std::string() : ": " + r.message));
     } else {
-      err << kProgram << ": " << role << ": FAILED after " << r.stepsRun << " steps: " << r.message << "\n";
+      logLine(err, role + ": FAILED after " + std::to_string(r.stepsRun) + " steps: " + r.message);
     }
   }
-  report.set("ok", Json::boolean(allPassed));
+  report.set("ok", Json::boolean(noneFailed));
   report.set("roles", std::move(results));
   out << report.dump() << "\n";
-  return allPassed ? kExitOk : kExitSoftFailure;
+  return noneFailed ? kExitOk : kExitSoftFailure;
 }
 
 // A fresh directory for saves that nobody asked to keep, removed on scope
@@ -415,7 +423,7 @@ int runPlayCommand(const Options& o, std::ostream& out, std::ostream& err) {
   const GameSnapshot snapshot = game.snapshot();
   const bool ok = snapshot.screen != "error";
   if (!ok) {
-    err << kProgram << ": the game ended on its error screen: " << snapshot.error << "\n";
+    logLine(err, "the game ended on its error screen: " + snapshot.error);
   }
   report.set("ok", Json::boolean(ok));
   report.set("stepsRun", Json::number(static_cast<std::int64_t>(stepsRun)));
@@ -427,33 +435,6 @@ int runPlayCommand(const Options& o, std::ostream& out, std::ostream& err) {
 }
 
 }  // namespace
-
-RoleList roleIdsFromAdventureToml(std::string_view text) {
-  RoleList result;
-  toml::parse_result parsed = toml::parse(text);
-  if (!parsed) {
-    const auto& e = parsed.error();
-    result.error = std::string(e.description()) + " (line " + std::to_string(e.source().begin.line) + ")";
-    return result;
-  }
-  const toml::array* roles = parsed.table()["roles"].as_array();
-  if (roles == nullptr || roles->empty()) {
-    result.error = "no [[roles]] listed";
-    return result;
-  }
-  for (std::size_t i = 0; i < roles->size(); ++i) {
-    const toml::table* role = (*roles)[i].as_table();
-    const std::optional<std::string> id = role ? (*role)["id"].value<std::string>() : std::nullopt;
-    if (!id || id->empty()) {
-      result.ids.clear();
-      result.error = "role " + std::to_string(i + 1) + " has no id";
-      return result;
-    }
-    result.ids.push_back(*id);
-  }
-  result.ok = true;
-  return result;
-}
 
 int runHeadless(const std::vector<std::string>& args, std::ostream& out, std::ostream& err) {
   Options options;
