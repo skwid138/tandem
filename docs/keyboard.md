@@ -8,7 +8,7 @@ Labels: **[V]** verified against a cited primary source · **[S]** secondary sou
 
 - 56 keys in 4 rows of 14, read by a TCA8418 keypad-scan chip on the internal I²C bus. The original Cardputer scanned a GPIO matrix instead [V] [1][2][3].
 - The M5Cardputer library reports **which keys are down**, not presses. The firmware compares successive lists to get presses and releases [V] [4].
-- Every printable ASCII character can be typed with at most Shift [V] [4]. The arrows and Escape exist only in the **Fn layer** (Fn + `;` `,` `.` `/` and Fn + `` ` ``), which the library added in 1.2.0 [V] [4][5].
+- Every printable ASCII character can be typed with at most Shift [V] [4]. The arrows and Escape exist only in the **Fn layer** (Fn + `;` `,` `.` `/` and Fn + `` ` ``), which the library added in 1.2.0 [V] [4][5]. Outside text entry the engine also accepts the bare keys, so play never needs Fn ([below](#what-the-keys-do-in-the-game)).
 - Neither the chip nor the library repeats a held key [V] [4][6]. The firmware repeats the arrows and Backspace itself.
 - Two-key chords (a modifier plus a key) are safe. Chords of three or more keys may produce phantom keys, because the matrix has no diodes [I from V] [3].
 
@@ -89,23 +89,32 @@ Implemented in [`firmware/cardputer/src/key_translator.cpp`](../firmware/cardput
 
 **Polling:** the firmware polls every 5 ms between frames. A full-frame redraw takes about 13 ms (see [embedded-platform.md](research/embedded-platform.md#display)). The chip queues 10 events, about five keystrokes, so typing during a redraw is not lost; a long blocking load could overflow the queue [I].
 
-## Proposals for the engine's binding table (coordinator's decision)
+## What the keys do in the game
 
-The architecture keeps every binding in one engine table, and the platform only translates keys. These are suggestions for that table, not implemented:
+The engine owns every binding (`engine/src/keys.cpp`, `main` at `6d97dfe`); the firmware only delivers the events above. Since review round 1 the engine accepts the bare keys printed with arrows and "esc", so nothing in play needs Fn [V, `keys.cpp`]:
 
-Escape needs Fn on this keyboard (Fn + `` ` ``). The engine's planned in-game menu opens on Escape (review round 1), so proposal 1 matters most for it.
+| Key on the Cardputer | Outside text entry | In text entry (a prompt) |
+|---|---|---|
+| `` ` `` | Back / Escape: opens the in-game menu from a scene or an ending, closes menus and screens | types `` ` `` |
+| Fn + `` ` `` | Back / Escape | cancels the prompt |
+| `;` and `.` (Fn: Up and Down) | move up and down; scroll | type `;` and `.` (Fn + them: Up, Down) |
+| `,` and `/` (Fn: Left and Right) | page up and page down | type `,` and `/` (Fn + them: page up, page down) |
+| `1`–`9` | pick that entry | type the digit |
+| Enter | confirm | try the answer |
+| Backspace | back | erase a character |
+| `i` / `I` | inventory | type the letter |
+| any other printable key | nothing | types it |
 
-1. **Arrows without Fn outside text entry.** The arrows are printed on `;` `,` `.` `/`. Outside text entry, the engine could also accept those characters as Up, Left, Down and Right, and `` ` `` as Escape. That gives one-handed navigation; in text entry they type as usual. On the desktop they behave identically, so tests and the simulator stay in step.
-2. **Backspace as "back"** outside text entry, so leaving a screen never needs Fn.
-3. **Number keys pick actions** (already the plan). Ten actions fit on keys 1–9 and 0.
-4. **Tab** could open the inventory or cycle focus. It needs no modifier and has its own key.
+**In-game menu** (Escape from a scene or an ending): Restart this role, or Choose another role. Restart asks for confirmation ("Enter: start over  Esc: keep playing"); the device needs no reset key. The engine shows "Saving failed! Progress may be lost." in the footer if a save could not be written.
+
+The proposals of the first round of this document (bare arrows and Escape, Backspace as back, number keys) were adopted in that form. Tab is still unbound.
 
 ## What a real keyboard makes possible
 
 - **Typed answers without a menu.** Prompts can ask for words, codes, names or short phrases, including punctuation. A player can be told something by the other player and type it exactly, which suits the cooperative design.
 - **Codes read aloud.** One player reads digits, a word or a pattern of symbols; the other types it. Every printable ASCII symbol is on the keyboard.
-- **Letter shortcuts** for frequent actions outside text entry (`i` for inventory, `l` for look), since letters cost no modifier.
-- **Fast menus.** The number row selects directly; no cursor movement is needed.
+- **Letter shortcuts** for frequent actions outside text entry (`i` already opens the inventory), since letters cost no modifier.
+- **Fast menus.** The number row selects directly (1–9); no cursor movement is needed.
 - Not recommended: anything that needs holding three keys at once (phantom keys), timing-based input (5 ms polling, no repeat from hardware), or Caps Lock semantics.
 
 ## Limitations and open items
