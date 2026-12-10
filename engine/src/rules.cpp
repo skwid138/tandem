@@ -3,7 +3,6 @@
 #include <algorithm>
 #include <cstddef>
 
-#include "text.hpp"
 
 namespace tandem::detail {
 
@@ -35,39 +34,77 @@ void visibleActions(const RoleContent& role, const RoleState& state, std::vector
   }
 }
 
-bool answerAccepted(const Action& action, std::string_view typed) {
-  const std::string normalized = normalizeAnswer(typed);
-  return std::find(action.answers.begin(), action.answers.end(), normalized) != action.answers.end();
+namespace {
+
+bool isSpace(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\v' || c == '\f'; }
+
+char upper(char c) { return c >= 'a' && c <= 'z' ? static_cast<char>(c - 'a' + 'A') : c; }
+
+// normalizeAnswer(typed) == answer, without building the normalized string:
+// a submitted answer must not allocate.
+bool matches(std::string_view typed, const std::string& answer) {
+  std::size_t k = 0;
+  for (char c : typed) {
+    if (isSpace(c)) {
+      continue;
+    }
+    if (k >= answer.size() || upper(c) != answer[k]) {
+      return false;
+    }
+    ++k;
+  }
+  return k == answer.size();
 }
 
-namespace {
-bool assign(std::vector<std::uint8_t>& bits, std::uint16_t index, std::uint8_t value) {
-  const bool changed = bits[index] != value;
-  bits[index] = value;
-  return changed;
+bool contains(const std::vector<std::uint16_t>& list, std::uint16_t value) {
+  return std::find(list.begin(), list.end(), value) != list.end();
 }
+
 }  // namespace
 
+bool answerAccepted(const Action& action, std::string_view typed) {
+  for (const std::string& answer : action.answers) {
+    if (matches(typed, answer)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool applyAction(const Action& action, RoleState& state) {
-  // Compare the whole state afterwards rather than OR-ing per-effect
-  // changes: "clear x" then "set x" leaves x as it was.
-  const RoleState before = state;
+  // Work out the change before applying anything: an effect only counts if
+  // the final value differs, and "clear x" followed by "set x" ends with x
+  // set. No copy of the state, so an action allocates nothing.
+  bool changed = action.gotoScene >= 0 && action.gotoScene != state.scene;
   for (std::uint16_t f : action.clear) {
-    assign(state.flags, f, 0);
+    changed = changed || state.flags[f] != (contains(action.set, f) ? 1 : 0);
   }
   for (std::uint16_t f : action.set) {
-    assign(state.flags, f, 1);
+    changed = changed || state.flags[f] != 1;
   }
   for (std::uint16_t i : action.take) {
-    assign(state.items, i, 0);
+    changed = changed || state.items[i] != (contains(action.give, i) ? 1 : 0);
   }
   for (std::uint16_t i : action.give) {
-    assign(state.items, i, 1);
+    changed = changed || state.items[i] != 1;
+  }
+
+  for (std::uint16_t f : action.clear) {
+    state.flags[f] = 0;
+  }
+  for (std::uint16_t f : action.set) {
+    state.flags[f] = 1;
+  }
+  for (std::uint16_t i : action.take) {
+    state.items[i] = 0;
+  }
+  for (std::uint16_t i : action.give) {
+    state.items[i] = 1;
   }
   if (action.gotoScene >= 0) {
     state.scene = static_cast<std::uint16_t>(action.gotoScene);
   }
-  return state.scene != before.scene || state.flags != before.flags || state.items != before.items;
+  return changed;
 }
 
 PortableState toPortable(const RoleContent& role, const RoleState& state) {

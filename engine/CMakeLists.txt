@@ -36,6 +36,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_layout.cpp
     tests/test_game.cpp
     tests/test_persistence.cpp
+    tests/test_allocation.cpp
   )
   # The tests exercise the facade and, for the pure modules (text rules,
   # layout, save records), their internal headers in src/.

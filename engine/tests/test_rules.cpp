@@ -6,6 +6,7 @@
 #include "loader.hpp"
 #include "rules.hpp"
 #include "support.hpp"
+#include "text.hpp"
 
 using namespace tandem::detail;
 using tandem::test::kMiniAdventure;
@@ -192,6 +193,27 @@ TEST_CASE("answers match ignoring case and whitespace; punctuation counts") {
   CHECK_FALSE(answerAccepted(speak, "ok"));
   CHECK_FALSE(answerAccepted(speak, "open sesame."));
   CHECK_FALSE(answerAccepted(speak, ""));
+}
+
+TEST_CASE("answer matching agrees with normalizeAnswer on every probe") {
+  Fixture f;
+  const Action& speak = f.action(8);
+  const char* probes[] = {"", " ", "open", "OPEN SESAME", "opensesame", "open sesam", "open sesamee", "o-k!",
+                          "O - K !", "ok!", "\topen\nsesame\r", "OPEN\vSESAME\f", "open_sesame", "0-k!"};
+  for (const char* typed : probes) {
+    CAPTURE(typed);
+    const std::string n = normalizeAnswer(typed);
+    const bool expected = n == speak.answers[0] || n == speak.answers[1];
+    CHECK(answerAccepted(speak, typed) == expected);
+  }
+}
+
+TEST_CASE("a goto to the current scene alone changes nothing") {
+  Fixture f;
+  RoleState s = freshState(f.role);
+  Action stay;
+  stay.gotoScene = s.scene;
+  CHECK_FALSE(applyAction(stay, s));
 }
 
 TEST_CASE("portable state round-trips and survives content changes") {

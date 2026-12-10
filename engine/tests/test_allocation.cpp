@@ -1,0 +1,117 @@
+// The engine allocates at load time and on saves, never per frame or per
+// key (CLAUDE.md, architecture "Constraints"). This file replaces the global
+// operator new of the test binary with a counting one; the other tests are
+// unaffected.
+
+#include <doctest.h>
+
+#include <atomic>
+#include <cstdlib>
+#include <new>
+
+#include "support.hpp"
+#include "tandem/framebuffer.hpp"
+#include "tandem/game.hpp"
+
+namespace {
+std::atomic<long> gAllocations{0};
+}  // namespace
+
+void* operator new(std::size_t size) {
+  ++gAllocations;
+  if (void* p = std::malloc(size == 0 ? 1 : size)) {
+    return p;
+  }
+  throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) { return operator new(size); }
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+
+using namespace tandem;
+using namespace tandem::test;
+
+namespace {
+long allocationsDuring(void (*fn)(Game&, Framebuffer&), Game& g, Framebuffer& f) {
+  const long before = gAllocations.load();
+  fn(g, f);
+  return gAllocations.load() - before;
+}
+}  // namespace
+
+TEST_CASE("frames, ticks, navigation, typing and looking allocate nothing") {
+  MemoryStorage content = exampleContent();
+  MemoryStorage saves;
+  Framebuffer frame;
+  Game g(content, saves, Game::Options{"example", "archivist"});
+
+  // The typewriter running, frame by frame.
+  CHECK(allocationsDuring(
+            [](Game& game, Framebuffer& f) {
+              for (int i = 0; i < 200; ++i) {
+                game.tick(16);
+                if (game.needsRender()) {
+                  game.render(f);
+                }
+              }
+            },
+            g, frame) == 0);
+
+  // Moving around the screens without changing the state.
+  CHECK(allocationsDuring(
+            [](Game& game, Framebuffer& f) {
+              press(game, Key::Down);
+              press(game, Key::Up);
+              game.handleKey(characterKey('.'));
+              press(game, Key::Enter);  // the actions menu
+              press(game, Key::Down);
+              press(game, Key::Up);
+              game.handleKey(characterKey('i'));  // inventory
+              press(game, Key::Escape);
+              press(game, Key::Escape);  // back to the scene
+              game.render(f);
+            },
+            g, frame) == 0);
+
+  // Typing at a prompt and a wrong answer.
+  CHECK(allocationsDuring(
+            [](Game& game, Framebuffer& f) {
+              press(game, Key::Enter);
+              game.handleKey(characterKey('1'));  // "Try the cabinet dials"
+              for (char c : {'1', '2', '3'}) {
+                game.handleKey(characterKey(c));
+                game.render(f);
+              }
+              press(game, Key::Backspace);
+              game.handleKey(characterKey('9'));
+              press(game, Key::Enter);  // wrong: a message
+              game.tick(100000);
+              game.render(f);
+              press(game, Key::Enter);   // back to the prompt
+              press(game, Key::Escape);  // back to the menu
+            },
+            g, frame) == 0);
+}
+
+TEST_CASE("a look action allocates nothing; a state change does (its save record)") {
+  const std::string role = replaced(kMiniRole, "[[scenes.hall.actions]]\nlabel = \"Take the lamp\"",
+                                    "[[scenes.hall.actions]]\nlabel = \"Look\"\ntext = \"Dust.\"\n\n"
+                                    "[[scenes.hall.actions]]\nlabel = \"Take the lamp\"");
+  MemoryStorage content = miniContent(kMiniAdventure, role);
+  MemoryStorage saves;
+  Framebuffer frame;
+  Game g(content, saves, Game::Options{"mini", "solo"});
+  CHECK(allocationsDuring(
+            [](Game& game, Framebuffer& f) {
+              press(game, Key::Enter);
+              game.handleKey(characterKey('1'));  // Look
+              game.render(f);
+              press(game, Key::Enter);  // back to the menu
+            },
+            g, frame) == 0);
+  // The positive control: the counter does see the engine allocate.
+  CHECK(allocationsDuring([](Game& game, Framebuffer&) { game.handleKey(characterKey('2')); }, g, frame) > 0);
+  CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});
+}
