@@ -11,7 +11,7 @@ The usual desktop pattern, writing a temporary file and renaming it over the old
 
 ## Decision
 
-- Each role has two slot files, `saves/<adventure>/<role>.0.sav` and `.1.sav`.
+- Each role has two slot files, `<adventure>/<role>.0.sav` and `.1.sav`, relative to the saves `Storage` root. The platform chooses that root: `/tandem/saves` on the SD card, and one directory per simulated player on the desktop.
 - A save record is text: a format line, a sequence number, the adventure and role, the scene, the flags and the items, then a CRC-32 over everything before it.
 - **Saving** overwrites the slot that does *not* hold the newest valid record, with the sequence number one higher.
 - **Loading** reads both slots, keeps those that parse, have a matching CRC, a known format and the right adventure and role, and uses the one with the higher sequence. If neither is valid, the role starts fresh, and the screen says so if a save file existed.
