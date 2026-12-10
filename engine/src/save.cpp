@@ -333,6 +333,20 @@ bool SaveSlots::reset(const PortableState& fresh) {
   return true;
 }
 
+bool SaveSlots::resetDespiteUnreadable(const PortableState& fresh) {
+  if (usable_) {
+    return reset(fresh);
+  }
+  // No record is known, so the fresh state goes to slot 0 with sequence 1,
+  // then to slot 1 with sequence 2.
+  usable_ = true;
+  if (save(fresh) && save(fresh)) {
+    return true;
+  }
+  usable_ = false;
+  return false;
+}
+
 bool SaveSlots::isFor(const std::string& adventureId, const std::string& roleId) const {
   return usable_ && adventureId_ == adventureId && roleId_ == roleId;
 }

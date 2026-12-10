@@ -84,6 +84,9 @@ constexpr std::string_view kContentUnavailable =
     "Can't reach the adventure's files: the card or folder that holds them isn't available.";
 constexpr std::string_view kSavesUnavailable =
     "Can't reach the saves: the card or folder that holds them isn't available.";
+constexpr std::string_view kSavesDamaged = "The card or folder holding the saves has a problem: ";
+constexpr std::string_view kSavesDamagedEnd =
+    " can't be read or written, so this role can't start over. Check it on a computer.";
 
 // Enough rows for typical screens; a longer one grows the vector once.
 constexpr std::size_t kReservedLines = 128;
@@ -173,9 +176,16 @@ struct Game::Impl {
   }
 
   void showUnreadableSaves() {
-    error = "Save file " + slots.unreadablePath() +
-            " can't be read. Your saved progress is left untouched until it can be.";
+    showSavesError("Save file " + slots.unreadablePath() +
+                   " can't be read. Your saved progress is left untouched until it can be.");
+  }
+
+  // An error about the saves, not the content: its screen also offers the
+  // menu, whose Restart is the deliberate way out of a damaged save file.
+  void showSavesError(std::string message) {
+    error = std::move(message);
     showError();
+    savesError = true;
   }
 
   // Asks each storage to re-establish access before anything is read again
@@ -293,27 +303,40 @@ struct Game::Impl {
       enterScene(true);
       return true;
     }
-    // The role's content didn't load (the error screen). Progress kept from
-    // before a failed reload must not come back after a reset, so reset the
-    // slots now if the adventure tells where they are, and forget the kept
-    // progress; the role then starts fresh once its content loads.
+    // The error screen: the role's content didn't load, or its saves
+    // couldn't be read. Progress kept from before a failed reload must not
+    // come back after a reset, so reset the slots now if the adventure tells
+    // where they are, and forget the kept progress; the role then starts
+    // fresh once its content loads.
     const int index = adventureLoaded ? adventure.findRole(chosenRole) : -1;
     bool done = false;
+    bool unreadable = false;
     if (index >= 0) {
       const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
       if (!slots.isFor(adventure.id, info.id)) {
         PortableState ignored;
-        slots.open(adventure.id, info.id, ignored);
+        unreadable = slots.open(adventure.id, info.id, ignored) == SaveSlots::Found::Unavailable;
       }
       PortableState fresh;
       fresh.scene = info.start;
-      done = slots.reset(fresh);
+      // A reset is always the player's own request (F6, or the menu's
+      // confirmed Restart), so it may write over slots that couldn't be read.
+      done = slots.resetDespiteUnreadable(fresh);
     }
     if (done) {
       carried.reset();
     }
+    if (done && savesError) {
+      startRole(index);  // only the saves were in the way
+      return true;
+    }
+    if (unreadable && !done) {
+      showSavesError(std::string(kSavesDamaged) + slots.unreadablePath() + std::string(kSavesDamagedEnd));
+      return false;
+    }
     errorNotice = done ? kResetPending : index >= 0 ? kResetFailed : kResetUnreachable;
-    if (screen == ScreenId::Error) {
+    if (screen == ScreenId::Error || screen == ScreenId::Menu) {
+      screen = ScreenId::Error;  // the menu's Restart comes back here
       rebuild();
     }
     return done;
@@ -397,8 +420,9 @@ struct Game::Impl {
     menu[menuCount++] = MenuEntry::Continue;
     menu[menuCount++] = MenuEntry::Restart;
     // Another role only when the player chose this one; a platform that
-    // fixed the role (one device, one role) keeps it.
-    if (options.roleId.empty()) {
+    // fixed the role (one device, one role) keeps it. Not from the error
+    // screen: progress held only in memory would be dropped.
+    if (options.roleId.empty() && menuReturn != ScreenId::Error) {
       menu[menuCount++] = MenuEntry::ChooseRole;
     }
     selected = 0;
@@ -418,16 +442,25 @@ struct Game::Impl {
       return;
     }
     if (command == Command::Back) {
-      enterScene(false);
+      closeMenu();
       return;
     }
     onList(command, number, menuCount);
   }
 
+  void closeMenu() {
+    if (menuReturn == ScreenId::Error) {
+      screen = ScreenId::Error;  // the error, its notice and its menu as they were
+      rebuild();
+    } else {
+      enterScene(false);
+    }
+  }
+
   void pickMenu(int index) {
     switch (menu[static_cast<std::size_t>(index)]) {
       case MenuEntry::Continue:
-        enterScene(false);
+        closeMenu();
         break;
       case MenuEntry::Restart:
         // Losing progress takes a second, deliberate key press.
@@ -450,6 +483,7 @@ struct Game::Impl {
 
   void showError() {
     screen = ScreenId::Error;
+    savesError = false;
     errorNotice = {};
     // Messages may quote raw content; show them in the font's alphabet.
     errorDisplay = normalizeLine(error);
@@ -580,6 +614,8 @@ struct Game::Impl {
       case ScreenId::Error:
         if (command == Command::Confirm) {
           reloadContent();  // one key press, one attempt
+        } else if (command == Command::Back && savesError) {
+          openMenu();  // its Restart is the way out of a damaged save file
         } else {
           scrollBy(command);
         }
@@ -913,7 +949,7 @@ struct Game::Impl {
       case ScreenId::Ending:
         return hints::kEnding;
       case ScreenId::Error:
-        return hints::kError;
+        return savesError ? hints::kSavesError : hints::kError;
       case ScreenId::Menu:
         return confirming ? hints::kConfirm : hints::kMenu;
     }
@@ -1105,6 +1141,8 @@ struct Game::Impl {
   // A note under the error, such as the outcome of a reset or of a retry;
   // cleared when a new error is shown.
   std::string_view errorNotice;
+  // The error is about the saves (Escape opens the menu), not the content.
+  bool savesError = false;
   // Attempts from the error screen that failed in a row, and what it says.
   int failedRetries = 0;
   std::string retryNotice;

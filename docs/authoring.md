@@ -74,7 +74,7 @@ Game keys, provisional until the Cardputer keyboard is verified (`engine/src/key
 
 The screen shows 39 characters per line, with 11 lines of text below the title bar.
 
-**On the Cardputer** (designed, not yet validated on the device [HW]): an error screen names the file and the problem. Switch nothing off: take the SD card out, fix the file on a computer, put the card back and press Enter. The game remounts the card and loads again. Saved progress is never changed by a failed load or a retry; if the save files themselves can't be read, the game waits on the error screen instead of starting the role over. A card pulled mid-game makes saving fail ("Saving failed! Progress may be lost."); put it back, and the next action saves again.
+**On the Cardputer** (designed, not yet validated on the device [HW]): an error screen names the file and the problem. Switch nothing off: take the SD card out, fix the file on a computer, put the card back and press Enter. The game remounts the card and loads again. Saved progress is never changed by a failed load or a retry; if the save files themselves can't be read, the game waits on the error screen instead of starting the role over. If a save file stays unreadable, Escape on that screen offers Restart this role: after a confirmation it starts the role over and writes fresh saves. A card pulled mid-game makes saving fail ("Saving failed! Progress may be lost."); put it back, and the next action saves again.
 
 ## 5. Lock in the solution
 

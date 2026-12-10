@@ -33,7 +33,7 @@ The engine knows nothing about SDL, Arduino, M5Stack, MeshCore, radios or Launch
 - **C++17, no exceptions, no RTTI needed.** The engine library is built with `-fno-exceptions -Werror` on the desktop, so code that wouldn't build for the device fails early.
 - **Memory:** the target has about 320 KB of usable internal RAM and no PSRAM [S, to measure: [HW]]. Allocate at load time. Don't allocate per frame or per key. Keep the parsed content compact: copy what is needed out of the toml++ tree, then drop the tree.
 - **Failure:** never crash on bad content or a bad save. Show an error screen with the file and the problem, and let the player try again with one key, so a fixed file or a re-inserted card needs no restart.
-- **A failed load never costs progress:** loading writes no save, a failed load or retry keeps the progress held in memory for the next attempt, and once the content loads the role resumes from its newest save. A save slot whose read fails (an I/O failure, not bad bytes) may hold the newest progress: if no other slot is valid, the role waits on the error screen until it can be read, rather than starting fresh and saving over it within two moves. Beside a valid slot it is ignored as before (ADR-0004), which risks at most the one save it may hold.
+- **A failed load never costs progress:** loading writes no save, a failed load or retry keeps the progress held in memory for the next attempt, and once the content loads the role resumes from its newest save. A save slot whose read fails (an I/O failure, not bad bytes) may hold the newest progress: if no other slot is valid, the role waits on the error screen until it can be read, rather than starting fresh and saving over it within two moves. Beside a valid slot it is ignored as before (ADR-0004), which risks at most the one save it may hold. So that a damaged save file can't lock a role out for good, that error screen's Escape opens the menu, whose Restart this role (after its confirmation) writes the fresh state over both slots; if those writes fail too, the error says the card has a problem and names the file. Nothing overwrites such a slot without that confirmed choice.
 - **Determinism:** no wall-clock time and no randomness in game rules. Animations advance only by `tick(ms)`, so tests are exact.
 
 ## Screens (key bindings provisional until the keyboard is verified)
@@ -49,7 +49,7 @@ The layout is a title bar, 11 body rows of 39 columns (X.org misc-fixed 6×10), 
 | Message | the result text of an action; any key continues |
 | Inventory | items carried and their descriptions |
 | Ending | the ending scene; the role's story is over |
-| Error | what failed to load and where; Enter tries again (refreshing the storage first), and a failed attempt says how many have failed |
+| Error | what failed to load and where; Enter tries again (refreshing the storage first), and a failed attempt says how many have failed. When the saves can't be read, Escape opens the menu (Continue, Restart this role) |
 
 The interaction principles are fixed even though the exact keys are not:
 - Any key finishes a typewriter reveal at once. That key does nothing else.

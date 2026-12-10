@@ -42,6 +42,7 @@ extern const char* const kMessage;
 extern const char* const kInventory;
 extern const char* const kEnding;
 extern const char* const kError;
+extern const char* const kSavesError;
 extern const char* const kMenu;
 extern const char* const kConfirm;
 extern const char* const kRevealing;
