@@ -4,6 +4,7 @@
 set(TANDEM_PLATFORM_WARNINGS -Wall -Wextra -Wpedantic -Werror)
 
 add_library(tandem_headless_lib STATIC
+  cue_report.cpp
   headless_cli.cpp
   json.cpp
 )
@@ -23,6 +24,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_main.cpp
     tests/test_cli.cpp
     tests/test_json.cpp
+    tests/test_cli_cues.cpp
   )
   target_link_libraries(tandem_headless_tests PRIVATE tandem_headless_lib doctest)
   target_compile_options(tandem_headless_tests PRIVATE ${TANDEM_PLATFORM_WARNINGS})
