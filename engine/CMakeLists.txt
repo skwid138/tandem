@@ -7,6 +7,7 @@ add_library(tandem_engine
   src/rules.cpp
   src/walkthrough.cpp
   src/font_6x10.cpp
+  src/save.cpp
 )
 target_include_directories(tandem_engine PUBLIC include PRIVATE src)
 # toml++ is an implementation detail: no public header includes it, and the
@@ -28,6 +29,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_loader.cpp
     tests/test_rules.cpp
     tests/test_walkthrough.cpp
+    tests/test_save.cpp
   )
   # The tests exercise the facade and, for the pure modules (text rules,
   # layout, save records), their internal headers in src/.

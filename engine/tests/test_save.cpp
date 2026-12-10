@@ -1,0 +1,398 @@
+#include <doctest.h>
+
+#include <cstdio>
+#include <string>
+
+#include "save.hpp"
+#include "support.hpp"
+
+using namespace tandem::detail;
+using tandem::test::FaultyStorage;
+using tandem::test::MemoryStorage;
+
+namespace {
+
+// A distinct, recognisable state per step number.
+PortableState stepState(int n) {
+  PortableState s;
+  s.scene = "room" + std::to_string(n);
+  s.flags = {"a_flag", "step" + std::to_string(n)};
+  if (n % 2 == 1) {
+    s.items = {"lamp"};
+  }
+  return s;
+}
+
+bool sameState(const PortableState& a, const PortableState& b) {
+  return a.scene == b.scene && a.flags == b.flags && a.items == b.items;
+}
+
+// Gives a body (everything before the crc line) a valid crc line, so tests
+// can build records that are intact but wrong in another way.
+std::string reseal(const std::string& body) {
+  char hex[9];
+  std::snprintf(hex, sizeof hex, "%08x", static_cast<unsigned>(crc32(body)));
+  return body + "crc " + hex + "\n";
+}
+
+std::string bodyOf(const std::string& record) { return record.substr(0, record.rfind("crc ")); }
+
+const std::string kSlot0 = "saves/mini/solo.0.sav";
+const std::string kSlot1 = "saves/mini/solo.1.sav";
+
+// Opens the role's slots on `storage` as a freshly started game would.
+SaveSlots::Found reopen(MemoryStorage& storage, PortableState& out) {
+  SaveSlots slots(storage);
+  return slots.open("mini", "solo", out);
+}
+
+}  // namespace
+
+TEST_CASE("crc32 is the IEEE CRC-32 (zlib's)") {
+  CHECK(crc32("") == 0u);
+  CHECK(crc32("123456789") == 0xCBF43926u);
+  CHECK(crc32("The quick brown fox jumps over the lazy dog") == 0x414FA339u);
+}
+
+TEST_CASE("a save record has the documented text form") {
+  PortableState s;
+  s.scene = "reading_room";
+  s.flags = {"cabinet_open", "read_botany"};
+  s.items = {"note"};
+  const std::string record = encodeSaveRecord(12, "example", "archivist", s);
+  const std::string body =
+      "tandem-save 1\nseq 12\nadventure example\nrole archivist\nscene reading_room\n"
+      "flags cabinet_open read_botany\nitems note\n";
+  CHECK(record == reseal(body));
+  PortableState empty;
+  empty.scene = "start";
+  CHECK(bodyOf(encodeSaveRecord(1, "a", "b", empty)) == "tandem-save 1\nseq 1\nadventure a\nrole b\nscene start\nflags\nitems\n");
+}
+
+TEST_CASE("records round-trip") {
+  for (int n = 0; n < 4; ++n) {
+    const std::string record = encodeSaveRecord(static_cast<std::uint64_t>(n) * 1000 + 7, "mini", "solo", stepState(n));
+    SaveRecord back;
+    REQUIRE(decodeSaveRecord(record, "mini", "solo", back));
+    CHECK(back.sequence == static_cast<std::uint64_t>(n) * 1000 + 7);
+    CHECK(sameState(back.state, stepState(n)));
+  }
+}
+
+TEST_CASE("decoding rejects every truncation and every single-byte change") {
+  const std::string record = encodeSaveRecord(5, "mini", "solo", stepState(3));
+  SaveRecord out;
+  for (std::size_t k = 0; k < record.size(); ++k) {
+    CAPTURE(k);
+    CHECK_FALSE(decodeSaveRecord(record.substr(0, k), "mini", "solo", out));
+    std::string flipped = record;
+    flipped[k] = static_cast<char>(flipped[k] ^ 0x01);
+    CHECK_FALSE(decodeSaveRecord(flipped, "mini", "solo", out));
+    std::string replacedByte = record;
+    replacedByte[k] = replacedByte[k] == 'x' ? 'y' : 'x';
+    CHECK_FALSE(decodeSaveRecord(replacedByte, "mini", "solo", out));
+  }
+  CHECK_FALSE(decodeSaveRecord(record + "x", "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(record + record, "mini", "solo", out));
+}
+
+TEST_CASE("decoding rejects intact records that aren't this role's known format") {
+  const std::string body = bodyOf(encodeSaveRecord(5, "mini", "solo", stepState(3)));
+  SaveRecord out;
+  REQUIRE(decodeSaveRecord(reseal(body), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(body), "other", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(body), "mini", "other", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(body), "min", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal("tandem-save 2" + body.substr(13)), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal("tandem-save 10" + body.substr(13)), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(body + "extra line\n"), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "seq 5", "seq 5a")), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "seq 5", "seq ")), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "seq 5", "seq 12345678901234567890")), "mini",
+                               "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "a_flag", "A_flag")), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "a_flag ", "a_flag  ")), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "scene room3", "scene ")), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "flags", "items")), "mini", "solo", out));
+  // The crc line itself must be exact.
+  std::string upper = reseal(body);
+  const std::size_t hexAt = upper.rfind("crc ") + 4;
+  bool hasLetter = false;
+  for (std::size_t i = hexAt; i < upper.size() - 1; ++i) {
+    if (upper[i] >= 'a' && upper[i] <= 'f') {
+      upper[i] = static_cast<char>(upper[i] - 'a' + 'A');
+      hasLetter = true;
+    }
+  }
+  if (hasLetter) {
+    CHECK_FALSE(decodeSaveRecord(upper, "mini", "solo", out));
+  }
+  CHECK_FALSE(decodeSaveRecord("", "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord("tandem-save 1\n", "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord("\x00\xff garbage \n\n\n", "mini", "solo", out));
+}
+
+TEST_CASE("saves alternate between the slots with increasing sequence numbers") {
+  MemoryStorage storage;
+  SaveSlots slots(storage);
+  PortableState loaded;
+  CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Nothing);
+  REQUIRE(slots.save(stepState(1)));
+  CHECK(storage.files.count(kSlot0) == 1);
+  CHECK(storage.files.count(kSlot1) == 0);
+  REQUIRE(slots.save(stepState(2)));
+  REQUIRE(slots.save(stepState(3)));
+  SaveRecord r0;
+  SaveRecord r1;
+  REQUIRE(decodeSaveRecord(storage.files[kSlot0], "mini", "solo", r0));
+  REQUIRE(decodeSaveRecord(storage.files[kSlot1], "mini", "solo", r1));
+  CHECK(r0.sequence == 3);
+  CHECK(r1.sequence == 2);
+  CHECK(reopen(storage, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(3)));
+}
+
+TEST_CASE("open loads the higher sequence whichever slot holds it, and saves over the other") {
+  for (int newer = 0; newer < 2; ++newer) {
+    CAPTURE(newer);
+    MemoryStorage storage;
+    const std::string& newerPath = newer == 0 ? kSlot0 : kSlot1;
+    const std::string& olderPath = newer == 0 ? kSlot1 : kSlot0;
+    storage.files[newerPath] = encodeSaveRecord(41, "mini", "solo", stepState(2));
+    storage.files[olderPath] = encodeSaveRecord(40, "mini", "solo", stepState(1));
+    SaveSlots slots(storage);
+    PortableState loaded;
+    REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
+    CHECK(sameState(loaded, stepState(2)));
+    REQUIRE(slots.save(stepState(3)));
+    SaveRecord r;
+    REQUIRE(decodeSaveRecord(storage.files[olderPath], "mini", "solo", r));
+    CHECK(r.sequence == 42);
+    CHECK(sameState(r.state, stepState(3)));
+    CHECK(storage.files[newerPath] == encodeSaveRecord(41, "mini", "solo", stepState(2)));
+  }
+}
+
+TEST_CASE("an invalid slot is ignored; with no valid slot the role starts fresh") {
+  struct Case {
+    const char* name;
+    std::string slot0;
+    bool has0;
+    std::string slot1;
+    bool has1;
+    SaveSlots::Found expected;
+    int expectedStep;
+  };
+  const std::string good = encodeSaveRecord(7, "mini", "solo", stepState(1));
+  const std::string newerGood = encodeSaveRecord(8, "mini", "solo", stepState(2));
+  const std::string corrupt = tandem::test::replaced(newerGood, "step2", "step9");
+  const std::string newerFormat = reseal("tandem-save 2" + bodyOf(encodeSaveRecord(99, "mini", "solo", stepState(3))).substr(13));
+  const std::string otherRole = encodeSaveRecord(99, "mini", "other", stepState(3));
+  const std::string otherAdventure = encodeSaveRecord(99, "maxi", "solo", stepState(3));
+  const Case cases[] = {
+      {"missing slot 1", good, true, "", false, SaveSlots::Found::Record, 1},
+      {"missing slot 0", "", false, good, true, SaveSlots::Found::Record, 1},
+      {"newer slot corrupt", good, true, corrupt, true, SaveSlots::Found::Record, 1},
+      {"newer slot empty", good, true, "", true, SaveSlots::Found::Record, 1},
+      {"newer slot truncated", good, true, newerGood.substr(0, 30), true, SaveSlots::Found::Record, 1},
+      {"newer slot an unknown format", good, true, newerFormat, true, SaveSlots::Found::Record, 1},
+      {"newer slot another role's", good, true, otherRole, true, SaveSlots::Found::Record, 1},
+      {"newer slot another adventure's", otherAdventure, true, good, true, SaveSlots::Found::Record, 1},
+      {"both invalid", corrupt, true, "garbage", true, SaveSlots::Found::Unreadable, -1},
+      {"one empty file", "", true, "", false, SaveSlots::Found::Unreadable, -1},
+      {"no files", "", false, "", false, SaveSlots::Found::Nothing, -1},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(c.name);
+    MemoryStorage storage;
+    if (c.has0) {
+      storage.files[kSlot0] = c.slot0;
+    }
+    if (c.has1) {
+      storage.files[kSlot1] = c.slot1;
+    }
+    PortableState loaded;
+    loaded.scene = "untouched";
+    CHECK(reopen(storage, loaded) == c.expected);
+    if (c.expectedStep >= 0) {
+      CHECK(sameState(loaded, stepState(c.expectedStep)));
+    } else {
+      CHECK(loaded.scene == "untouched");
+    }
+  }
+}
+
+TEST_CASE("a torn write at any byte offset leaves the last good state") {
+  // History: `before` good saves, then save number before+1 tears after
+  // keepBytes bytes and the power goes. The next start must load the state
+  // of save `before` (or the new state if every byte made it).
+  for (int before = 0; before <= 3; ++before) {
+    const std::string next = encodeSaveRecord(static_cast<std::uint64_t>(before) + 1, "mini", "solo",
+                                              stepState(before + 1));
+    for (std::size_t keep = 0; keep <= next.size(); ++keep) {
+      for (bool overOld : {false, true}) {
+        CAPTURE(before);
+        CAPTURE(keep);
+        CAPTURE(overOld);
+        MemoryStorage card;
+        FaultyStorage storage(card);
+        SaveSlots slots(storage);
+        PortableState loaded;
+        slots.open("mini", "solo", loaded);
+        for (int n = 1; n <= before; ++n) {
+          REQUIRE(slots.save(stepState(n)));
+        }
+        storage.fault = {storage.writes + 1, keep, overOld, false, true};
+        CHECK_FALSE(slots.save(stepState(before + 1)));
+
+        // Save n goes to slot (n - 1) % 2. An in-place overwrite whose
+        // missing tail happens to equal the old bytes (same-length records
+        // whose CRCs end alike) leaves the complete new record: then the new
+        // state is the right answer.
+        const std::string& target = before % 2 == 0 ? kSlot0 : kSlot1;
+        const bool landed = card.files[target] == next;
+        CHECK((landed || keep < next.size()));
+        const SaveSlots::Found found = reopen(card, loaded);
+        if (landed) {
+          REQUIRE(found == SaveSlots::Found::Record);
+          CHECK(sameState(loaded, stepState(before + 1)));
+        } else if (before == 0) {
+          // Nothing good existed yet: a fresh start, noticed if a file was left.
+          CHECK(found == (card.files.count(kSlot0) != 0 ? SaveSlots::Found::Unreadable : SaveSlots::Found::Nothing));
+        } else {
+          REQUIRE(found == SaveSlots::Found::Record);
+          CHECK(sameState(loaded, stepState(before)));
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("a failed write never costs the good slot; the next save retries the same slot") {
+  MemoryStorage card;
+  FaultyStorage storage(card);
+  SaveSlots slots(storage);
+  PortableState loaded;
+  slots.open("mini", "solo", loaded);
+  REQUIRE(slots.save(stepState(1)));  // slot 0
+  REQUIRE(slots.save(stepState(2)));  // slot 1
+  const std::string good = card.files[kSlot1];
+  // Slot 0 is next. The write fails part-way and says so; play goes on.
+  storage.fault = {storage.writes + 1, 20, false, false, false};
+  CHECK_FALSE(slots.save(stepState(3)));
+  CHECK(card.files[kSlot1] == good);
+  storage.failAllWrites = true;
+  CHECK_FALSE(slots.save(stepState(4)));
+  CHECK_FALSE(slots.save(stepState(5)));
+  CHECK(card.files[kSlot1] == good);
+  CHECK(reopen(card, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(2)));
+  storage.failAllWrites = false;
+  REQUIRE(slots.save(stepState(6)));  // retries slot 0 with sequence 3
+  SaveRecord r;
+  REQUIRE(decodeSaveRecord(card.files[kSlot0], "mini", "solo", r));
+  CHECK(r.sequence == 3);
+  CHECK(card.files[kSlot1] == good);
+  CHECK(reopen(card, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(6)));
+}
+
+TEST_CASE("a write that claims success but didn't stick is caught by reading it back") {
+  MemoryStorage card;
+  FaultyStorage storage(card);
+  SaveSlots slots(storage);
+  PortableState loaded;
+  slots.open("mini", "solo", loaded);
+  REQUIRE(slots.save(stepState(1)));  // slot 0, the last good record
+  // Slot 1: the card says yes, but only 10 bytes landed.
+  storage.fault = {storage.writes + 1, 10, false, true, false};
+  CHECK_FALSE(slots.save(stepState(2)));
+  // So slot 1 is still the target. If the bad write had been believed, this
+  // save would go to slot 0 and its tear would lose everything.
+  storage.fault = {storage.writes + 1, 15, false, false, true};
+  CHECK_FALSE(slots.save(stepState(3)));
+  CHECK(reopen(card, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(1)));
+}
+
+TEST_CASE("flaky reads at start fall back to the other slot or a fresh start") {
+  MemoryStorage card;
+  {
+    SaveSlots slots(card);
+    PortableState ignored;
+    slots.open("mini", "solo", ignored);
+    REQUIRE(slots.save(stepState(1)));
+    REQUIRE(slots.save(stepState(2)));  // slot 1 is newest
+  }
+  using Filter = std::function<std::optional<std::string>(const std::string&, const std::optional<std::string>&)>;
+  const Filter truncateNewest = [](const std::string& p, const std::optional<std::string>& d) {
+    return p == kSlot1 && d ? std::optional<std::string>(d->substr(0, d->size() / 2)) : d;
+  };
+  const Filter corruptNewest = [](const std::string& p, const std::optional<std::string>& d) {
+    if (p != kSlot1 || !d) {
+      return d;
+    }
+    std::string bad = *d;
+    bad[bad.size() / 2] = static_cast<char>(bad[bad.size() / 2] ^ 0x20);
+    return std::optional<std::string>(bad);
+  };
+  const Filter garbageNewest = [](const std::string& p, const std::optional<std::string>& d) {
+    return p == kSlot1 ? std::optional<std::string>(std::string(300, '\xA5')) : d;
+  };
+  const Filter missingNewest = [](const std::string& p, const std::optional<std::string>& d) {
+    return p == kSlot1 ? std::nullopt : d;
+  };
+  const Filter garbageBoth = [](const std::string&, const std::optional<std::string>&) {
+    return std::optional<std::string>("tandem-save 1\nseq 9\n");
+  };
+  for (const Filter& f : {truncateNewest, corruptNewest, garbageNewest, missingNewest}) {
+    FaultyStorage storage(card);
+    storage.readFilter = f;
+    SaveSlots slots(storage);
+    PortableState loaded;
+    REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
+    CHECK(sameState(loaded, stepState(1)));
+  }
+  FaultyStorage storage(card);
+  storage.readFilter = garbageBoth;
+  SaveSlots slots(storage);
+  PortableState loaded;
+  CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unreadable);
+}
+
+TEST_CASE("reset leaves the fresh state in both slots") {
+  MemoryStorage card;
+  SaveSlots slots(card);
+  PortableState loaded;
+  slots.open("mini", "solo", loaded);
+  REQUIRE(slots.save(stepState(1)));
+  REQUIRE(slots.save(stepState(2)));
+  REQUIRE(slots.reset(stepState(0)));
+  for (const std::string& path : {kSlot0, kSlot1}) {
+    SaveRecord r;
+    REQUIRE(decodeSaveRecord(card.files[path], "mini", "solo", r));
+    CHECK(sameState(r.state, stepState(0)));
+  }
+  CHECK(reopen(card, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(0)));
+}
+
+TEST_CASE("a reset torn at any point leaves either the old progress or the fresh state") {
+  for (int which = 1; which <= 2; ++which) {
+    for (std::size_t keep = 0; keep < 40; keep += 3) {
+      CAPTURE(which);
+      CAPTURE(keep);
+      MemoryStorage card;
+      FaultyStorage storage(card);
+      SaveSlots slots(storage);
+      PortableState loaded;
+      slots.open("mini", "solo", loaded);
+      REQUIRE(slots.save(stepState(1)));
+      REQUIRE(slots.save(stepState(2)));
+      storage.fault = {storage.writes + which, keep, true, false, true};
+      CHECK_FALSE(slots.reset(stepState(0)));
+      REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
+      CHECK(sameState(loaded, which == 1 ? stepState(2) : stepState(0)));
+    }
+  }
+}
