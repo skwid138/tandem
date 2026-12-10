@@ -283,7 +283,7 @@ struct Game::Impl {
     }
     if (roleLoaded) {
       const RoleState fresh = freshState(role);
-      if (!slots.reset(toPortable(role, fresh))) {
+      if (!savesReachable() || !slots.reset(toPortable(role, fresh))) {
         notice = kResetFailed;
         showMessage(notice, scene().title, ScreenId::Scene, false);
         return false;
@@ -319,7 +319,13 @@ struct Game::Impl {
     return done;
   }
 
-  void persist() { saveFailed = !slots.save(toPortable(role, state)); }
+  // After a failed save the card may have been pulled and put back, which
+  // leaves a stale mount: the next save attempt refreshes the saves storage
+  // once first. One refresh per attempt, never a loop or a timer; if the
+  // storage still can't be reached, nothing is written.
+  bool savesReachable() { return !saveFailed || saves.refresh(); }
+
+  void persist() { saveFailed = !(savesReachable() && slots.save(toPortable(role, state))); }
 
   const Scene& scene() const { return role.scenes[state.scene]; }
 

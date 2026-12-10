@@ -375,3 +375,74 @@ TEST_CASE("saves are byte-identical across failed loads and retries, and progres
     }
   }
 }
+
+// ---- a card pulled mid-game ------------------------------------------------
+
+namespace {
+
+const Game::Options kArchivist{"example", "archivist"};
+
+// Leaves any message screens, then says whether the footer warns that a
+// save failed.
+bool warnsSaveFailed(Game& g) {
+  g.tick(1000000);
+  for (int guard = 0; guard < 10 && g.snapshot().screen == "message"; ++guard) {
+    press(g, Key::Enter);
+    g.tick(1000000);
+  }
+  return g.screenText().find("Saving failed! Progress may be lost.") != std::string::npos;
+}
+
+}  // namespace
+
+TEST_CASE("a card pulled mid-game and put back: the next save refreshes it once, and saving works again") {
+  MemoryStorage content = exampleContent();
+  MemoryStorage card;
+  RemovableStorage saves(card);
+  Game g(content, saves, kArchivist);
+  REQUIRE(chooseAction(g, "Walk to the stacks"));  // save 1
+  CHECK(saves.refreshes == 0);
+
+  saves.pull();
+  REQUIRE(chooseAction(g, "Open the botany book"));  // save 2 fails
+  CHECK(warnsSaveFailed(g));
+  CHECK(saves.refreshes == 0);  // only an attempt after a failed save refreshes
+  const int writes = saves.writes;
+  REQUIRE(chooseAction(g, "Return to the reading room"));  // still out: one refresh, nothing written
+  CHECK(saves.refreshes == 1);
+  CHECK(saves.writes == writes);
+  CHECK(warnsSaveFailed(g));
+  // Looking around, the inventory and time are not save attempts.
+  type(g, "i");
+  press(g, Key::Escape);
+  g.tick(10000000);
+  CHECK(saves.refreshes == 1);
+
+  saves.insert();  // back in, but the old mount is stale
+  REQUIRE(chooseAction(g, "Try the cabinet dials"));
+  answerPrompt(g, "4127");  // one refresh remounts it, and the save works
+  CHECK(saves.refreshes == 2);
+  CHECK_FALSE(warnsSaveFailed(g));
+  REQUIRE(chooseAction(g, "Try the drawer's letter wheels"));
+  answerPrompt(g, "roots");
+  CHECK(saves.refreshes == 2);  // saving works again: no more refreshes
+  Game resumed(content, card, kArchivist);
+  CHECK(resumed.snapshot().sceneId == "drawer");
+  CHECK(resumed.snapshot().items == std::vector<std::string>{"note"});
+}
+
+TEST_CASE("starting over after a failed save refreshes the card first, too") {
+  MemoryStorage content = exampleContent();
+  MemoryStorage card;
+  RemovableStorage saves(card);
+  Game g(content, saves, kArchivist);
+  REQUIRE(chooseAction(g, "Walk to the stacks"));
+  saves.pull();
+  REQUIRE(chooseAction(g, "Open the botany book"));  // fails
+  saves.insert();  // stale until refreshed
+  CHECK(g.resetProgress());
+  CHECK(saves.refreshes == 1);
+  CHECK(g.snapshot().sceneId == "reading_room");
+  Game resumed(content, card, kArchivist);
+  CHECK(resumed.snapshot().sceneId == "reading_room");
+}

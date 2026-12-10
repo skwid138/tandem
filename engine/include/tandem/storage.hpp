@@ -49,6 +49,10 @@ class Storage {
   // stale mount, so on the device this remounts the SD card. The engine
   // calls it once per request, never by itself or in a loop, on the content
   // storage and then on the saves storage (unless both are one object).
+  // After a save failed, it also calls it on the saves storage once before
+  // the next save attempt (the player's next state-changing action), so a
+  // card put back mid-game can be saved to again: the saves storage must be
+  // able to remount on its own.
   // Returns false if the medium is still unavailable: the engine then reads
   // nothing and stays on its error screen. It must not create, change or
   // delete any file. The default does nothing and succeeds: a host
