@@ -3,12 +3,25 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "tandem/framebuffer.hpp"
 #include "tandem/input.hpp"
 #include "tandem/storage.hpp"
 
 namespace tandem {
+
+// A read-only view of a game for tests, the headless runner and debugging.
+struct GameSnapshot {
+  // The UI view: "title", "scene", "actions", "prompt", "message",
+  // "inventory", "ending" or "error".
+  std::string screen;
+  std::string roleId;   // empty before a role is chosen
+  std::string sceneId;  // empty before a role is chosen
+  std::vector<std::string> flags;  // sorted
+  std::vector<std::string> items;  // sorted
+  std::string error;    // set when screen == "error"
+};
 
 // The platform-facing facade: everything a backend (simulator, headless
 // runner, firmware) needs. One Game is one player's device: one adventure, one
@@ -49,6 +62,8 @@ class Game {
 
   // Starts this role over and discards its saved progress.
   void resetProgress();
+
+  GameSnapshot snapshot() const;
 
  private:
   struct Impl;
