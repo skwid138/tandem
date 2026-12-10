@@ -31,3 +31,22 @@ __pycache__/
 # IDE build folders and generated compile databases (absolute paths)
 /cmake-build-*/
 compile_commands.json
+
+# Local planning notes and agent settings stay on the machine
+/.project-plans/
+/.claude/settings.local.json
+/.claude/worktrees/
+
+# Images, audio and logs are ignored by default, so personal photos, art,
+# recordings or device logs can't be committed by accident. A neutral image
+# meant for the docs goes in docs/images/ and is added deliberately.
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.bmp
+*.wav
+*.mp3
+*.ogg
+*.log
+!/docs/images/*.png
