@@ -26,6 +26,9 @@
 #if defined(TANDEM_TOML_PROBE)
 #include "toml_probe.hpp"
 #endif
+#if defined(TANDEM_DIAG)
+#include "diag.hpp"
+#endif
 
 #ifndef TANDEM_ADVENTURE_DIR
 #define TANDEM_ADVENTURE_DIR "example"
@@ -61,7 +64,7 @@ constexpr int kKeyRows = 4;
 // so a pass every few ms cannot lose a key.
 constexpr std::uint32_t kLoopDelayMs = 5;
 
-enum class Mode { Error, Playing };
+enum class Mode { Error, Playing, Diag };
 
 struct App {
   Mode mode = Mode::Error;
@@ -74,6 +77,10 @@ struct App {
   std::vector<Point2D_t> held;  // keys down at the previous poll
   std::vector<Point2D_t> down;  // keys down now
   std::uint32_t lastTickMs = 0;
+#if defined(TANDEM_DIAG)
+  std::string diagReport;
+  unsigned keyCount = 0;
+#endif
 };
 
 App app;
@@ -100,6 +107,46 @@ bool mountSd() {
   return app.sdMounted;
 }
 
+#if defined(TANDEM_DIAG)
+void showDiag(const std::string& last) {
+  std::string text = app.diagReport;
+  text += "keys " + std::to_string(app.keyCount) + ", last: " + last + "\n";
+  text += "loop stack min free " + std::to_string(uxTaskGetStackHighWaterMark(nullptr)) + " B\n";
+  text += "heap " + std::to_string(heap_caps_get_free_size(MALLOC_CAP_8BIT)) + " min " +
+          std::to_string(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)) + "\n";
+  showText("Diagnostics: press keys", text.c_str());
+}
+
+// Diagnostics instead of the game: an SD self-test, frame timing, then a
+// screen that shows every KeyEvent. Needs an SD card, not an adventure.
+void startDiag() {
+  app.saves = std::make_unique<SdStorage>(kTandemRoot);
+  app.content = std::make_unique<SdStorage>(kContentRoot);
+  app.diagReport = runSdSelfTest(*app.saves);
+  // Frame timing with the placeholder engine's test pattern, which stays on
+  // screen until the first key: a 1-pixel white border on the four screen
+  // edges over dark blue checks offsets, rotation and byte order.
+  tandem::Game::Options options;
+  options.adventureDir = kAdventureDir;
+  tandem::Game pattern(*app.content, *app.saves, options);
+  std::uint32_t total = 0;
+  std::uint32_t worst = 0;
+  constexpr int kFrames = 10;
+  for (int i = 0; i < kFrames; ++i) {
+    pattern.render(*app.frame);
+    const std::uint32_t t0 = micros();
+    presentFrame(*app.frame);
+    const std::uint32_t dt = micros() - t0;
+    total += dt;
+    if (dt > worst) worst = dt;
+  }
+  app.diagReport += "frame push avg " + std::to_string(total / kFrames) + " us, max " + std::to_string(worst) + " us\n";
+  Serial.printf("[tandem] diag:\n%s", app.diagReport.c_str());
+  logBootReport("diag");
+  app.mode = Mode::Diag;
+}
+#endif
+
 // Tries to get from "nothing" to "playing". Every failure ends on an error
 // screen that waits for a key, so a missing card or missing content can never
 // cause a reboot loop.
@@ -113,6 +160,10 @@ void startGame() {
     Serial.println("[tandem] SD mount failed");
     return;
   }
+#if defined(TANDEM_DIAG)
+  startDiag();
+  return;
+#endif
   const std::string adventureFile = std::string(kContentRoot) + "/" + kAdventureDir + "/adventure.toml";
   if (!isFile(adventureFile)) {
     // A pulled card also lands here: retrying remounts it.
@@ -153,6 +204,15 @@ void handle(const tandem::KeyEvent& event) {
     startGame();  // any key retries
     return;
   }
+#if defined(TANDEM_DIAG)
+  if (app.mode == Mode::Diag) {
+    ++app.keyCount;
+    const std::string text = describeKey(event);
+    Serial.printf("[tandem] key %u: %s\n", app.keyCount, text.c_str());
+    showDiag(text);
+    return;
+  }
+#endif
   app.game->handleKey(event);
 }
 
