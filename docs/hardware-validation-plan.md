@@ -4,10 +4,12 @@ A first plan for the owner to check the firmware on a real Cardputer ADV. **Noth
 
 Status: firmware built and checked automatically (see [docs/research/embedded-platform.md](research/embedded-platform.md)); **hardware-validated: nothing yet.**
 
+**The first session** ([#5](https://github.com/skwid138/tandem/issues/5)) has its own step-by-step runbook: [docs/hardware-session-1.md](hardware-session-1.md). It covers the recovery path, factory-only data, wrong-device protection, exact commands, evidence and stop points for the game alone on a new Cardputer ADV, and refers back here for each stage's expectations.
+
 ## Which device
 
 - **Do not use the lab's existing Cardputer ADV for game testing** while it holds the MeshCore identity, unless the lab's backup procedure has been followed first: a verified full-flash backup and identity check as described in cardputer-lab's [`docs/guides/meshcore-identity-backup.md`](https://github.com/skwid138/cardputer-lab/blob/main/docs/guides/meshcore-identity-backup.md) (L1 full flash image, L2 verification), stored where the lab keeps private backups. A lost identity cannot be recreated.
-- **Preferred:** a second, disposable Cardputer ADV for stages 1–5 (standalone). The game firmware is built to write nothing to the flash, but installing any firmware is itself a flash write.
+- **Preferred:** a second, disposable Cardputer ADV for stages 1–5 (standalone). The game firmware is built to write nothing to the flash, but installing any firmware is itself a flash write. Session 1 uses a new, unprovisioned ADV (no identity, no personal data). For that device only, the owner waived a factory flash backup ([runbook](hardware-session-1.md#the-target-and-its-exception)).
 - **Under Launcher** (stage 7) the install is done by Launcher on the lab's device, following the lab's own slot plan and gates. This repository supplies the image, its SHA-256 and its check report; deploying it is cardputer-lab's work.
 
 ## Preconditions (every stage)
@@ -20,9 +22,9 @@ Status: firmware built and checked automatically (see [docs/research/embedded-pl
 
 ## How the firmware would be written (owner only, with approval)
 
-- **Standalone, disposable device:** the owner builds, then writes with PlatformIO (`pio run -e <env> -t upload`) or writes the merged image from `firmware/cardputer/README.md` with esptool. Either writes the bootloader, partition table, `boot_app0.bin` and the app. If download mode is needed: side switch off, hold G0, connect USB-C, release G0 (cardputer-lab hardware reference).
+- **Standalone, disposable device:** the owner builds, then writes with PlatformIO (`pio run -e <env> -t upload`) or writes a merged image with esptool. Either writes the bootloader, partition table, `boot_app0.bin` and the app. Session 1 uses the merged image, made with the image headers kept as built (the same bytes PlatformIO's upload writes), behind the wrong-device gate ([runbook](hardware-session-1.md), stages 2 and 3). If download mode is needed: side switch off, hold G0, connect USB-C, release G0 (cardputer-lab hardware reference).
 - **Under Launcher:** only `firmware.bin`, through Launcher, per the lab's procedure (stage 7).
-- **Recovery** for a standalone device: rewrite its previous firmware (or the lab's backup image) in download mode. The firmware never disables USB, JTAG or download mode and burns no eFuses.
+- **Recovery** for a standalone device: rewrite its previous firmware (the lab's device: only its own backup image, by the lab's procedure) in download mode. The firmware never disables USB, JTAG or download mode and burns no eFuses. For session 1's device: [the runbook's recovery path](hardware-session-1.md#recovery-path), including M5Stack's published factory images.
 - **Recovery from a crash loop** (bad content that crashes the game): after a crash, watchdog or brownout reset the game shows "The game restarted ... Press any key to continue" and loads nothing until a key is pressed. If it crashes again: switch off, take the SD card out, check or replace the adventure files on a computer (from `content/example/`), and try again. Without a card the game only shows "No SD card".
 
 ## Flash mode note
