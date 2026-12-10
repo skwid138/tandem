@@ -162,7 +162,7 @@ constexpr Keys kWalkthroughKeys = {"roles"};
 constexpr Keys kWalkthroughRoleKeys = {"steps", "end_scene", "flags", "items"};
 constexpr Keys kStepKeys = {"choose", "answer", "wrong", "hidden"};
 
-std::string quoted(std::string_view s) {
+std::string quotedText(std::string_view s) {
   std::string q = "'";
   q.append(s.data(), s.size());
   q.push_back('\'');
@@ -273,7 +273,7 @@ bool onlyKnownKeys(Ctx& c, const toml::table& t, const std::string& where, Keys 
     if (std::find(known.begin(), known.end(), name) != known.end()) {
       continue;
     }
-    std::string problem = "unknown key " + quoted(name);
+    std::string problem = "unknown key " + quotedText(name);
     std::string_view best;
     std::size_t bestDistance = 3;
     for (std::string_view k : known) {
@@ -284,7 +284,7 @@ bool onlyKnownKeys(Ctx& c, const toml::table& t, const std::string& where, Keys 
       }
     }
     if (!best.empty()) {
-      problem += " (did you mean " + quoted(best) + "?)";
+      problem += " (did you mean " + quotedText(best) + "?)";
     }
     return c.fail(node, where, problem);
   }
@@ -300,7 +300,7 @@ bool optString(Ctx& c, const toml::table& t, std::string_view key, const std::st
     return true;
   }
   if (!n->is_string()) {
-    return c.fail(n, where, quoted(key) + " must be a string");
+    return c.fail(n, where, quotedText(key) + " must be a string");
   }
   out = &n->as_string()->get();
   return true;
@@ -312,7 +312,7 @@ bool reqString(Ctx& c, const toml::table& t, std::string_view key, const std::st
     return false;
   }
   if (out == nullptr) {
-    return c.fail(&t, where, "missing " + quoted(key));
+    return c.fail(&t, where, "missing " + quotedText(key));
   }
   return true;
 }
@@ -327,7 +327,7 @@ bool checkText(Ctx& c, const toml::node* at, std::string_view key, const std::st
                const std::string& text) {
   if (maxChars != kNoLimit && text.size() > maxChars) {
     return c.fail(at, where,
-                  quoted(key) + " is " + std::to_string(text.size()) + " characters long; the limit is " +
+                  quotedText(key) + " is " + std::to_string(text.size()) + " characters long; the limit is " +
                       std::to_string(maxChars));
   }
   return true;
@@ -342,7 +342,7 @@ bool reqText(Ctx& c, const toml::table& t, std::string_view key, const std::stri
   }
   out = shape == Shape::OneLine ? normalizeLine(*raw) : normalizeText(*raw);
   if (out.empty()) {
-    return c.fail(t.get(key), where, quoted(key) + " is empty");
+    return c.fail(t.get(key), where, quotedText(key) + " is empty");
   }
   return checkText(c, t.get(key), key, where, maxChars, out);
 }
@@ -354,7 +354,7 @@ bool reqIdentifier(Ctx& c, const toml::table& t, std::string_view key, const std
     return false;
   }
   if (!isIdentifier(*raw)) {
-    return c.fail(t.get(key), where, quoted(key) + " " + quoted(*raw) + " must match [a-z][a-z0-9_]*");
+    return c.fail(t.get(key), where, quotedText(key) + " " + quotedText(*raw) + " must match [a-z][a-z0-9_]*");
   }
   out = *raw;
   return true;
@@ -369,11 +369,11 @@ bool forEachString(Ctx& c, const toml::table& t, std::string_view key, const std
   }
   const toml::array* arr = n->as_array();
   if (arr == nullptr) {
-    return c.fail(n, where, quoted(key) + " must be an array of strings");
+    return c.fail(n, where, quotedText(key) + " must be an array of strings");
   }
   for (const toml::node& el : *arr) {
     if (!el.is_string()) {
-      return c.fail(&el, where, quoted(key) + " must be an array of strings");
+      return c.fail(&el, where, quotedText(key) + " must be an array of strings");
     }
     if (!fn(el, el.as_string()->get())) {
       return false;
@@ -392,14 +392,14 @@ bool forEachTable(Ctx& c, const toml::table& t, std::string_view key, const std:
   }
   const toml::array* arr = n->as_array();
   if (arr == nullptr) {
-    return c.fail(n, where, quoted(key) + " must be an array of tables");
+    return c.fail(n, where, quotedText(key) + " must be an array of tables");
   }
   std::size_t index = 0;
   for (const toml::node& el : *arr) {
     ++index;
     const toml::table* tbl = el.as_table();
     if (tbl == nullptr) {
-      return c.fail(&el, where, quoted(key) + " must be an array of tables");
+      return c.fail(&el, where, quotedText(key) + " must be an array of tables");
     }
     if (!fn(*tbl, index)) {
       return false;
@@ -442,14 +442,14 @@ bool parseConditions(Ctx& c, const toml::table& t, const std::string& where, Rol
       s.remove_prefix(4);
       const int item = role.findItem(s);
       if (item < 0) {
-        return c.fail(&n, where, "show_if " + quoted(raw) + ": there is no item " + quoted(s) + " in this file");
+        return c.fail(&n, where, "show_if " + quotedText(raw) + ": there is no item " + quotedText(s) + " in this file");
       }
       cond.kind = Condition::Kind::Item;
       cond.index = static_cast<std::uint16_t>(item);
     } else {
       if (!isIdentifier(s)) {
         return c.fail(&n, where,
-                      "show_if " + quoted(raw) + " is not a condition (use flag, !flag, has:item or !has:item)");
+                      "show_if " + quotedText(raw) + " is not a condition (use flag, !flag, has:item or !has:item)");
       }
       cond.kind = Condition::Kind::Flag;
       if (!flagIndex(c, n, where, role, s, cond.index)) {
@@ -466,7 +466,7 @@ bool parseFlagList(Ctx& c, const toml::table& t, std::string_view key, const std
   out.reserve(arraySize(t, key));
   return forEachString(c, t, key, where, [&](const toml::node& n, const std::string& name) {
     if (!isIdentifier(name)) {
-      return c.fail(&n, where, quoted(key) + ": flag " + quoted(name) + " must match [a-z][a-z0-9_]*");
+      return c.fail(&n, where, quotedText(key) + ": flag " + quotedText(name) + " must match [a-z][a-z0-9_]*");
     }
     std::uint16_t index = 0;
     if (!flagIndex(c, n, where, role, name, index)) {
@@ -483,7 +483,7 @@ bool parseItemList(Ctx& c, const toml::table& t, std::string_view key, const std
   return forEachString(c, t, key, where, [&](const toml::node& n, const std::string& id) {
     const int item = role.findItem(id);
     if (item < 0) {
-      return c.fail(&n, where, quoted(key) + ": there is no item " + quoted(id) + " in this file");
+      return c.fail(&n, where, quotedText(key) + ": there is no item " + quotedText(id) + " in this file");
     }
     out.push_back(static_cast<std::uint16_t>(item));
     return true;
@@ -511,10 +511,10 @@ bool checkClue(Ctx& c, const toml::table& t, const std::string& where, const Adv
   }
   if (!isIdentifier(roleId) || !isIdentifier(target)) {
     return c.fail(t.get("clue"), where,
-                  "'clue' " + quoted(s) + " must look like \"<role>:<scene>\" or \"<role>:item:<item>\"");
+                  "'clue' " + quotedText(s) + " must look like \"<role>:<scene>\" or \"<role>:item:<item>\"");
   }
   if (adventure.findRole(roleId) < 0) {
-    return c.fail(t.get("clue"), where, "'clue' " + quoted(s) + " names an unknown role");
+    return c.fail(t.get("clue"), where, "'clue' " + quotedText(s) + " names an unknown role");
   }
   return true;
 }
@@ -559,7 +559,7 @@ bool parsePrompt(Ctx& c, const toml::table& t, const std::string& where, const A
     // type them. An answer that can't be typed makes the puzzle unwinnable.
     const std::string why = untypeableReason(raw, a.maxLength);
     if (!why.empty()) {
-      return c.fail(&el, where, "answer " + quoted(raw) + " " + why);
+      return c.fail(&el, where, "answer " + quotedText(raw) + " " + why);
     }
     std::string normalized = normalizeAnswer(raw);
     if (normalized.empty()) {
@@ -606,7 +606,7 @@ bool parseAction(Ctx& c, const toml::table& t, const std::string& where, const A
   if (target != nullptr) {
     a.gotoScene = role.findScene(*target);
     if (a.gotoScene < 0) {
-      return c.fail(t.get("goto"), where, "'goto' " + quoted(*target) + " is not a scene in this file");
+      return c.fail(t.get("goto"), where, "'goto' " + quotedText(*target) + " is not a scene in this file");
     }
   }
   const std::string* prompt = nullptr;
@@ -626,7 +626,7 @@ bool parseAction(Ctx& c, const toml::table& t, const std::string& where, const A
 }
 
 bool parseScene(Ctx& c, const toml::table& t, const Adventure& adventure, RoleContent& role, Scene& scene) {
-  const std::string where = "scene " + quoted(scene.id);
+  const std::string where = "scene " + quotedText(scene.id);
   if (!onlyKnownKeys(c, t, where, kSceneKeys) ||
       !reqText(c, t, "title", where, Shape::OneLine, kMaxTitleChars, scene.title) ||
       !reqText(c, t, "text", where, Shape::Paragraphs, kNoLimit, scene.text)) {
@@ -737,7 +737,7 @@ bool loadAdventure(Storage& storage, const std::string& dir, Adventure& out, std
     if (!reqIdentifier(c, *rt, "id", "role " + std::to_string(index), info.id)) {
       return false;
     }
-    const std::string where = "role " + quoted(info.id);
+    const std::string where = "role " + quotedText(info.id);
     if (out.findRole(info.id) >= 0) {
       return c.fail(rt->get("id"), where, "another role has the same id");
     }
@@ -749,7 +749,7 @@ bool loadAdventure(Storage& storage, const std::string& dir, Adventure& out, std
       return false;
     }
     if (!isPlainFileName(*file)) {
-      return c.fail(rt->get("file"), where, "'file' " + quoted(*file) + " must be a file name next to adventure.toml");
+      return c.fail(rt->get("file"), where, "'file' " + quotedText(*file) + " must be a file name next to adventure.toml");
     }
     info.file = *file;
     out.roles.push_back(std::move(info));
@@ -777,7 +777,7 @@ bool loadRole(Storage& storage, const Adventure& adventure, const RoleInfo& info
     }
     out.items.reserve(tbl->size());
     for (const auto& [key, node] : inFileOrder(*tbl)) {
-      const std::string where = "item " + quoted(key->str());
+      const std::string where = "item " + quotedText(key->str());
       if (!isIdentifier(key->str())) {
         return c.fail(node, where, "item ids must match [a-z][a-z0-9_]*");
       }
@@ -812,10 +812,10 @@ bool loadRole(Storage& storage, const Adventure& adventure, const RoleInfo& info
   // All ids first, so a goto can name a scene further down the file.
   for (const auto& [key, node] : entries) {
     if (!isIdentifier(key->str())) {
-      return c.fail(node, "scene " + quoted(key->str()), "scene ids must match [a-z][a-z0-9_]*");
+      return c.fail(node, "scene " + quotedText(key->str()), "scene ids must match [a-z][a-z0-9_]*");
     }
     if (!node->is_table()) {
-      return c.fail(node, "scene " + quoted(key->str()), "a scene must be a table");
+      return c.fail(node, "scene " + quotedText(key->str()), "a scene must be a table");
     }
     if (out.scenes.size() >= kMaxIndexed) {
       return c.fail(node, "", "too many scenes");
@@ -833,7 +833,7 @@ bool loadRole(Storage& storage, const Adventure& adventure, const RoleInfo& info
   const int start = out.findScene(info.start);
   if (start < 0) {
     return c.fail(nullptr, "",
-                  "role " + quoted(info.id) + " starts in scene " + quoted(info.start) +
+                  "role " + quotedText(info.id) + " starts in scene " + quotedText(info.start) +
                       " (adventure.toml), which is not in this file");
   }
   out.start = static_cast<std::uint16_t>(start);
@@ -862,11 +862,11 @@ WalkthroughLoad loadWalkthrough(Storage& storage, const std::string& dir, const 
   }
   const toml::node* node = roles->as_table()->get(roleId);
   if (node == nullptr) {
-    c.fail(nullptr, "", "no section for role " + quoted(roleId));
+    c.fail(nullptr, "", "no section for role " + quotedText(roleId));
     return WalkthroughLoad::Skipped;
   }
   const toml::table* rt = node->as_table();
-  const std::string where = "role " + quoted(roleId);
+  const std::string where = "role " + quotedText(roleId);
   if (rt == nullptr) {
     c.fail(node, where, "must be a table");
     return WalkthroughLoad::Failed;

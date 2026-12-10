@@ -40,7 +40,12 @@ set_target_properties(tandem_engine_cxx20_check PROPERTIES
   CXX_STANDARD_REQUIRED ON
   CXX_EXTENSIONS OFF
 )
-target_compile_options(tandem_engine_cxx20_check PRIVATE ${TANDEM_ENGINE_FLAGS})
+# The device's libstdc++ reaches <iomanip> (std::quoted, std::put_time...) through
+# toml.hpp's <chrono> in C++20 mode; Apple's libc++ doesn't. Forcing those
+# headers in makes an unqualified call that ADL would resolve to a std::
+# function fail here first, as it would on the device.
+target_compile_options(tandem_engine_cxx20_check PRIVATE ${TANDEM_ENGINE_FLAGS}
+  "SHELL:-include iomanip" "SHELL:-include chrono" "SHELL:-include sstream")
 
 if(TANDEM_BUILD_TESTS)
   add_executable(tandem_engine_tests
