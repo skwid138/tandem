@@ -1,0 +1,131 @@
+# The Cardputer ADV keyboard
+
+What the keyboard is, what the M5Cardputer library reports, and how the firmware turns it into `tandem::KeyEvent`s ([`engine/include/tandem/input.hpp`](../engine/include/tandem/input.hpp)). Research date 2026-12-10, desk research only: **nothing here is hardware-validated yet.**
+
+Labels: **[V]** verified against a cited primary source · **[S]** secondary source · **[I]** inference · **[HW]** needs physical validation · **[?]** unresolved. Sources are listed [at the end](#sources).
+
+## Summary
+
+- 56 keys in 4 rows of 14, read by a TCA8418 keypad-scan chip on the internal I²C bus. The original Cardputer scanned a GPIO matrix instead [V] [1][2][3].
+- The M5Cardputer library reports **which keys are down**, not presses. The firmware compares successive lists to get presses and releases [V] [4].
+- Every printable ASCII character can be typed with at most Shift [V] [4]. The arrows and Escape exist only in the **Fn layer** (Fn + `;` `,` `.` `/` and Fn + `` ` ``), which the library added in 1.2.0 [V] [4][5].
+- Neither the chip nor the library repeats a held key [V] [4][6]. The firmware repeats the arrows and Backspace itself.
+- Two-key chords (a modifier plus a key) are safe. Chords of three or more keys may produce phantom keys, because the matrix has no diodes [I from V] [3].
+
+## Hardware
+
+| Item | Finding | |
+|---|---|---|
+| Keys | 56, laid out 4 × 14; 160 gf actuation | [V] [1] |
+| Controller | TCA8418RTWR, I²C address 0x34 on the internal bus (SDA G8, SCL G9), interrupt on G11 | [V] [1][3] |
+| Electrical matrix | 7 rows (ROW0–ROW6) × 8 columns (COL0–COL7) of the TCA8418; 22 Ω series resistors; 56 switches S1–S56 | [V] [3] |
+| Diodes | None found on the keyboard sheet (only switches, resistors and the chip) | [I] text extraction from [3]; [HW] confirm |
+| Chip FIFO | 10 events (presses and releases), "overflow wrap capability" | [V] [6] |
+| Debounce | integrated, 50 µs | [V] [6] |
+| Original Cardputer | 74HC138 decoder driven from G8, G9, G11, read on G13, G15, G3, G4, G5, G6, G7 | [V] [1][4] |
+
+The original's scan pins (G3–G7) are the Cap LoRa-1262's pins on the ADV, and G8/G9/G11 are the ADV's I²C bus and keyboard interrupt. Firmware written only for the original Cardputer therefore drives the ADV's I²C lines as push-pull outputs; use ADV-aware builds only [V] [2] (cardputer-lab hardware reference).
+
+The library maps the chip's (row, column) to the printed 4 × 14 grid as: printed column = 2 × chip row + (chip column > 3 ? 1 : 0), printed row = chip column mod 4 [V] [4] (`TCA8418KeyboardReader::remap`). So printed (r, c) is chip row c / 2, chip column r + 4 × (c mod 2).
+
+## Layout
+
+As the library's key table gives it (`_key_value_map` in `Keyboard.h`, M5Cardputer 1.2.0) [V] [4]. Each cell is base / Shift / **Fn**. The printed key legends were not checked against this table [HW].
+
+| Row | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0 | `` ` `` `~` **Esc** | `1` `!` **F1** | `2` `@` **F2** | `3` `#` **F3** | `4` `$` **F4** | `5` `%` **F5** | `6` `^` **F6** | `7` `&` **F7** | `8` `*` **F8** | `9` `(` **F9** | `0` `)` **F10** | `-` `_` **F11** | `=` `+` **F12** | Backspace **Del** |
+| 1 | Tab | `q` `Q` | `w` `W` | `e` `E` | `r` `R` | `t` `T` | `y` `Y` | `u` `U` | `i` `I` | `o` `O` | `p` `P` | `[` `{` | `]` `}` | `\` `\|` |
+| 2 | **Fn** | **Shift** | `a` `A` | `s` `S` | `d` `D` | `f` `F` | `g` `G` | `h` `H` | `j` `J` | `k` `K` | `l` `L` | `;` `:` **Up** | `'` `"` | Enter |
+| 3 | **Ctrl** | **Opt** | **Alt** | `z` `Z` | `x` `X` | `c` `C` | `v` `V` | `b` `B` | `n` `N` | `m` `M` | `,` `<` **Left** | `.` `>` **Down** | `/` `?` **Right** | Space |
+
+- Modifiers: Fn, Shift (printed "Aa" on the original), Ctrl, Opt, Alt. There is no Caps Lock key. The library has a caps-lock flag the application sets itself (`setCapsLocked`) [V] [4].
+- Electrical positions of the modifiers (chip row, column): Fn (0, 2), Shift (0, 6), Ctrl (0, 3), Opt (0, 7), Alt (1, 3) [I from the remap above].
+
+## What the library reports
+
+M5Cardputer 1.2.0 (commit `2d4fa66`) [V] [4]:
+
+- `M5Cardputer.update()` calls `M5.update()`, `Keyboard.updateKeyList()` and `Keyboard.updateKeysState()`.
+- **ADV reader (`TCA8418KeyboardReader`):** the INT line (G11) sets a flag in an interrupt handler. Each `update()` reads **one** event from the chip's FIFO, clears the interrupt if the FIFO is empty, and adds or removes that key in `keyList()`. Several queued events take several `update()` calls [V].
+- **Original reader (`IOMatrixKeyboardReader`):** scans all 8 × 7 lines on every `update()` and rebuilds the list [V].
+- **`keyList()`:** the printed (x, y) positions currently down. This is state, not events. `isChange()` only compares the list's length; `isPressed()` returns its length [V].
+- **`keysState()`:** per-update flags (`tab`, `fn`, `shift`, `ctrl`, `opt`, `alt`, `del`, `enter`, `space`, `esc`, `f1`–`f12`, arrows), `word` (typed characters), `hid_keys` and `modifier_keys` [V].
+  - While Fn is down, only the Fn layer is processed: Fn + a letter produces nothing, and `word` stays empty [V].
+  - **Ctrl selects the Shift layer** in `word` (`ctrl || shift || capslock`), so Ctrl+a types "A" [V]. The firmware does not use `word` for this reason.
+  - Opt sets `opt` but is not in `modifiers` or `modifier_keys` [V].
+- **Repeat:** none. A held key stays in the list; nothing reports it again [V] [4][6].
+- **Board selection:** `Keyboard.begin()` picks the reader from `M5.getBoard()`. M5Unified/M5GFX detect the ADV by an I²C acknowledge at 0x34 on G8/G9, or take a board fixed at build time (`BOARD_ID`) [V] [7]. The firmware fixes the board (see [embedded-platform.md](research/embedded-platform.md#build-configuration-findings)).
+
+### Versions
+
+| Library version | ADV keyboard | Fn layer (arrows, Esc, Del, F-keys) | In the PlatformIO registry |
+|---|---|---|---|
+| ≤ 1.0.3 | no | no | yes |
+| 1.1.0, 1.1.1 | yes (TCA8418 reader) | no | yes (1.1.1 is the newest there) |
+| 1.2.0 (2026-06-08, `2d4fa66`) | yes | yes | **no**: its `library.json` still says 1.1.1, so the firmware pins it by commit |
+
+[V] [4][5]; registry state from `pio pkg show m5stack/M5Cardputer` on 2026-12-10.
+
+## Mapping to `tandem::KeyEvent`
+
+Implemented in [`firmware/cardputer/src/key_translator.cpp`](../firmware/cardputer/src/key_translator.cpp) and tested on the host (`firmware/cardputer/host-tests`). The firmware compares the library's key list between polls; for each key that went down it passes the key's three codes from `getKeyValue()` to the translator.
+
+| Keys | `KeyEvent` | Notes |
+|---|---|---|
+| printable key | `Character` with the base character | |
+| Shift + printable key | `Character` with the Shift-layer character | all 95 printable ASCII characters are reachable (tested) |
+| Space | `Character ' '` | |
+| Enter | `Enter` | also with Shift |
+| Backspace | `Backspace` | repeats while held |
+| Tab | `Tab` | |
+| Fn + `;` / `.` / `,` / `/` | `Up` / `Down` / `Left` / `Right` | repeat while held |
+| Fn + `` ` `` | `Escape` | |
+| Fn + Backspace (Delete), Fn + number row (F1–F12), Fn + anything else | nothing | `tandem::Key` has no Delete or function keys |
+| Ctrl, Alt or Opt + any key | nothing | reserved, so a chord never types by accident |
+| a modifier alone | nothing | |
+
+**Repeat:** the arrows and Backspace repeat after 450 ms, then every 70 ms, until released or until a modifier changes. Characters, Enter and Tab never repeat. A late poll gets one repeat, not a burst. These timings are provisional [HW].
+
+**Polling:** the firmware polls every 5 ms between frames. A full-frame redraw takes about 13 ms (see [embedded-platform.md](research/embedded-platform.md#display)). The chip queues 10 events, about five keystrokes, so typing during a redraw is not lost; a long blocking load could overflow the queue [I].
+
+## Proposals for the engine's binding table (coordinator's decision)
+
+The architecture keeps every binding in one engine table, and the platform only translates keys. These are suggestions for that table, not implemented:
+
+Escape needs Fn on this keyboard (Fn + `` ` ``). The engine's planned in-game menu opens on Escape (review round 1), so proposal 1 matters most for it.
+
+1. **Arrows without Fn outside text entry.** The arrows are printed on `;` `,` `.` `/`. Outside text entry, the engine could also accept those characters as Up, Left, Down and Right, and `` ` `` as Escape. That gives one-handed navigation; in text entry they type as usual. On the desktop they behave identically, so tests and the simulator stay in step.
+2. **Backspace as "back"** outside text entry, so leaving a screen never needs Fn.
+3. **Number keys pick actions** (already the plan). Ten actions fit on keys 1–9 and 0.
+4. **Tab** could open the inventory or cycle focus. It needs no modifier and has its own key.
+
+## What a real keyboard makes possible
+
+- **Typed answers without a menu.** Prompts can ask for words, codes, names or short phrases, including punctuation. A player can be told something by the other player and type it exactly, which suits the cooperative design.
+- **Codes read aloud.** One player reads digits, a word or a pattern of symbols; the other types it. Every printable ASCII symbol is on the keyboard.
+- **Letter shortcuts** for frequent actions outside text entry (`i` for inventory, `l` for look), since letters cost no modifier.
+- **Fast menus.** The number row selects directly; no cursor movement is needed.
+- Not recommended: anything that needs holding three keys at once (phantom keys), timing-based input (5 ms polling, no repeat from hardware), or Caps Lock semantics.
+
+## Limitations and open items
+
+- Physical legends vs the library table, including which keys carry printed arrows and "esc"/"del" [HW].
+- Ghosting with three-key chords; whether the ADV matrix really has no diodes [HW].
+- Repeat timings, and whether 5 ms polling feels immediate [HW].
+- FIFO overflow if the game blocks for long with keys being pressed: the library neither checks nor clears the chip's overflow flag [V] [4]; effect not measured [HW].
+- The library reads one FIFO event per `update()`. If a release is lost (overflow), the key stays "down" in the list until it is pressed again [I].
+- The firmware supports only the ADV: it fixes the board at build time. On an original Cardputer it would use the wrong keyboard reader [I].
+
+## Sources
+
+Accessed 2026-12-10.
+
+1. M5Stack docs, Cardputer-Adv (K132-Adv): keyboard 56 keys (4 × 14), TCA8418RTWR, SDA G8, SCL G9, INT G11; comparison table (74HC138 on Cardputer and v1.1). https://docs.m5stack.com/en/core/Cardputer-Adv
+2. cardputer-lab, `docs/hardware/cardputer-adv-cap-lora-1262.md` (pin map; original vs ADV; research date 2026-11-30). Local reference, read only.
+3. Cardputer-Adv schematic v1.0 (2025-06-20), `Sch_M5CardputerAdv_v1.0_2025_06_20_17_19_58.pdf`, SHA-256 `9553f5ee22b6e5f29a385388192e42c5ff76f16281b6f7ea9418f7b62a2d48b0`. https://m5stack-doc.oss-cn-shenzhen.aliyuncs.com/1178/Sch_M5CardputerAdv_v1.0_2025_06_20_17_19_58.pdf. Text extracted with a stdlib PDF stream reader (no rendering), so absence of parts is [I].
+4. m5stack/M5Cardputer tag 1.2.0, commit `2d4fa6646e4e5b47e0af96214b003aa7b15b8d81` (2026-06-08): `src/utility/Keyboard/{Keyboard.h,Keyboard.cpp,Keyboard_def.h}`, `KeyboardReader/{TCA8418.cpp,IOMatrix.h,IOMatrix.cpp}`, `Adafruit_TCA8418/Adafruit_TCA8418.cpp`. https://github.com/m5stack/M5Cardputer/tree/1.2.0
+5. m5stack/M5Cardputer compare 1.1.1...1.2.0 (PR #15, "Add Fn layer"). https://github.com/m5stack/M5Cardputer/compare/1.1.1...1.2.0
+6. Texas Instruments, TCA8418 product page and datasheet (Rev. G, 2018-06-25): 10-event FIFO, 50 µs debounce. https://www.ti.com/product/TCA8418
+7. m5stack/M5GFX 0.3.1 (`504242a`), `src/board_detect/m5/esp32s3.inl` (`cardputer_family_detector_t`); m5stack/M5Unified 0.3.1 (`fb20bf9`), `src/M5Unified.hpp` (`BOARD_ID`). https://github.com/m5stack/M5GFX/tree/0.3.1, https://github.com/m5stack/M5Unified/tree/0.3.1
+8. M5Stack docs, M5Cardputer keyboard API (no repeat or legend information). https://docs.m5stack.com/en/arduino/m5cardputer/keyboard
