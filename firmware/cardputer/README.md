@@ -26,7 +26,8 @@ src/flash_guard.*     keeps the firmware from writing the flash or formatting th
 src/status_report.*   status lines: heap, stack, frame timing (pure C++, host-tested)
 src/diag.*            diagnostics build only (SD self-test, key display)
 src/version.hpp       firmware version string
-scripts/              build hooks: reproducibility, version, image check and audit
+scripts/              build hooks: reproducibility, version, image check and audit;
+                      device_gate.py, the hardware sessions' wrong-device gate
 host-tests/           doctest tests for the pure C++ parts
 ```
 
@@ -105,10 +106,11 @@ cmake --build build-fw-tests -j
 ctest --test-dir build-fw-tests --output-on-failure
 ```
 
-Tests of the image check:
+Tests of the image check, and of the wrong-device gate (against a fake esptool):
 
 ```sh
 python3 -I firmware/cardputer/scripts/test_image_check.py
+python3 -I firmware/cardputer/scripts/test_device_gate.py
 ```
 
 ## SD card
