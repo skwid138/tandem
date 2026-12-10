@@ -71,15 +71,21 @@ class SaveSlots {
   Found open(const std::string& adventureId, const std::string& roleId, PortableState& out);
 
   // Writes `state` to the slot that doesn't hold the newest known-good record,
-  // with the next sequence number, and reads it back to verify. On any
-  // failure the bookkeeping stays put, so a retry targets the same slot and
-  // the last good record is never the one overwritten.
+  // with the next sequence number, then reads it back, decodes it and
+  // compares it with what was saved. On any failure the bookkeeping stays
+  // put, so a retry targets the same slot and the last good record is never
+  // the one overwritten.
   bool save(const PortableState& state);
 
   // Discards progress: writes `fresh` to both slots, one after the other, so
   // no slot holds the old progress afterwards. A tear in either write leaves
-  // a valid record (the old progress or the fresh state).
+  // a valid record (the old progress or the fresh state). Returns true once
+  // the fresh state is the newest verified record: then the old progress
+  // can't return, even if the second write failed.
   bool reset(const PortableState& fresh);
+
+  // True if open() was last called for this adventure and role.
+  bool isFor(const std::string& adventureId, const std::string& roleId) const;
 
  private:
   Storage& storage_;

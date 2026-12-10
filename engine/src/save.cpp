@@ -1,7 +1,8 @@
 #include "save.hpp"
 
+#include <algorithm>
 #include <cstddef>
-#include <optional>
+#include <limits>
 #include <vector>
 
 #include "text.hpp"
@@ -12,8 +13,7 @@ namespace {
 
 constexpr std::string_view kHeader = "tandem-save 1\n";
 constexpr std::size_t kCrcLineLength = 12;  // "crc " + 8 hex digits
-// 19 decimal digits always fit in 64 bits.
-constexpr std::size_t kMaxSequenceDigits = 19;
+constexpr std::uint64_t kMaxSequence = std::numeric_limits<std::uint64_t>::max();
 
 void appendList(std::string& out, std::string_view key, const std::vector<std::string>& names) {
   out.append(key);
@@ -51,8 +51,10 @@ bool parseHex32(std::string_view s, std::uint32_t& out) {
   return true;
 }
 
+// The canonical decimal the encoder writes: 1 to 2^64 - 1, no leading zero.
+// Every value the encoder can write parses (review round 1, T5).
 bool parseSequence(std::string_view s, std::uint64_t& out) {
-  if (s.empty() || s.size() > kMaxSequenceDigits) {
+  if (s.empty() || s[0] == '0') {
     return false;
   }
   std::uint64_t v = 0;
@@ -60,7 +62,11 @@ bool parseSequence(std::string_view s, std::uint64_t& out) {
     if (c < '0' || c > '9') {
       return false;
     }
-    v = v * 10 + static_cast<std::uint64_t>(c - '0');
+    const auto digit = static_cast<std::uint64_t>(c - '0');
+    if (v > (kMaxSequence - digit) / 10) {
+      return false;  // would overflow
+    }
+    v = v * 10 + digit;
   }
   out = v;
   return true;
@@ -77,6 +83,11 @@ bool parseNames(std::string_view s, std::vector<std::string>& out) {
     const std::size_t space = s.find(' ', start);
     const std::string_view name = s.substr(start, space == std::string_view::npos ? s.npos : space - start);
     if (!isIdentifier(name)) {
+      return false;
+    }
+    // Sorted and without duplicates, as the encoder writes them: anything
+    // else wasn't written by this engine.
+    if (!out.empty() && !(out.back() < name)) {
       return false;
     }
     out.emplace_back(name);
@@ -243,10 +254,22 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
 }
 
 bool SaveSlots::save(const PortableState& state) {
+  // A crafted record may carry the largest sequence; there is no next one,
+  // and writing anything the decoder would reject only loses progress.
+  if (newestSlot_ >= 0 && newestSequence_ == kMaxSequence) {
+    return false;
+  }
   const int target = newestSlot_ < 0 ? 0 : 1 - newestSlot_;
   const std::uint64_t sequence = newestSlot_ < 0 ? 1 : newestSequence_ + 1;
+  // The record lists flags and items sorted and once each; that is what the
+  // decoder accepts.
+  PortableState canonical = state;
+  for (std::vector<std::string>* list : {&canonical.flags, &canonical.items}) {
+    std::sort(list->begin(), list->end());
+    list->erase(std::unique(list->begin(), list->end()), list->end());
+  }
   const std::string path = slotPath(adventureId_, roleId_, target);
-  const std::string record = encodeSaveRecord(sequence, adventureId_, roleId_, state);
+  const std::string record = encodeSaveRecord(sequence, adventureId_, roleId_, canonical);
   // Never write what open() would refuse to read.
   if (record.size() > kMaxSaveRecordBytes) {
     return false;
@@ -254,11 +277,19 @@ bool SaveSlots::save(const PortableState& state) {
   if (!storage_.write(path, record)) {
     return false;
   }
-  // A write that reports success but didn't stick must not become the
-  // newest known-good record: the next save would then overwrite the real
-  // one.
+  // The save counts only once it reads back as this very record (ADR-0004):
+  // a write that claims success but didn't stick, or a read served from a
+  // stale cache, must not become the newest known-good record, or the next
+  // save would overwrite the real one. Decoding checks what open() will
+  // check; the comparison checks it is the save just made.
   const ReadResult back = storage_.read(path, kMaxSaveRecordBytes);
-  if (!back.ok() || back.data != record) {
+  if (!back.ok()) {
+    return false;
+  }
+  SaveRecord check;
+  if (!decodeSaveRecord(back.data, adventureId_, roleId_, check) || check.sequence != sequence ||
+      check.state.scene != canonical.scene || check.state.flags != canonical.flags ||
+      check.state.items != canonical.items) {
     return false;
   }
   newestSlot_ = target;
@@ -266,6 +297,21 @@ bool SaveSlots::save(const PortableState& state) {
   return true;
 }
 
-bool SaveSlots::reset(const PortableState& fresh) { return save(fresh) && save(fresh); }
+bool SaveSlots::reset(const PortableState& fresh) {
+  // Once the first write is verified, the fresh state is the newest record
+  // and the old progress can't come back, so that write decides the result.
+  // The second clears the old progress from the other slot as well; if it
+  // fails, that slot keeps an older, lower-numbered record, and the next save
+  // goes there.
+  if (!save(fresh)) {
+    return false;
+  }
+  save(fresh);
+  return true;
+}
+
+bool SaveSlots::isFor(const std::string& adventureId, const std::string& roleId) const {
+  return adventureId_ == adventureId && roleId_ == roleId;
+}
 
 }  // namespace tandem::detail

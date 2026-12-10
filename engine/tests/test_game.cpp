@@ -506,7 +506,7 @@ TEST_CASE("resetProgress starts the role over and discards its saves") {
 
 TEST_CASE("resetProgress before a role is chosen does nothing") {
   Play p(exampleContent(), "", "example");
-  p.g().resetProgress();
+  CHECK_FALSE(p.g().resetProgress());
   CHECK(p.screen() == "title");
   CHECK(p.saves.writes == 0);
 }

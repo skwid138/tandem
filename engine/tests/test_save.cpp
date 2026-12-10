@@ -1,6 +1,8 @@
 #include <doctest.h>
 
+#include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <string>
 
 #include "save.hpp"
@@ -51,6 +53,144 @@ SaveSlots::Found reopen(MemoryStorage& storage, PortableState& out) {
 TEST_CASE("slot paths are <adventure>/slot<n>/<role>.sav under the saves root") {
   CHECK(slotPath("example", "archivist", 0) == "example/slot0/archivist.sav");
   CHECK(slotPath("example", "archivist", 1) == "example/slot1/archivist.sav");
+}
+
+TEST_CASE("every sequence the encoder can write decodes, up to 2^64 - 1") {
+  for (std::uint64_t seq : {std::uint64_t{1}, std::uint64_t{9999999999999999999u}, std::uint64_t{10000000000000000000u},
+                            std::uint64_t{18446744073709551615u}}) {
+    CAPTURE(seq);
+    SaveRecord back;
+    REQUIRE(decodeSaveRecord(encodeSaveRecord(seq, "mini", "solo", stepState(1)), "mini", "solo", back));
+    CHECK(back.sequence == seq);
+  }
+}
+
+TEST_CASE("after a crafted 19-digit sequence, saves stay loadable") {
+  MemoryStorage card;
+  card.files[kSlot0] = encodeSaveRecord(9999999999999999999u, "mini", "solo", stepState(1));
+  SaveSlots slots(card);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
+  REQUIRE(slots.save(stepState(2)));  // sequence 10^19: 20 digits
+  CHECK(reopen(card, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(2)));
+}
+
+TEST_CASE("after the largest sequence there is no next one: save refuses rather than write garbage") {
+  MemoryStorage card;
+  card.files[kSlot0] = encodeSaveRecord(18446744073709551615u, "mini", "solo", stepState(1));
+  SaveSlots slots(card);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
+  CHECK_FALSE(slots.save(stepState(2)));
+  CHECK(card.files.count(kSlot1) == 0);
+  CHECK(reopen(card, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(1)));
+}
+
+TEST_CASE("save writes flags and items sorted and once, whatever order it is given") {
+  MemoryStorage card;
+  SaveSlots slots(card);
+  PortableState loaded;
+  slots.open("mini", "solo", loaded);
+  PortableState messy = stepState(1);
+  messy.flags = {"zeta", "alpha", "zeta"};
+  messy.items = {"lamp", "key", "lamp"};
+  REQUIRE(slots.save(messy));
+  REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
+  CHECK(loaded.flags == std::vector<std::string>{"alpha", "zeta"});
+  CHECK(loaded.items == std::vector<std::string>{"key", "lamp"});
+}
+
+TEST_CASE("the read-back must succeed and be this very record, or the save doesn't count") {
+  using tandem::ReadResult;
+  using tandem::test::okRead;
+  using tandem::test::statusRead;
+  struct Case {
+    const char* name;
+    std::function<ReadResult(const std::string&, const ReadResult&)> filter;
+  };
+  // Each filter garbles only the read-back of save 2, in slot 1.
+  const Case cases[] = {
+      {"the read-back fails", [](const std::string& p, const ReadResult& d) {
+         return p == kSlot1 ? statusRead(ReadResult::Status::Failed) : d;
+       }},
+      {"the read-back is missing", [](const std::string& p, const ReadResult& d) {
+         return p == kSlot1 ? statusRead(ReadResult::Status::Missing) : d;
+       }},
+      {"same length, one byte different", [](const std::string& p, const ReadResult& d) {
+         if (p != kSlot1 || !d.ok()) {
+           return d;
+         }
+         std::string x = d.data;
+         x[20] = static_cast<char>(x[20] ^ 0x01);
+         return okRead(x);
+       }},
+      {"a failed read, even with the right bytes", [](const std::string& p, const ReadResult& d) {
+         ReadResult r = d;
+         if (p == kSlot1) {
+           r.status = ReadResult::Status::Failed;  // the data of a failed read means nothing
+         }
+         return r;
+       }},
+      {"an older record of the same state (a stale cache)", [](const std::string& p, const ReadResult& d) {
+         return p == kSlot1 && d.ok() ? okRead(encodeSaveRecord(1, "mini", "solo", stepState(2))) : d;
+       }},
+      {"the same sequence, another scene", [](const std::string& p, const ReadResult& d) {
+         PortableState s = stepState(2);
+         s.scene = "elsewhere";
+         return p == kSlot1 && d.ok() ? okRead(encodeSaveRecord(2, "mini", "solo", s)) : d;
+       }},
+      {"the same sequence, other flags", [](const std::string& p, const ReadResult& d) {
+         PortableState s = stepState(2);
+         s.flags.push_back("zzz");
+         return p == kSlot1 && d.ok() ? okRead(encodeSaveRecord(2, "mini", "solo", s)) : d;
+       }},
+      {"the same sequence, other items", [](const std::string& p, const ReadResult& d) {
+         PortableState s = stepState(2);
+         s.items = {"lamp"};
+         return p == kSlot1 && d.ok() ? okRead(encodeSaveRecord(2, "mini", "solo", s)) : d;
+       }},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(c.name);
+    MemoryStorage card;
+    FaultyStorage storage(card);
+    SaveSlots slots(storage);
+    PortableState loaded;
+    slots.open("mini", "solo", loaded);
+    REQUIRE(slots.save(stepState(1)));  // slot 0, sequence 1
+    storage.readFilter = c.filter;
+    CHECK_FALSE(slots.save(stepState(2)));  // slot 1: written, but not verified
+    storage.readFilter = nullptr;
+    // Not believed, so slot 1 is still the target, and a torn retry there
+    // leaves slot 0's record.
+    storage.fault = {storage.writes + 1, 10, false, false, true};
+    CHECK_FALSE(slots.save(stepState(3)));
+    CHECK(reopen(card, loaded) == SaveSlots::Found::Record);
+    CHECK(sameState(loaded, stepState(1)));
+  }
+}
+
+TEST_CASE("a card that acknowledges writes it then loses defeats the scheme (ADR-0004 residual risk)") {
+  // The contract says write() returns true only once the data is on the
+  // medium. A card whose controller loses acknowledged writes breaks that,
+  // and no host-side check can see it when its reads come from a cache. This
+  // documents the consequence; only hardware testing can bound it [HW].
+  MemoryStorage card;
+  FaultyStorage storage(card);
+  SaveSlots slots(storage);
+  PortableState loaded;
+  slots.open("mini", "solo", loaded);
+  REQUIRE(slots.save(stepState(1)));  // slot 0
+  REQUIRE(slots.save(stepState(2)));  // slot 1
+  const std::string slot1Before = card.files[kSlot1];
+  REQUIRE(slots.save(stepState(3)));  // slot 0, verified through the cache...
+  card.files[kSlot0] = "";            // ...then lost by the card
+  storage.fault = {storage.writes + 1, 15, false, false, true};
+  CHECK_FALSE(slots.save(stepState(4)));  // slot 1 tears: both slots are gone
+  CHECK(reopen(card, loaded) == SaveSlots::Found::Unreadable);
+  CHECK(slot1Before != card.files[kSlot1]);
 }
 
 TEST_CASE("crc32 is the IEEE CRC-32 (zlib's)") {
@@ -113,8 +253,29 @@ TEST_CASE("decoding rejects intact records that aren't this role's known format"
   CHECK_FALSE(decodeSaveRecord(reseal(body + "extra line\n"), "mini", "solo", out));
   CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "seq 5", "seq 5a")), "mini", "solo", out));
   CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "seq 5", "seq ")), "mini", "solo", out));
-  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "seq 5", "seq 12345678901234567890")), "mini",
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "seq 5", "seq 18446744073709551616")), "mini",
+                               "solo", out));  // 2^64: overflows
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "seq 5", "seq 05")), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "seq 5", "seq 0")), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "seq 5", "seq -5")), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "seq 5", "seq 5 ")), "mini", "solo", out));
+  // Lists are sorted and hold each name once, as the encoder writes them.
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "flags a_flag step3", "flags step3 a_flag")), "mini",
                                "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "flags a_flag step3", "flags a_flag a_flag")),
+                               "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "items lamp", "items lamp lamp")), "mini", "solo",
+                               out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "items lamp", "items Lamp")), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "items lamp", "items lamp ")), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "items lamp", "items  lamp")), "mini", "solo", out));
+  // A key must be the whole word: "flagsX" is not "flags".
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "flags a_flag", "flagsX a_flag")), "mini", "solo",
+                               out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "items lamp", "itemsX lamp")), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "seq 5", "seqX 5")), "mini", "solo", out));
+  CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "scene room3", "scenery room3")), "mini", "solo",
+                               out));
   CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "a_flag", "A_flag")), "mini", "solo", out));
   CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "a_flag ", "a_flag  ")), "mini", "solo", out));
   CHECK_FALSE(decodeSaveRecord(reseal(tandem::test::replaced(body, "scene room3", "scene ")), "mini", "solo", out));
@@ -437,7 +598,9 @@ TEST_CASE("a reset torn at any point leaves either the old progress or the fresh
       REQUIRE(slots.save(stepState(1)));
       REQUIRE(slots.save(stepState(2)));
       storage.fault = {storage.writes + which, keep, true, false, true};
-      CHECK_FALSE(slots.reset(stepState(0)));
+      // Once the first write is verified the reset has happened, whatever
+      // becomes of the second.
+      CHECK(slots.reset(stepState(0)) == (which == 2));
       REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
       CHECK(sameState(loaded, which == 1 ? stepState(2) : stepState(0)));
     }

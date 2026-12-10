@@ -206,6 +206,20 @@ inline std::string bodyRow(const Game& g, int row) {
   return text.substr(start, end - start);
 }
 
+// The whole screen as one line of words, so a search doesn't depend on
+// where the text wraps.
+inline std::string flatText(const Game& g) {
+  std::string out;
+  for (char c : g.screenText()) {
+    const char d = c == '\n' ? ' ' : c;
+    if (d == ' ' && (out.empty() || out.back() == ' ')) {
+      continue;
+    }
+    out.push_back(d);
+  }
+  return out;
+}
+
 // The menu number of an action on the actions screen, or 0.
 inline int menuNumber(const Game& g, const std::string& label) {
   for (int row = 0; row < 11; ++row) {
