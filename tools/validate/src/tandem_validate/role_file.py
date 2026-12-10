@@ -252,13 +252,14 @@ def _check_clue_format(clue: str, where: str, reader: Reader) -> None:
 def _check_duplicate_labels(scene: Scene, reader: Reader) -> None:
     seen: dict[str, int] = {}
     for i, action in enumerate(scene.actions):
-        if action.label in seen:
+        key = rules.displayed(action.label)
+        if key in seen:
             reader.warn(
                 "label-duplicate",
                 join(action.location, "label"),
                 f"Scene '{scene.id}' already has an action labelled '{action.label}' "
-                f"(actions[{seen[action.label]}]). Walkthroughs pick actions by label, so "
-                "give them different labels.",
+                f"(actions[{seen[key]}]), once converted to the text shown on screen. "
+                "Walkthroughs pick actions by label, so give them different labels.",
             )
         else:
-            seen[action.label] = i
+            seen[key] = i
