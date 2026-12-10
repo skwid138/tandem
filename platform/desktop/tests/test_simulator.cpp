@@ -330,3 +330,56 @@ TEST_CASE("reload and reset reach the games and keep the views as they were") {
   CHECK(sim->viewCount() == 2);
   CHECK_FALSE(sim->quitRequested());
 }
+
+TEST_CASE("Enter on a view's error screen tries again, and F5 still reloads") {
+  TempDir dir;
+  // A copy of the example adventure, to break and fix on disk.
+  const fs::path content = dir.path / "content";
+  const fs::path source = fs::path(TANDEM_SOURCE_DIR) / "content" / "example";
+  fs::create_directories(content / "example");
+  for (const char* f : {"adventure.toml", "archivist.toml", "gardener.toml"}) {
+    fs::copy_file(source / f, content / "example" / f);
+  }
+  const fs::path adventureFile = content / "example" / "adventure.toml";
+  std::ifstream in(adventureFile, std::ios::binary);
+  const std::string good((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  auto writeAdventure = [&](const std::string& text) { std::ofstream(adventureFile, std::ios::binary) << text; };
+
+  // The title bar's colour tells the error screen from a playing one,
+  // whatever the typewriter has revealed.
+  auto titleBarWith = [&](const std::string& text) {
+    writeAdventure(text);
+    tandem::host::HostStorage c(content);
+    tandem::host::HostStorage s(dir.path / "reference-saves");
+    tandem::Game g(c, s, tandem::Game::Options{"example", "archivist"});
+    tandem::Framebuffer f;
+    g.render(f);
+    return f.pixel(0, 0);
+  };
+  const tandem::Rgb565 playing = titleBarWith(good);
+  const tandem::Rgb565 error = titleBarWith("format = 2\n");
+  REQUIRE(playing != error);
+
+  auto options = optionsIn(dir);
+  options.contentRoot = content.string();
+  options.roles = {"archivist"};
+  auto sim = start(options);
+  sim->frame(0);
+  CHECK(sim->viewFrame(0).pixel(0, 0) == error);
+  sim->handleEvent(keyDown(SDLK_RETURN));  // still broken
+  sim->frame(0);
+  CHECK(sim->viewFrame(0).pixel(0, 0) == error);
+  writeAdventure(good);
+  sim->handleEvent(keyDown(SDLK_RETURN));
+  sim->frame(0);
+  CHECK(sim->viewFrame(0).pixel(0, 0) == playing);
+
+  writeAdventure("format = 2\n");
+  sim->handleEvent(keyDown(SDLK_F5));
+  sim->frame(0);
+  CHECK(sim->viewFrame(0).pixel(0, 0) == error);
+  writeAdventure(good);
+  sim->handleEvent(keyDown(SDLK_F5));
+  sim->frame(0);
+  CHECK(sim->viewFrame(0).pixel(0, 0) == playing);
+}

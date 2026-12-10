@@ -247,6 +247,17 @@ TEST_CASE("Escape on a scene opens the in-game menu") {
   CHECK(contains(r.out, "\"sceneId\": \"reading_room\""));
 }
 
+TEST_CASE("Enter on the error screen tries again; with the files unchanged the error stays") {
+  TempDir dir;
+  dir.write("adv/adventure.toml", "format = 2\n");
+  const Run r = run({"play", "--content", dir.path.string(), "--adventure", "adv", "--role", "first", "--keys",
+                     "enter enter"});
+  CHECK(r.code == 1);
+  CHECK(contains(r.out, "\"stepsRun\": 2"));
+  CHECK(contains(r.out, "\"screen\": \"error\""));
+  CHECK(contains(r.out, "adv/adventure.toml, line 1: unsupported format 2"));
+}
+
 TEST_CASE("play reports the final snapshot and writes the screenshots it was asked for") {
   TempDir dir;
   const fs::path shots = dir.path / "shots";
