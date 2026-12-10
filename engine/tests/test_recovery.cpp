@@ -174,6 +174,50 @@ TEST_CASE("a card pulled and put back: Enter remounts it, then loads; nothing is
   CHECK(sd.writes == 1);  // only the save made before the card was pulled
 }
 
+TEST_CASE("saves that can't be read hold the role on the error screen instead of starting it fresh") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  RemovableStorage saves(card);
+  {
+    Game g(content, saves, kMini);
+    REQUIRE(chooseAction(g, "Take the lamp"));
+  }
+  const std::map<std::string, std::string> before = card.files;
+  const int writes = saves.writes;
+
+  SUBCASE("a stale mount: the retry's refresh fixes it") {
+    saves.pull();
+    saves.insert();
+    Game g(content, saves, kMini);
+    REQUIRE(onError(g));
+    CHECK(g.snapshot().error ==
+          "Save file mini/slot0/solo.sav can't be read. Your saved progress is left untouched until it can be.");
+    CHECK(g.snapshot().sceneId.empty());  // no role is being played
+    press(g, Key::Enter);
+    CHECK(saves.refreshes == 1);
+    CHECK(g.snapshot().screen == "scene");
+    CHECK(g.snapshot().items == kLamp);
+  }
+  SUBCASE("the saves' card is out: retries fail until it is back") {
+    saves.pull();
+    Game g(content, saves, kMini);
+    REQUIRE(onError(g));
+    press(g, Key::Enter);
+    CHECK(onError(g));
+    CHECK(g.snapshot().error == "Can't reach the saves: the card or folder that holds them isn't available.");
+    // Nothing is playable, so nothing can be saved over the progress.
+    press(g, Key::Escape);
+    type(g, "1");
+    CHECK(onError(g));
+    saves.insert();
+    press(g, Key::Enter);
+    CHECK(g.snapshot().screen == "scene");
+    CHECK(g.snapshot().items == kLamp);
+  }
+  CHECK(card.files == before);
+  CHECK(saves.writes == writes);
+}
+
 TEST_CASE("progress held in memory survives failed retries and comes back once the content loads") {
   MemoryStorage content = miniContent();
   MemoryStorage card;
@@ -193,6 +237,40 @@ TEST_CASE("progress held in memory survives failed retries and comes back once t
   CHECK(g.snapshot().screen == "scene");
   CHECK(g.snapshot().items == kLamp);
   CHECK(card.files.empty());
+}
+
+TEST_CASE("new slots that can't be read after a reload hold the role until they can, then saves follow them") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  FaultyStorage saves(card);
+  Game g(content, saves, kMini);
+  REQUIRE(chooseAction(g, "Take the lamp"));  // mini/slot0, sequence 1
+  // The adventure is renamed, and "renamed" already has progress: sequence 7.
+  detail::PortableState there;
+  there.scene = "hall";
+  const std::string seven = detail::encodeSaveRecord(7, "renamed", "solo", there);
+  card.files["renamed/slot0/solo.sav"] = seven;
+  content.files["mini/adventure.toml"] = replaced(kMiniAdventure, "id = \"mini\"", "id = \"renamed\"");
+  saves.readFilter = [](const std::string& p, const ReadResult& d) {
+    return p.rfind("renamed/", 0) == 0 ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  g.reloadContent();
+  REQUIRE(onError(g));
+  CHECK(g.snapshot().error.find("Save file renamed/slot0/solo.sav can't be read.") == 0);
+  press(g, Key::Enter);  // still unreadable
+  CHECK(onError(g));
+
+  saves.readFilter = nullptr;
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items == kLamp);  // the progress in memory is kept
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");
+  CHECK(g.screenText().find("Saving failed") == std::string::npos);
+  detail::SaveRecord r;
+  REQUIRE(detail::decodeSaveRecord(card.files["renamed/slot1/solo.sav"], "renamed", "solo", r));
+  CHECK(r.sequence == 8);
+  CHECK(card.files["renamed/slot0/solo.sav"] == seven);
 }
 
 // Every way a load can fail, after a restart and after a reload: retries
@@ -230,6 +308,7 @@ TEST_CASE("saves are byte-identical across failed loads and retries, and progres
        [&](World& w) { w.contentFiles.files["mini/solo.toml"] = replaced(role, "goto = \"out\"", "goto = \"nowhere\""); },
        [&](World& w) { w.contentFiles.files["mini/solo.toml"] = role; }},
       {"the content card out", [](World& w) { w.content.pull(); }, [](World& w) { w.content.insert(); }},
+      {"the saves card out", [](World& w) { w.saves.pull(); }, [](World& w) { w.saves.insert(); }},
   };
   for (const Breakage& b : breakages) {
     for (const bool restart : {true, false}) {

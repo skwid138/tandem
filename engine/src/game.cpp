@@ -144,9 +144,16 @@ struct Game::Impl {
       showError();
       return;
     }
-    roleLoaded = true;
     PortableState saved;
-    switch (slots.open(adventure.id, info.id, saved)) {
+    const SaveSlots::Found found = slots.open(adventure.id, info.id, saved);
+    if (found == SaveSlots::Found::Unavailable) {
+      // Not playable, so nothing can be saved over the slot it couldn't
+      // read; a retry opens the slots again.
+      showUnreadableSaves();
+      return;
+    }
+    roleLoaded = true;
+    switch (found) {
       case SaveSlots::Found::Record:
         state = fromPortable(role, saved);
         enterScene(true);
@@ -160,7 +167,15 @@ struct Game::Impl {
         state = freshState(role);
         showMessage(kUnreadableSave, adventure.title, ScreenId::Scene, true);
         break;
+      case SaveSlots::Found::Unavailable:
+        break;  // handled above
     }
+  }
+
+  void showUnreadableSaves() {
+    error = "Save file " + slots.unreadablePath() +
+            " can't be read. Your saved progress is left untouched until it can be.";
+    showError();
   }
 
   // Asks each storage to re-establish access before anything is read again
@@ -240,16 +255,20 @@ struct Game::Impl {
       showError();
       return;
     }
-    roleLoaded = true;
-    carried.reset();
     // Keep the in-memory state: it is as new as any save. The save
     // bookkeeping stays too, unless the adventure id changed: re-reading the
     // slots would only replace what the last verified save established with
     // whatever the card returns now (review round 1, T4).
     if (!slots.isFor(adventure.id, info.id)) {
       PortableState ignored;
-      slots.open(adventure.id, info.id, ignored);
+      if (slots.open(adventure.id, info.id, ignored) == SaveSlots::Found::Unavailable) {
+        carried = keep;
+        showUnreadableSaves();
+        return;
+      }
     }
+    roleLoaded = true;
+    carried.reset();
     state = fromPortable(role, *keep);
     enterScene(true);
   }

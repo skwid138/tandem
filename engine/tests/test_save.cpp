@@ -540,13 +540,67 @@ TEST_CASE("flaky reads at start fall back to the other slot or a fresh start") {
   SaveSlots slots(storage);
   PortableState loaded;
   CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unreadable);
-  // A slot that exists but can't be read, or is oversized, still counts as
-  // a save file that existed.
-  for (ReadResult::Status status : {ReadResult::Status::Failed, ReadResult::Status::TooLarge}) {
-    FaultyStorage s2(card);
-    s2.readFilter = [status](const std::string&, const ReadResult&) { return statusRead(status); };
-    SaveSlots slots2(s2);
-    CHECK(slots2.open("mini", "solo", loaded) == SaveSlots::Found::Unreadable);
+  // An oversized slot still counts as a save file that existed, and isn't
+  // ours. A slot that couldn't be read at all may be perfectly good: see the
+  // next test.
+  FaultyStorage s2(card);
+  s2.readFilter = [](const std::string&, const ReadResult&) { return statusRead(ReadResult::Status::TooLarge); };
+  SaveSlots slots2(s2);
+  CHECK(slots2.open("mini", "solo", loaded) == SaveSlots::Found::Unreadable);
+}
+
+TEST_CASE("slots that can't be read, with no valid record, are unavailable: nothing is saved over them") {
+  MemoryStorage card;
+  {
+    SaveSlots slots(card);
+    PortableState ignored;
+    slots.open("mini", "solo", ignored);
+    REQUIRE(slots.save(stepState(1)));
+    REQUIRE(slots.save(stepState(2)));  // slot 1 is newest
+  }
+  const auto before = card.files;
+  using tandem::ReadResult;
+  using tandem::test::okRead;
+  using tandem::test::statusRead;
+  using Filter = std::function<ReadResult(const std::string&, const ReadResult&)>;
+  struct Case {
+    const char* name;
+    Filter filter;
+    std::string firstUnreadable;
+  };
+  const Case cases[] = {
+      {"both fail", [](const std::string&, const ReadResult&) { return statusRead(ReadResult::Status::Failed); },
+       kSlot0},
+      {"the newest fails, the other is corrupt",
+       [](const std::string& p, const ReadResult&) {
+         return p == kSlot1 ? statusRead(ReadResult::Status::Failed) : okRead("tandem-save 1\nseq 1\n");
+       },
+       kSlot1},
+      {"one fails, the other is missing",
+       [](const std::string& p, const ReadResult&) {
+         return statusRead(p == kSlot0 ? ReadResult::Status::Failed : ReadResult::Status::Missing);
+       },
+       kSlot0},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(c.name);
+    FaultyStorage storage(card);
+    storage.readFilter = c.filter;
+    SaveSlots slots(storage);
+    PortableState loaded;
+    CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+    CHECK(slots.unreadablePath() == c.firstUnreadable);
+    CHECK_FALSE(slots.isFor("mini", "solo"));  // so a caller opens them again
+    CHECK_FALSE(slots.save(stepState(3)));
+    CHECK_FALSE(slots.reset(stepState(0)));
+    CHECK(storage.writes == 0);
+    CHECK(card.files == before);
+    // Readable again: the newest record loads, and saving follows it.
+    storage.readFilter = nullptr;
+    REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
+    CHECK(sameState(loaded, stepState(2)));
+    CHECK(slots.isFor("mini", "solo"));
+    CHECK(slots.unreadablePath().empty());
   }
 }
 

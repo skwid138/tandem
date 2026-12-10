@@ -61,6 +61,11 @@ class SaveSlots {
     Record,      // a valid record was loaded
     Nothing,     // no slot file exists: a first start
     Unreadable,  // slot files exist but none is valid: starting fresh
+    // No valid record, and a slot file couldn't be read at all (an I/O
+    // failure, not bad bytes): it may hold the newest progress. Starting
+    // fresh would soon save over it, so these slots refuse to save until an
+    // open() can read them.
+    Unavailable,
   };
 
   explicit SaveSlots(Storage& storage) : storage_(storage) {}
@@ -81,18 +86,28 @@ class SaveSlots {
   // no slot holds the old progress afterwards. A tear in either write leaves
   // a valid record (the old progress or the fresh state). Returns true once
   // the fresh state is the newest verified record: then the old progress
-  // can't return, even if the second write failed.
+  // can't return, even if the second write failed. Like save(), writes
+  // nothing and returns false after Found::Unavailable.
   bool reset(const PortableState& fresh);
 
-  // True if open() was last called for this adventure and role.
+  // True if open() was last called for this adventure and role and could
+  // read the slots; false after Found::Unavailable, so a caller opens them
+  // again before playing on.
   bool isFor(const std::string& adventureId, const std::string& roleId) const;
+
+  // The first slot path the last open() couldn't read, or "".
+  const std::string& unreadablePath() const { return unreadablePath_; }
 
  private:
   Storage& storage_;
   std::string adventureId_;
   std::string roleId_;
+  std::string unreadablePath_;
   int newestSlot_ = -1;  // -1: no valid record known
   std::uint64_t newestSequence_ = 0;
+  // The last open() could read the slots, so saving is allowed. False before
+  // any open() and after Found::Unavailable.
+  bool usable_ = false;
 };
 
 }  // namespace tandem::detail
