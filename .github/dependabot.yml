@@ -1,0 +1,12 @@
+version: 2
+updates:
+  # Action pins in .github/workflows (full commit SHAs with version comments).
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+  # The content validator's development tools (pytest, ruff, mypy) in uv.lock.
+  - package-ecosystem: "uv"
+    directory: "/tools/validate"
+    schedule:
+      interval: "weekly"
