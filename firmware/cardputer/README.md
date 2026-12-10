@@ -1,0 +1,132 @@
+# Cardputer ADV firmware
+
+Standalone firmware that runs the tandem-adventure engine on the M5Stack Cardputer ADV. It is a thin backend: it presents the engine's 240 × 135 frame, turns key presses into `KeyEvent`s, gives the engine SD-card storage and runs the tick loop. Evidence, sizes and decisions: [docs/research/embedded-platform.md](../../docs/research/embedded-platform.md). Keyboard: [docs/keyboard.md](../../docs/keyboard.md).
+
+| State | |
+|---|---|
+| Implemented | yes; the engine is still the placeholder `Game` |
+| Automatically validated | builds, host tests, image check, reproducible builds |
+| Hardware-validated | **no**: see [docs/hardware-validation-plan.md](../../docs/hardware-validation-plan.md) |
+
+Building never touches a device. Uploading, monitoring or anything else that opens a serial port needs the owner's approval each time.
+
+## Layout
+
+```text
+platformio.ini        pinned platform, packages, libraries; four environments
+src/main.cpp          setup, loop, error screens, SD mount, radio NSS
+src/key_translator.*  keys -> KeyEvent (pure C++, host-tested)
+src/sd_paths.*        SD path rules (pure C++, host-tested)
+src/sd_storage.*      tandem::Storage over the ESP-IDF VFS (FatFs)
+src/screen.*          frame present and text screens (M5GFX)
+src/flash_guard.*     keeps the firmware from writing the flash
+src/toml_probe.*      measurement builds only
+src/diag.*            diagnostics build only (SD self-test, key display)
+src/version.hpp       firmware version string
+scripts/              build hooks: reproducibility, version, image check and audit
+host-tests/           doctest tests for the pure C++ parts
+```
+
+## Requirements
+
+- macOS or Linux with `git` and [uv](https://docs.astral.sh/uv/) (tested with uv 0.13.10 on macOS, Apple silicon).
+- Network access for the first build. PlatformIO downloads about 5.4 GB of packages into `.cache/platformio` (git-ignored) and the libraries into `firmware/cardputer/.pio`.
+- Nothing is installed system-wide. PlatformIO Core lives in a venv under `.cache/`.
+
+## Build
+
+Run from the repository root. The commands are zsh- and bash-safe.
+
+One-time setup of PlatformIO Core 6.2.0:
+
+```sh
+uv venv --python 3.13.18 .cache/pio-venv
+uv pip install --python .cache/pio-venv/bin/python 'platformio==6.2.0'
+```
+
+Build all four environments:
+
+```sh
+cd firmware/cardputer
+PLATFORMIO_CORE_DIR="$PWD/../../.cache/platformio" PLATFORMIO_SETTING_ENABLE_TELEMETRY=no ../../.cache/pio-venv/bin/pio run -e cardputer -e cardputer-diag -e cardputer-tomlprobe -e cardputer-tomlprobe-charconv
+```
+
+| Environment | Purpose |
+|---|---|
+| `cardputer` (default) | the firmware |
+| `cardputer-diag` | hardware validation: SD self-test, frame-push timing, a screen showing every key event (no game) |
+| `cardputer-tomlprobe` | measurement only: also parses the adventure's TOML files at startup and shows what that cost |
+| `cardputer-tomlprobe-charconv` | the same with toml++'s `TOML_FLOAT_CHARCONV=1` |
+
+Outputs, in `firmware/cardputer/.pio/build/<environment>/` (git-ignored; never commit them):
+
+- `firmware.bin`: the **app-only image**. This is what Launcher installs.
+- `firmware.elf`, `firmware.map`: for debugging and the audit.
+- `bootloader.bin`, `partitions.bin`: only for a standalone install (below).
+- `image-check.json`: the post-build check and audit report.
+
+## What every build checks
+
+`scripts/post_build.py` runs after `firmware.bin` is written. The build fails, and the image is renamed `firmware.bin.rejected`, unless:
+
+- the image is app-only (magic 0xE9, first segment in DROM), for the ESP32-S3, with an 8 MB flash header, a correct checksum and appended SHA-256, and nothing after it (unsigned);
+- rounded up to 64 KiB it fits `custom_app_slot_budget` (0x200000, the largest Launcher app slot);
+- the link map shows no remaining callers of the ESP-IDF flash write/erase functions (all go to `src/flash_guard.cpp`);
+- the final ELF contains none of: the real flash write/erase functions, NVS init or erase, OTA writes, core-dump erase, Wi-Fi or Bluetooth start-up, SPIFFS, LittleFS or wear-levelled FAT, `Update`, `Preferences`, Matter.
+
+The same checks by hand, for any image:
+
+```sh
+cd firmware/cardputer
+python3 -I scripts/image_check.py .pio/build/cardputer/firmware.bin --map .pio/build/cardputer/firmware.map --json
+```
+
+## Reproducible builds
+
+A given commit builds to the same bytes, from any checkout path (verified on one Mac; see the research doc for the recorded digests and limits). The version string `X.Y.Z+g<commit>` is part of the image, so every commit has its own digest, and a tree with any change gets `.dirty` appended.
+
+To check, build twice from clean and compare:
+
+```sh
+cd firmware/cardputer
+rm -rf .pio/build
+PLATFORMIO_CORE_DIR="$PWD/../../.cache/platformio" PLATFORMIO_SETTING_ENABLE_TELEMETRY=no ../../.cache/pio-venv/bin/pio run -e cardputer
+shasum -a 256 .pio/build/cardputer/firmware.bin
+```
+
+## Tests
+
+Host tests of the pure C++ parts (no device, no PlatformIO):
+
+```sh
+cmake -S firmware/cardputer/host-tests -B build-fw-tests
+cmake --build build-fw-tests -j
+ctest --test-dir build-fw-tests --output-on-failure
+```
+
+Tests of the image check:
+
+```sh
+python3 -I firmware/cardputer/scripts/test_image_check.py
+```
+
+## SD card
+
+FAT32 (FAT12/16 also work; exFAT does not). Copy an adventure directory to `/tandem/adventures/<adventure>/`; the build plays `example` (`TANDEM_ADVENTURE_DIR`). Saves go to `/tandem/saves/`. Nothing outside `/tandem` is read or written. With no card, or no `adventure.toml`, the firmware shows an error screen and retries on any key.
+
+## Standalone install (owner only, never for Launcher)
+
+Under Launcher, only `firmware.bin` is used. For a standalone test on a **disposable** device, a merged image holds the bootloader, partition table (`default_8MB.csv`), `boot_app0.bin` and the app. This command only creates a file; it was not run, and writing it to a device needs the owner's approval and the validation plan's preconditions:
+
+```sh
+cd firmware/cardputer
+../../.cache/platformio/packages/tool-esptool/esptool --chip esp32s3 merge-bin --output .pio/build/cardputer/merged-standalone-NOT-FOR-LAUNCHER.bin --flash-mode qio --flash-size 8MB 0x0 .pio/build/cardputer/bootloader.bin 0x8000 .pio/build/cardputer/partitions.bin 0xe000 ../../.cache/platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin 0x10000 .pio/build/cardputer/firmware.bin
+```
+
+## Notes for changing the build
+
+- Pins live in `platformio.ini`. Change one on purpose, rebuild, and update the research doc's stack table and sizes in the same change.
+- Everything compiles as the framework's C++20 (`gnu++2a`). Forcing `-std=gnu++17` links Matter, Bluetooth and Wi-Fi (+581 KB); see the research doc.
+- `-D BOARD_ID=24` fixes the board. Without it M5GFX probes pins the LoRa Cap uses and writes NVS.
+- The `-Wl,--wrap` flags and `src/flash_guard.cpp` belong together. The post-build audit fails if one is missing.
+- `src/main.cpp` sets the loop task's stack to 16 KB (content loading needs more than Arduino's 8 KB), mounts the SD card with two file slots (each costs 4 KB of heap), and pushes at most about 30 frames per second.
