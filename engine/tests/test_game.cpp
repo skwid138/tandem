@@ -76,7 +76,7 @@ TEST_CASE("a missing adventure, an unknown role and a broken role file are error
   MemoryStorage empty;
   MemoryStorage saves;
   Game missing(empty, saves, Game::Options{"nowhere", ""});
-  CHECK(missing.snapshot().error == "nowhere/adventure.toml: file not found or unreadable");
+  CHECK(missing.snapshot().error == "nowhere/adventure.toml: file not found");
 
   Play unknown(miniContent(), "ghost");
   CHECK(unknown.screen() == "error");

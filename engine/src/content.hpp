@@ -4,6 +4,7 @@
 // The loader copies what it needs out of the toml++ tree and drops the tree;
 // all display strings are stored already normalized (text.hpp).
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -19,6 +20,13 @@ inline constexpr std::uint8_t kDefaultMaxLength = 24;
 inline constexpr std::uint8_t kMaxMaxLength = 32;
 inline constexpr const char* kDefaultWrongText = "Nothing happens.";
 inline constexpr int kSupportedFormat = 1;
+
+// File size limits (docs/content-format.md, "Size limits"). Storage::read
+// checks them before reading: parsing needs several times a file's size in
+// RAM, and on the device running out of memory aborts.
+inline constexpr std::size_t kMaxAdventureFileBytes = 8192;
+inline constexpr std::size_t kMaxRoleFileBytes = 24576;
+inline constexpr std::size_t kMaxWalkthroughFileBytes = 65536;
 
 struct Condition {
   enum class Kind : std::uint8_t { Flag, Item };

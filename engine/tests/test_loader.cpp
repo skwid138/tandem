@@ -104,7 +104,7 @@ TEST_CASE("a missing or unparsable file names the file") {
   Adventure adventure;
   std::string error;
   CHECK_FALSE(loadAdventure(empty, "mini", adventure, error));
-  CHECK(error == "mini/adventure.toml: file not found or unreadable");
+  CHECK(error == "mini/adventure.toml: file not found");
 
   const std::string bad = loadError("format = 1\ntitle = \"x\nid = \"y\"\n");
   CHECK(bad.rfind("mini/adventure.toml, line 2: not valid TOML", 0) == 0);
@@ -114,7 +114,7 @@ TEST_CASE("a missing or unparsable file names the file") {
   REQUIRE(loadAdventure(storage, "mini", adventure, error));
   RoleContent role;
   CHECK_FALSE(loadRole(storage, adventure, adventure.roles[0], role, error));
-  CHECK(error == "mini/solo.toml: file not found or unreadable");
+  CHECK(error == "mini/solo.toml: file not found");
 }
 
 TEST_CASE("an unknown or missing format is refused before anything else") {

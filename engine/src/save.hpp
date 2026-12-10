@@ -19,6 +19,7 @@
 // line. Flags and items are sorted identifiers; an empty list is the bare
 // key ("flags").
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -27,6 +28,10 @@
 #include "tandem/storage.hpp"
 
 namespace tandem::detail {
+
+// A save record is a few hundred bytes; anything bigger is not one of ours,
+// and reading it would only cost RAM. The encoder never writes more.
+inline constexpr std::size_t kMaxSaveRecordBytes = 4096;
 
 std::uint32_t crc32(std::string_view data);
 

@@ -338,28 +338,35 @@ TEST_CASE("flaky reads at start fall back to the other slot or a fresh start") {
     REQUIRE(slots.save(stepState(1)));
     REQUIRE(slots.save(stepState(2)));  // slot 1 is newest
   }
-  using Filter = std::function<std::optional<std::string>(const std::string&, const std::optional<std::string>&)>;
-  const Filter truncateNewest = [](const std::string& p, const std::optional<std::string>& d) {
-    return p == kSlot1 && d ? std::optional<std::string>(d->substr(0, d->size() / 2)) : d;
+  using tandem::ReadResult;
+  using tandem::test::okRead;
+  using tandem::test::statusRead;
+  using Filter = std::function<ReadResult(const std::string&, const ReadResult&)>;
+  const Filter truncateNewest = [](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 && d.ok() ? okRead(d.data.substr(0, d.data.size() / 2)) : d;
   };
-  const Filter corruptNewest = [](const std::string& p, const std::optional<std::string>& d) {
-    if (p != kSlot1 || !d) {
+  const Filter corruptNewest = [](const std::string& p, const ReadResult& d) {
+    if (p != kSlot1 || !d.ok()) {
       return d;
     }
-    std::string bad = *d;
+    std::string bad = d.data;
     bad[bad.size() / 2] = static_cast<char>(bad[bad.size() / 2] ^ 0x20);
-    return std::optional<std::string>(bad);
+    return okRead(bad);
   };
-  const Filter garbageNewest = [](const std::string& p, const std::optional<std::string>& d) {
-    return p == kSlot1 ? std::optional<std::string>(std::string(300, '\xA5')) : d;
+  const Filter garbageNewest = [](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 ? okRead(std::string(300, '\xA5')) : d;
   };
-  const Filter missingNewest = [](const std::string& p, const std::optional<std::string>& d) {
-    return p == kSlot1 ? std::nullopt : d;
+  const Filter missingNewest = [](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 ? statusRead(ReadResult::Status::Missing) : d;
   };
-  const Filter garbageBoth = [](const std::string&, const std::optional<std::string>&) {
-    return std::optional<std::string>("tandem-save 1\nseq 9\n");
+  const Filter failedNewest = [](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 ? statusRead(ReadResult::Status::Failed) : d;
   };
-  for (const Filter& f : {truncateNewest, corruptNewest, garbageNewest, missingNewest}) {
+  const Filter tooLargeNewest = [](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 ? statusRead(ReadResult::Status::TooLarge) : d;
+  };
+  const Filter garbageBoth = [](const std::string&, const ReadResult&) { return okRead("tandem-save 1\nseq 9\n"); };
+  for (const Filter& f : {truncateNewest, corruptNewest, garbageNewest, missingNewest, failedNewest, tooLargeNewest}) {
     FaultyStorage storage(card);
     storage.readFilter = f;
     SaveSlots slots(storage);
@@ -372,6 +379,32 @@ TEST_CASE("flaky reads at start fall back to the other slot or a fresh start") {
   SaveSlots slots(storage);
   PortableState loaded;
   CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unreadable);
+  // A slot that exists but can't be read, or is oversized, still counts as
+  // a save file that existed.
+  for (ReadResult::Status status : {ReadResult::Status::Failed, ReadResult::Status::TooLarge}) {
+    FaultyStorage s2(card);
+    s2.readFilter = [status](const std::string&, const ReadResult&) { return statusRead(status); };
+    SaveSlots slots2(s2);
+    CHECK(slots2.open("mini", "solo", loaded) == SaveSlots::Found::Unreadable);
+  }
+}
+
+TEST_CASE("slot reads are capped at the record limit, and save never writes more") {
+  MemoryStorage card;
+  SaveSlots slots(card);
+  PortableState loaded;
+  slots.open("mini", "solo", loaded);
+  CHECK(card.lastMaxBytes == kMaxSaveRecordBytes);
+  // A state too big for a record (thousands of flags) is refused, not
+  // written as a record open() couldn't read.
+  PortableState huge = stepState(1);
+  for (int i = 0; i < 600; ++i) {
+    huge.flags.push_back("flag_number_" + std::to_string(1000 + i));
+  }
+  CHECK_FALSE(slots.save(huge));
+  CHECK(card.files.empty());
+  REQUIRE(slots.save(stepState(2)));
+  CHECK(card.files.count(kSlot0) == 1);
 }
 
 TEST_CASE("reset leaves the fresh state in both slots") {

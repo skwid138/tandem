@@ -91,7 +91,7 @@ end_scene = "hall"
   SUBCASE("no walkthrough file") {
     auto storage = miniContent();
     const auto r = runWalkthrough(storage, "mini", "solo");
-    CHECK(r.message == "mini/walkthrough.toml: file not found or unreadable");
+    CHECK(r.message == "mini/walkthrough.toml: file not found");
   }
   SUBCASE("an unknown role") {
     auto storage = miniContent();

@@ -217,13 +217,14 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
   bool anyFile = false;
   SaveRecord newest;
   for (int slot = 0; slot < 2; ++slot) {
-    const std::optional<std::string> data = storage_.read(slotPath(adventureId, roleId, slot));
-    if (!data) {
+    const ReadResult data = storage_.read(slotPath(adventureId, roleId, slot), kMaxSaveRecordBytes);
+    if (data.status == ReadResult::Status::Missing) {
       continue;
     }
+    // Too large or unreadable still means a save file existed.
     anyFile = true;
     SaveRecord record;
-    if (!decodeSaveRecord(*data, adventureId, roleId, record)) {
+    if (!data.ok() || !decodeSaveRecord(data.data, adventureId, roleId, record)) {
       continue;
     }
     // Equal sequences can't come from this engine; keep slot 0 then.
@@ -245,14 +246,18 @@ bool SaveSlots::save(const PortableState& state) {
   const std::uint64_t sequence = newestSlot_ < 0 ? 1 : newestSequence_ + 1;
   const std::string path = slotPath(adventureId_, roleId_, target);
   const std::string record = encodeSaveRecord(sequence, adventureId_, roleId_, state);
+  // Never write what open() would refuse to read.
+  if (record.size() > kMaxSaveRecordBytes) {
+    return false;
+  }
   if (!storage_.write(path, record)) {
     return false;
   }
   // A write that reports success but didn't stick must not become the
   // newest known-good record: the next save would then overwrite the real
   // one.
-  const std::optional<std::string> back = storage_.read(path);
-  if (!back || *back != record) {
+  const ReadResult back = storage_.read(path, kMaxSaveRecordBytes);
+  if (!back.ok() || back.data != record) {
     return false;
   }
   newestSlot_ = target;

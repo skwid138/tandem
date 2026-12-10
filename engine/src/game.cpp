@@ -187,14 +187,15 @@ struct Game::Impl {
     enterScene(true);
   }
 
-  void resetProgress() {
+  bool resetProgress() {
     dirty = true;
     if (!roleLoaded) {
-      return;  // no role chosen, or its content failed to load: nothing to reset
+      return false;  // no role chosen, or its content failed to load: nothing to reset
     }
     state = freshState(role);
     saveFailed = !slots.reset(toPortable(role, state));
     enterScene(true);
+    return !saveFailed;
   }
 
   void persist() { saveFailed = !slots.save(toPortable(role, state)); }
@@ -864,7 +865,7 @@ void Game::tick(std::uint32_t elapsedMs) { impl_->tick(elapsedMs); }
 void Game::render(Framebuffer& frame) { impl_->render(frame); }
 bool Game::needsRender() const { return impl_->dirty; }
 void Game::reloadContent() { impl_->reload(); }
-void Game::resetProgress() { impl_->resetProgress(); }
+bool Game::resetProgress() { return impl_->resetProgress(); }
 GameSnapshot Game::snapshot() const { return impl_->snapshot(); }
 std::string Game::screenText() const { return impl_->screenText(); }
 

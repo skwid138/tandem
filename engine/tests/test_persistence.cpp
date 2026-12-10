@@ -196,7 +196,7 @@ TEST_CASE("corrupt, truncated, garbage or unreadable slots at start") {
   }
   // Save 5 is in slot 0, save 4 in slot 1.
   const std::string newest = slot(0);
-  using Filter = std::function<std::optional<std::string>(const std::string&, const std::optional<std::string>&)>;
+  using Filter = std::function<ReadResult(const std::string&, const ReadResult&)>;
   struct Case {
     const char* name;
     Filter filter;
@@ -205,30 +205,30 @@ TEST_CASE("corrupt, truncated, garbage or unreadable slots at start") {
   };
   const Case cases[] = {
       {"newest truncated",
-       [&](const std::string& p, const std::optional<std::string>& d) {
-         return p == newest && d ? std::optional<std::string>(d->substr(0, d->size() - 1)) : d;
+       [&](const std::string& p, const ReadResult& d) {
+         return p == newest && d.ok() ? okRead(d.data.substr(0, d.data.size() - 1)) : d;
        },
        4, "scene"},
       {"newest has a flipped bit",
-       [&](const std::string& p, const std::optional<std::string>& d) {
-         if (p != newest || !d) {
+       [&](const std::string& p, const ReadResult& d) {
+         if (p != newest || !d.ok()) {
            return d;
          }
-         std::string x = *d;
+         std::string x = d.data;
          x[40] = static_cast<char>(x[40] ^ 0x04);
-         return std::optional<std::string>(x);
+         return okRead(x);
        },
        4, "scene"},
       {"newest unreadable",
-       [&](const std::string& p, const std::optional<std::string>& d) { return p == newest ? std::nullopt : d; }, 4,
-       "scene"},
-      {"both garbage",
-       [&](const std::string&, const std::optional<std::string>&) {
-         return std::optional<std::string>(std::string("\x89PNG\r\n\x1a\n", 8));
+       [&](const std::string& p, const ReadResult& d) {
+         return p == newest ? statusRead(ReadResult::Status::Failed) : d;
        },
-       0, "message"},
-      {"both missing", [&](const std::string&, const std::optional<std::string>&) { return std::nullopt; }, 0,
-       "scene"},
+       4, "scene"},
+      {"both garbage",
+       [&](const std::string&, const ReadResult&) { return okRead(std::string("\x89PNG\r\n\x1a\n", 8)); }, 0,
+       "message"},
+      {"both missing", [&](const std::string&, const ReadResult&) { return statusRead(ReadResult::Status::Missing); },
+       0, "scene"},
   };
   for (const Case& c : cases) {
     CAPTURE(c.name);

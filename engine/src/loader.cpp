@@ -102,14 +102,24 @@ class Ctx {
   std::string& error_;
 };
 
-// Reads and parses one file. The returned tree is dropped by the caller as
-// soon as the model is built.
-bool readAndParse(Storage& storage, Ctx& c, std::optional<toml::parse_result>& out) {
-  std::optional<std::string> text = storage.read(c.file());
-  if (!text) {
-    return c.fail(nullptr, "", "file not found or unreadable");
+// Reads and parses one file of at most `limit` bytes (`kind` names the file
+// in the message). The returned tree is dropped by the caller as soon as the
+// model is built.
+bool readAndParse(Storage& storage, Ctx& c, std::size_t limit, const char* kind,
+                  std::optional<toml::parse_result>& out) {
+  ReadResult text = storage.read(c.file(), limit);
+  switch (text.status) {
+    case ReadResult::Status::Ok:
+      break;
+    case ReadResult::Status::Missing:
+      return c.fail(nullptr, "", "file not found");
+    case ReadResult::Status::TooLarge:
+      return c.fail(nullptr, "",
+                    "the file is larger than " + std::to_string(limit) + " bytes, the limit for " + kind);
+    case ReadResult::Status::Failed:
+      return c.fail(nullptr, "", "the file can't be read");
   }
-  out.emplace(toml::parse(std::string_view(*text)));
+  out.emplace(toml::parse(std::string_view(text.data)));
   if (!*out) {
     const toml::parse_error& e = out->error();
     return c.failAtLine(e.source().begin.line, "", "not valid TOML: " + std::string(e.description()));
@@ -490,7 +500,7 @@ bool loadAdventure(Storage& storage, const std::string& dir, Adventure& out, std
   out.dir = dir;
   Ctx c(contentPath(dir, "adventure.toml"), error);
   std::optional<toml::parse_result> parsed;
-  if (!readAndParse(storage, c, parsed)) {
+  if (!readAndParse(storage, c, kMaxAdventureFileBytes, "adventure.toml", parsed)) {
     return false;
   }
   const toml::table& root = parsed->table();
@@ -564,7 +574,7 @@ bool loadRole(Storage& storage, const Adventure& adventure, const RoleInfo& info
   out = RoleContent{};
   Ctx c(contentPath(adventure.dir, info.file), error);
   std::optional<toml::parse_result> parsed;
-  if (!readAndParse(storage, c, parsed)) {
+  if (!readAndParse(storage, c, kMaxRoleFileBytes, "a role file", parsed)) {
     return false;
   }
   const toml::table& root = parsed->table();
@@ -641,7 +651,7 @@ bool loadWalkthrough(Storage& storage, const std::string& dir, const std::string
   out = WalkthroughSpec{};
   Ctx c(contentPath(dir, "walkthrough.toml"), error);
   std::optional<toml::parse_result> parsed;
-  if (!readAndParse(storage, c, parsed)) {
+  if (!readAndParse(storage, c, kMaxWalkthroughFileBytes, "walkthrough.toml", parsed)) {
     return false;
   }
   const toml::table& root = parsed->table();
