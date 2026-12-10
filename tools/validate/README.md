@@ -64,6 +64,7 @@ JSON (default):
       "code": "ref-missing-scene",
       "file": "archivist.toml",
       "location": "scenes.reading_room.actions[2].goto",
+      "where": "scene reading_room, action 3 (\"Walk to the stacks\"), goto",
       "line": null,
       "column": null,
       "message": "goto 'stackz' does not match any scene in archivist.toml. ..."
@@ -73,12 +74,16 @@ JSON (default):
 }
 ```
 
-`location` is a path inside the file: tables by key, lists by zero-based index
-(`scenes.reading_room.actions[1].goto`). `line` and `column` are set only for TOML syntax
+`location` is a stable machine path inside the file: tables by key, lists by zero-based index
+(`scenes.reading_room.actions[1].goto`). `where` is the same place in the engine's wording, 1-based
+and with the action's label (`scene reading_room, action 2 ("Walk to the stacks"), goto`); the text
+format shows it. `line` and `column` are set only for TOML syntax
 errors (`toml-syntax`), where the file cannot be read far enough to build a path. Findings are
 sorted by file, then errors before warnings, then location.
 
-`--format text` prints the same findings grouped by file, then a one-line verdict.
+`--format text` prints the same findings grouped by file, then a one-line verdict. Control and
+other non-printable characters from the content are escaped (`\x1b`) so a report cannot drive the
+terminal; JSON is escaped by its encoding.
 
 ## Codes
 
@@ -89,20 +94,23 @@ Errors make the adventure invalid. Warnings do not.
 | `toml-syntax` | error | The file is not valid TOML (reports line and column) |
 | `file-missing` | error | `adventure.toml` is absent |
 | `file-encoding` | error | A file is not UTF-8 |
+| `file-too-large` | error | `adventure.toml` over 8,192 bytes, a role file over 24,576, or `walkthrough.toml` over 65,536 |
+| `toml-too-deep` | error | TOML nested too deeply to parse safely |
 | `file-unlisted` | warning | A `*.toml` file that no role uses |
-| `format-missing`, `format-unsupported` | error | `format` absent, or not `1` |
+| `format-missing`, `format-unsupported` | error | `format` absent, or an integer other than `1` (`1.0`, `true` and `"1"` give `field-type`) |
 | `field-missing` | error | A required field is absent |
 | `field-empty` | error | A required text field is blank |
 | `field-type` | error | A field has the wrong type |
 | `value-out-of-range` | error | `text_speed < 0`, or `max_length` outside 1 to 32 |
-| `unknown-key` | warning | An unrecognised key, with a "did you mean" hint (catches `show-if`) |
+| `unknown-key` | error | An unrecognised key, with a "did you mean" hint (catches `show-if`). The reserved `image` key is exempt |
 | `id-invalid` | error | An identifier is not `[a-z][a-z0-9_]*` |
-| `length-exceeded` | error | Item name over 30, scene title over 38, or action label over 36 characters |
+| `length-exceeded` | error | Over the limit, measured after the character conversions: adventure title 38, role name 30, role description 160, scene title 38, action label 36, prompt 120, item name 30 |
+| `adventure-id-example` | warning | The id `example` outside a `content/example` directory (saves are keyed by id) |
 | `role-duplicate` | error | Two roles share an id |
-| `role-file-path` | error | A role `file` is not a plain file name next to `adventure.toml` |
+| `role-file-path` | error | A role `file` breaks the engine's rule: no `/`, `\`, `:`, no leading `.`, printable ASCII, not too long, not `adventure.toml` or `walkthrough.toml` |
 | `role-file-missing` | error | A role's file does not exist |
 | `ref-missing-scene` | error | `start`, `goto`, `clue` or `end_scene` names a scene that does not exist |
-| `ref-missing-item` | error | `take`, `give`, `has:` or a walkthrough `items` entry names an undeclared item |
+| `ref-missing-item` | error | `take`, `give`, `has:`, an item `clue` or a walkthrough `items` entry names an undeclared item |
 | `ref-missing-role` | error | A `clue` or walkthrough section names an unknown role |
 | `condition-invalid` | error | A `show_if` entry is not `flag`, `!flag`, `has:item` or `!has:item` |
 | `flag-never-set` | error | A condition or walkthrough `flags` entry uses a flag no action sets |
@@ -118,20 +126,23 @@ Errors make the adventure invalid. Warnings do not.
 | `answers-without-prompt` | error | `answers` without a `prompt` |
 | `prompt-field-without-prompt` | warning | `max_length`, `wrong_text` or `clue` without a `prompt` |
 | `answer-empty` | error | An answer that is blank |
-| `answer-not-typeable` | error | An answer with a non-ASCII character (answers are not converted) |
-| `answer-exceeds-max-length` | error | An answer longer (spaces removed) than `max_length` (default 24) |
-| `clue-format` | error | `clue` is not `"role_id:scene_id"` |
-| `clue-answer-not-found` | error | The clue scene never shows any accepted answer |
+| `answer-not-typeable` | error | An answer with anything but printable ASCII; the only whitespace allowed is U+0020 (the message names the code point) |
+| `action-no-feedback` | warning | An action with neither `text` nor `goto` (for a prompt: its success branch) |
+| `answer-exceeds-max-length` | error | An answer longer (spaces removed) than `max_length` (default 24), or over the 32-character input line with its spaces |
+| `clue-format` | error | `clue` is neither `"role_id:scene_id"` nor `"role_id:item:item_id"` |
+| `clue-answer-not-found` | error | The clue's scene (text, details, action texts) or item (name, description) never shows any accepted answer |
 | `clue-same-role` | warning | A clue points into the asking role itself |
 | `char-not-displayable` | warning | A displayed string has a character outside printable ASCII after the spec's conversions; names the character and where |
 | `image-not-supported` | warning | `image` is reserved and not displayed yet |
 | `walkthrough-role-missing` | warning | A role has no walkthrough section |
 | `walkthrough-no-steps` | warning | A walkthrough `steps` list is empty |
-| `walkthrough-label-missing` | error | A `choose` label matches no action in the role |
+| `walkthrough-label-missing` | error | A `choose` or `hidden` label matches no action in the role (labels are compared after the character conversions) |
 | `walkthrough-answer-missing` | error | A step chooses a prompt action without an `answer` |
 | `walkthrough-answer-unexpected` | error | A step gives an `answer` to an action that has no prompt |
-| `walkthrough-answer-too-long` | warning | A step's answer cannot be typed within `max_length` |
-| `walkthrough-end-not-ending` | warning | `end_scene` is not marked `ending = true` |
+| `walkthrough-step-form` | error | A step is not `{choose}`, `{choose, answer}`, `{choose, answer, wrong = true}` or `{hidden}` |
+| `walkthrough-answer-not-typeable` | error | A step's answer is not printable ASCII |
+| `walkthrough-answer-too-long` | error | A step's answer cannot be typed within `max_length` (spaces do not count) or the 32-character line |
+| `walkthrough-end-not-ending` | error | `end_scene` is not an ending |
 
 ## Decisions where the spec is silent
 
@@ -156,5 +167,12 @@ Errors make the adventure invalid. Warnings do not.
   appears exactly on prompt actions, and that `end_scene`, `flags` and `items` refer to things that
   exist. If a label is shared by a prompt and a non-prompt action, the answer check is skipped.
   `steps` and `end_scene` are required for each walkthrough role.
+- **`hidden` labels must exist.** A `hidden` step passes in the engine when no visible action has
+  the label, so a typo would pass for the wrong reason; the validator requires the label to exist
+  somewhere in the role.
+- **A scene called `item`:** `"role:item"` has two parts, so it is a scene clue for a scene named
+  `item`; only the three-part form is an item clue.
+- **Example id:** the warning is skipped only when the directory is named `example` inside a
+  directory named `content`.
 - **Extras beyond the spec's list:** `scene-dead-end`, `file-unlisted`, `clue-same-role`,
-  `walkthrough-*` warnings, and `show_if` on a scene is reported as an unknown key.
+  `walkthrough-*` checks, and `show_if` on a scene is reported as an unknown key.

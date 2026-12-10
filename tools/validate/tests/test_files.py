@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from tandem_validate.validator import validate
 
 from .fixtures import build, has
@@ -56,11 +58,26 @@ def test_role_file_without_scenes(tmp_path: Path) -> None:
     assert has(findings, "error", "ref-missing-scene", "roles[1].start")
 
 
-def test_booleans_are_not_accepted_as_format_number(tmp_path: Path) -> None:
+@pytest.mark.parametrize("value", ["true", "1.0", '"1"'])
+def test_format_must_be_an_integer(tmp_path: Path, value: str) -> None:
     root = build(tmp_path)
     text = (root / "adventure.toml").read_text(encoding="utf-8")
-    (root / "adventure.toml").write_text(text.replace("format = 1", "format = true"))
-    assert has(validate(root), "error", "format-unsupported")
+    (root / "adventure.toml").write_text(text.replace("format = 1", f"format = {value}"))
+    assert has(validate(root), "error", "field-type", "format")
+
+
+def test_unknown_key_is_an_error_with_suggestion(tmp_path: Path) -> None:
+    root = build(tmp_path, alpha=('show_if = ["!opened"]', 'show-if = ["!opened"]'))
+    findings = validate(root)
+    (f,) = [f for f in findings if f.code == "unknown-key"]
+    assert f.severity == "error" and "show_if" in f.message
+
+
+def test_image_key_stays_a_warning(tmp_path: Path) -> None:
+    root = build(tmp_path, alpha=('title = "Hall"', 'title = "Hall"\nimage = "images/a.bmp"'))
+    findings = validate(root)
+    assert has(findings, "warning", "image-not-supported")
+    assert not has(findings, "error", "unknown-key")
 
 
 def test_unparseable_role_file_does_not_cascade(tmp_path: Path) -> None:

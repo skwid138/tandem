@@ -60,7 +60,16 @@ def test_invalid_adventure_exits_one_with_finding_shape(
     doc = json.loads(capsys.readouterr().out)
     assert doc["valid"] is False
     (finding,) = doc["errors"]
-    assert set(finding) == {"severity", "code", "file", "location", "line", "column", "message"}
+    assert set(finding) == {
+        "severity",
+        "code",
+        "file",
+        "location",
+        "where",
+        "line",
+        "column",
+        "message",
+    }
     assert finding["severity"] == "error"
     assert finding["code"] == "ref-missing-item"
     assert finding["file"] == "alpha.toml"
@@ -86,7 +95,8 @@ def test_text_format_groups_by_file(tmp_path: Path, capsys: pytest.CaptureFixtur
     lines = out.splitlines()
     assert "alpha.toml" in lines
     assert any(
-        "ref-missing-item" in line and "scenes.hall.actions[0].give[0]" in line for line in lines
+        "ref-missing-item" in line and 'scene hall, action 1 ("Try the lock"), give entry 1' in line
+        for line in lines
     )
     assert "INVALID: 1 error(s)," in out
     assert "not playtesting" in out

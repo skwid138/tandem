@@ -5,11 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 from . import rules
-from .model import Action, Detail, Scene
+from .model import Action, Detail, Scene, parse_clue
 from .reader import Reader, join
 
 DEFAULT_MAX_LENGTH = 24
 MAX_MAX_LENGTH = 32
+# The input line holds at most this many characters in total, spaces included.
+INPUT_LINE_LIMIT = 32
+PROMPT_LIMIT = 120
 
 ITEM_NAME_LIMIT = 30
 SCENE_TITLE_LIMIT = 38
@@ -40,10 +43,11 @@ _PROMPT_ONLY = ("answers", "max_length", "wrong_text", "clue")
 
 def parse_role_file(
     data: dict[str, Any], file: str, reader: Reader
-) -> tuple[dict[str, str], dict[str, Scene]]:
-    """Returns (items: id -> location, scenes: id -> Scene)."""
+) -> tuple[dict[str, str], dict[str, Scene], dict[str, list[str]]]:
+    """Returns (items: id -> location, scenes: id -> Scene, item id -> readable texts)."""
     reader.check_keys(data, _ROLE_KEYS, "")
     items: dict[str, str] = {}
+    item_texts: dict[str, list[str]] = {}
     scenes: dict[str, Scene] = {}
 
     items_table = reader.table(data, "items", "", required=False)
@@ -55,9 +59,10 @@ def parse_role_file(
             reader.error("field-type", where, f"'{item_id}' must be a table [items.{item_id}].")
             continue
         reader.check_keys(item, _ITEM_KEYS, where)
-        reader.string(item, "name", where, required=True, max_len=ITEM_NAME_LIMIT)
-        reader.string(item, "description", where, required=True)
+        name = reader.string(item, "name", where, required=True, max_len=ITEM_NAME_LIMIT)
+        description = reader.string(item, "description", where, required=True)
         items[item_id] = where
+        item_texts[item_id] = [name or "", description or ""]
 
     scenes_table = reader.table(data, "scenes", "", required=True)
     for scene_id, scene in (scenes_table or {}).items():
@@ -68,7 +73,7 @@ def parse_role_file(
             reader.error("field-type", where, f"'{scene_id}' must be a table [scenes.{scene_id}].")
             continue
         scenes[scene_id] = _parse_scene(scene_id, scene, where, reader)
-    return items, scenes
+    return items, scenes, item_texts
 
 
 def _parse_scene(scene_id: str, scene: dict[str, Any], where: str, reader: Reader) -> Scene:
@@ -137,7 +142,7 @@ def _parse_action(action: dict[str, Any], where: str, reader: Reader) -> Action:
     max_length = DEFAULT_MAX_LENGTH
     clue: str | None = None
     if is_prompt:
-        reader.string(action, "prompt", where, required=True)
+        reader.string(action, "prompt", where, required=True, max_len=PROMPT_LIMIT)
         reader.string(action, "wrong_text", where)
         answers = _parse_answers(action, where, reader)
         given = reader.integer(action, "max_length", where, minimum=1, maximum=MAX_MAX_LENGTH)
@@ -163,6 +168,14 @@ def _parse_action(action: dict[str, Any], where: str, reader: Reader) -> Action:
                     join(where, key),
                     f"'{key}' is ignored because this action has no 'prompt'.",
                 )
+    if not text.strip() and goto is None:
+        reader.warn(
+            "action-no-feedback",
+            where,
+            f"Choosing '{label}' shows nothing and goes nowhere, so it seems to do nothing"
+            f"{' (even when the answer is right)' if is_prompt else ''}. "
+            "Give it a 'text' or a 'goto'.",
+        )
     return Action(
         where, label, conditions, text, is_prompt, answers, max_length, clue, goto,
         set_flags, clear_flags, take, give,
@@ -190,13 +203,14 @@ def _parse_answers(action: dict[str, Any], where: str, reader: Reader) -> list[s
         if not rules.normalize_answer(answer):
             reader.error("answer-empty", slot, "This answer is empty once spaces are removed.")
             continue
-        bad = [c for c in answer if not (" " <= c <= "~" or c.isspace())]
+        bad = [c for c in answer if not " " <= c <= "~"]
         if bad:
             reader.error(
                 "answer-not-typeable",
                 slot,
                 f"The answer contains {rules.describe_char(bad[0])}, which cannot be typed on "
-                "the device keyboard. Use plain ASCII (answers are not converted).",
+                "the device keyboard. Use printable ASCII; the only whitespace allowed is an "
+                "ordinary space (answers are not converted like displayed text).",
             )
             continue
         out.append(answer)
@@ -206,6 +220,14 @@ def _parse_answers(action: dict[str, Any], where: str, reader: Reader) -> list[s
 def _check_answer_lengths(answers: list[str], max_length: int, where: str, reader: Reader) -> None:
     for i, answer in enumerate(answers):
         typed = len(rules.normalize_answer(answer))
+        if len(answer) > INPUT_LINE_LIMIT:
+            reader.error(
+                "answer-exceeds-max-length",
+                join(join(where, "answers"), i),
+                f"The answer is {len(answer)} characters with its spaces, but the input line "
+                f"holds at most {INPUT_LINE_LIMIT}. Shorten the answer.",
+            )
+            continue
         if typed > max_length:
             reader.error(
                 "answer-exceeds-max-length",
@@ -217,26 +239,27 @@ def _check_answer_lengths(answers: list[str], max_length: int, where: str, reade
 
 
 def _check_clue_format(clue: str, where: str, reader: Reader) -> None:
-    role_id, sep, scene_id = clue.partition(":")
-    if not sep or not rules.is_identifier(role_id) or not rules.is_identifier(scene_id):
+    if parse_clue(clue) is None:
         reader.error(
             "clue-format",
             where,
-            f"The clue '{clue}' must look like \"role_id:scene_id\", for example "
-            '"gardener:greenhouse".',
+            f"The clue '{clue}' must look like \"role_id:scene_id\" (for example "
+            '"gardener:greenhouse") or "role_id:item:item_id" (for example '
+            '"archivist:item:note").',
         )
 
 
 def _check_duplicate_labels(scene: Scene, reader: Reader) -> None:
     seen: dict[str, int] = {}
     for i, action in enumerate(scene.actions):
-        if action.label in seen:
+        key = rules.displayed(action.label)
+        if key in seen:
             reader.warn(
                 "label-duplicate",
                 join(action.location, "label"),
                 f"Scene '{scene.id}' already has an action labelled '{action.label}' "
-                f"(actions[{seen[action.label]}]). Walkthroughs pick actions by label, so "
-                "give them different labels.",
+                f"(actions[{seen[key]}]), once converted to the text shown on screen. "
+                "Walkthroughs pick actions by label, so give them different labels.",
             )
         else:
-            seen[action.label] = i
+            seen[key] = i
