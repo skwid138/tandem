@@ -1,6 +1,6 @@
 # Content format, version 1
 
-An **adventure** is a directory of [TOML](https://toml.io/en/v1.0.0) files. You can write and revise one without touching C++: the engine reads the files on the desktop and from the SD card, and `tools/validate` checks them. [`content/example/`](../content/example/) is a complete working adventure. Use it as the reference.
+An **adventure** is a directory of [TOML](https://toml.io/en/v1.0.0) files. You can write and revise one without touching C++: the engine reads the files on the desktop and from the SD card, and `tools/validate` checks them. [`content/example/`](../content/example/) is a complete working adventure. Use it as the reference. [`content/lighthouse/`](../content/lighthouse/) is a smaller one whose answers the players work out together (see [Derived answers](#derived-answers)).
 
 Version 1 is deliberately small: text, choices, typed answers, flags and an inventory. Images are reserved (see [Not yet supported](#not-yet-supported)).
 
@@ -115,12 +115,33 @@ give = ["brass_key"]
 
 **Wrong answers** show `wrong_text` and change nothing. Players can try again as often as they like.
 
-**`clue`** documents the co-op link: where in another role the answer is found. Pointing at the same role is reported as a warning. It takes one of two forms:
+**`clue`** documents the co-op link: where in another role the answer is written, to be read out. Pointing at the same role is reported as a warning. It takes one of two forms:
 
 - `"<role>:<scene>"`: the answer is in that scene, in its `text`, its `details` or its actions' `text`.
 - `"<role>:item:<item>"`: the answer is in that item's `name` or `description`, for example a note the other player carries.
 
-The validator checks that the answer actually appears there; with several accepted answers, one appearing is enough. It removes everything except letters and digits from those texts and from the answer, ignores case, and looks for the answer as a substring. So a greenhouse that says "4, 1, 2, 7" satisfies the answer `4127`.
+The validator checks that the answer actually appears there; with several accepted answers, one appearing is enough. It removes everything except letters and digits from those texts and from the answer, ignores case, and looks for the answer as a substring. So a greenhouse that says "4, 1, 2, 7" satisfies the answer `4127`. If the players have to work the answer out rather than read it, use `derived_from` instead.
+
+### Derived answers
+
+The engine only compares what the player types with `answers`. The players do the reasoning, so a puzzle whose answer is worked out rather than read already plays: arithmetic, a cipher, unscrambling, a deduction, or combining what both players see. Only the `clue` check expects the answer to be written somewhere. For such a prompt, name the places the players combine with `derived_from` instead:
+
+```toml
+[[scenes.stairs.actions]]
+label = "Try the number wheels"
+prompt = "Two number wheels. Enter two digits."
+answers = ["32"]                                # the 25 steps here plus the 7 bells the Pilot hears
+max_length = 2
+derived_from = ["keeper:stairs", "pilot:deck"]  # optional: where the pieces are found
+```
+
+- **Form.** A list of one or more places, each written like a `clue`: `"<role>:<scene>"` or `"<role>:item:<item>"`. A place may be in either role, including the asking player's own (here, the steps the Keeper counts). The order doesn't matter.
+- **Either `clue` or `derived_from`.** A prompt can't have both; that is an error.
+- **What is checked.** Each place must be well formed and name a role of the adventure (the validator and the engine) and a scene or item that exists (the validator, which reads every role file). Nothing looks for the answer there. Nothing can check that the answer can really be worked out from those places, or that the reasoning is fair: the walkthrough proves only that the engine accepts the answer, and only a playtest shows that players find it.
+- **Warning.** If every place is in the asking player's own role, the validator warns: the answer then needs nothing from the other player.
+- **No effect on play.** Like `clue`, `derived_from` is documentation that the validator checks. Without a `prompt` it is ignored, and the validator warns.
+
+There is no arithmetic, cipher or expression in the format itself. Work the answer out while writing, and put the result in `answers`. [`content/lighthouse/`](../content/lighthouse/) has one arithmetic answer and one shift cipher, each combining both roles.
 
 ## Conditions
 
@@ -228,9 +249,9 @@ The steps run in order, in the scene the player is in at that point:
 
 | Check | What it tells you | Where |
 |---|---|---|
-| **Structural validation** | Files parse; required fields exist; references resolve (scenes, items, `start`, `goto`, `clue`); identifiers and lengths are valid; characters are displayable; every scene can be reached; each role has an ending; flags in conditions are set somewhere; clue answers appear where `clue` says | `tools/validate` (Python) |
+| **Structural validation** | Files parse; required fields exist; references resolve (scenes, items, `start`, `goto`, `clue`, `derived_from`); identifiers and lengths are valid; characters are displayable; every scene can be reached; each role has an ending; flags in conditions are set somewhere; clue answers appear where `clue` says. Not whether a derived answer can be worked out | `tools/validate` (Python) |
 | **Deterministic progression** | The walkthrough reaches each role's ending, with the engine's real rules | the headless runner, in the automated tests |
-| **Human playtesting** | Whether the puzzles are fair, clear and fun, the clues are findable and the pacing works | two people, ideally strangers to the solution |
+| **Human playtesting** | Whether the puzzles are fair, clear and fun, the clues are findable, derived answers can be worked out, and the pacing works | two people, ideally strangers to the solution |
 
 The first two catch mistakes. Only the third tells you whether the game is good.
 
