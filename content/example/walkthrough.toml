@@ -1,0 +1,29 @@
+# The example's solution, played through the real engine by the automated
+# tests. In a real game the answers come from the other player; here they are
+# written down so a broken edit fails the test.
+
+[roles.archivist]
+steps = [
+  { choose = "Walk to the stacks" },
+  { choose = "Open the botany book" },
+  { choose = "Return to the reading room" },
+  { choose = "Try the cabinet dials", answer = "1234" },
+  { choose = "Try the cabinet dials", answer = "4127" },
+  { choose = "Unlock the desk drawer" },
+]
+end_scene = "drawer"
+flags = ["cabinet_open", "read_botany"]
+items = ["note"]
+
+[roles.gardener]
+steps = [
+  { choose = "Take the watering can" },
+  { choose = "Turn the letter wheels", answer = "rose" },
+  { choose = "Turn the letter wheels", answer = "fern" },
+  { choose = "Enter the greenhouse" },
+  { choose = "Water the first tray" },
+  { choose = "Water the third tray" },
+]
+end_scene = "bloom"
+flags = ["greenhouse_open"]
+items = ["watering_can"]

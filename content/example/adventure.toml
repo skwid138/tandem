@@ -1,0 +1,22 @@
+# The reference example adventure: neutral placeholder content.
+# Two players, two places, one cooperative puzzle: each player holds
+# information the other needs. See docs/content-format.md.
+
+format = 1
+id = "example"
+title = "The Two Keys"
+text_speed = 60
+
+[[roles]]
+id = "archivist"
+name = "The Archivist"
+description = "Keeper of a quiet library and a cabinet that will not open."
+start = "reading_room"
+file = "archivist.toml"
+
+[[roles]]
+id = "gardener"
+name = "The Gardener"
+description = "Tender of a greenhouse whose door has been locked with a word."
+start = "potting_shed"
+file = "gardener.toml"

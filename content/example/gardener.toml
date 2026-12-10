@@ -1,0 +1,83 @@
+# The Gardener's world. Placeholder content.
+#
+# Needs from the Archivist: the lock word (the botany book) and which tray
+# to water (the note in the cabinet).
+# Gives to the Archivist: the cabinet code (the tray numbers).
+
+[items.watering_can]
+name = "Watering can"
+description = "Dented tin, still half full."
+
+[scenes.potting_shed]
+title = "Potting Shed"
+text = """
+Clay pots line the shelves and a watering can hangs by the door. A glass
+door leads to the greenhouse, held shut by a lock with four letter wheels.
+"""
+
+[[scenes.potting_shed.details]]
+show_if = ["greenhouse_open"]
+text = "The greenhouse door stands open."
+
+[[scenes.potting_shed.actions]]
+label = "Take the watering can"
+show_if = ["!has:watering_can"]
+text = "You lift the can from its hook."
+give = ["watering_can"]
+
+[[scenes.potting_shed.actions]]
+label = "Turn the letter wheels"
+show_if = ["!greenhouse_open"]
+prompt = "Four letter wheels. Enter a word."
+answers = ["FERN"]
+max_length = 4
+clue = "archivist:stacks"
+wrong_text = "The wheels spin back. The door stays shut."
+text = "The lock falls open with a soft click."
+set = ["greenhouse_open"]
+
+[[scenes.potting_shed.actions]]
+label = "Enter the greenhouse"
+show_if = ["greenhouse_open"]
+goto = "greenhouse"
+
+[scenes.greenhouse]
+title = "Greenhouse"
+text = """
+Warm, wet air. Four seed trays sit in a row, each with a number chalked
+on its rim. Left to right they read: 4, 1, 2, 7.
+"""
+
+[[scenes.greenhouse.actions]]
+label = "Water the first tray"
+show_if = ["has:watering_can"]
+text = "The soil darkens. Nothing else happens."
+
+[[scenes.greenhouse.actions]]
+label = "Water the second tray"
+show_if = ["has:watering_can"]
+text = "The soil darkens. Nothing else happens."
+
+[[scenes.greenhouse.actions]]
+label = "Water the third tray"
+show_if = ["has:watering_can"]
+goto = "bloom"
+
+[[scenes.greenhouse.actions]]
+label = "Water the fourth tray"
+show_if = ["has:watering_can"]
+text = "The soil darkens. Nothing else happens."
+
+[[scenes.greenhouse.actions]]
+label = "Return to the shed"
+goto = "potting_shed"
+
+[scenes.bloom]
+title = "First Light"
+ending = true
+text = """
+Water soaks into the third tray. For a moment, nothing. Then a single
+green shoot unfurls, and another, until the tray is full of tiny leaves.
+
+The Gardener's story ends here.
+"""

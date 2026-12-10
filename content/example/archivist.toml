@@ -1,0 +1,86 @@
+# The Archivist's world. Placeholder content.
+#
+# Needs from the Gardener: the cabinet code (the greenhouse tray numbers).
+# Gives to the Gardener: the lock word (the botany book) and which tray to
+# water (the note in the cabinet).
+
+[items.brass_key]
+name = "Brass key"
+description = "Small and cold, stamped with a leaf."
+
+[items.note]
+name = "Folded note"
+description = "In neat green ink: Water only the third tray. The others are resting."
+
+[scenes.reading_room]
+title = "Reading Room"
+text = """
+Lamplight pools on a long oak table. Against the wall stands a cabinet
+with four brass dials, each painted with a tiny green leaf.
+
+Beneath the table, a small desk drawer has a brass keyhole.
+"""
+
+[[scenes.reading_room.details]]
+show_if = ["cabinet_open"]
+text = "The cabinet stands open and empty."
+
+[[scenes.reading_room.actions]]
+label = "Try the cabinet dials"
+show_if = ["!cabinet_open"]
+prompt = "Four dials. Enter four digits."
+answers = ["4127"]
+max_length = 4
+clue = "gardener:greenhouse"
+wrong_text = "The dials click, but the door holds."
+text = """
+The last dial clicks into place and the door swings open. Inside lie
+a brass key and a folded note.
+"""
+set = ["cabinet_open"]
+give = ["brass_key", "note"]
+
+[[scenes.reading_room.actions]]
+label = "Unlock the desk drawer"
+show_if = ["has:brass_key"]
+take = ["brass_key"]
+goto = "drawer"
+
+[[scenes.reading_room.actions]]
+label = "Walk to the stacks"
+goto = "stacks"
+
+[scenes.stacks]
+title = "The Stacks"
+text = """
+Shelves rise into shadow. One book has been left out, its spine
+stamped with a leaf: A Field Guide to Ferns.
+"""
+
+[[scenes.stacks.details]]
+show_if = ["read_botany"]
+text = "The book lies open at the pressed leaf."
+
+[[scenes.stacks.actions]]
+label = "Open the botany book"
+text = """
+A pressed leaf marks one page. In the margin, someone has written the
+same word four times: FERN, FERN, FERN, FERN.
+"""
+set = ["read_botany"]
+
+[[scenes.stacks.actions]]
+label = "Return to the reading room"
+goto = "reading_room"
+
+[scenes.drawer]
+title = "The Drawer"
+ending = true
+text = """
+The key turns. Inside the drawer is a seed packet, labelled in your
+own handwriting.
+
+You know exactly where it belongs.
+
+The Archivist's story ends here.
+"""
