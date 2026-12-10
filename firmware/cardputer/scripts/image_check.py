@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Checks the Cardputer app image and audits the link map for flash writers.
+
+Used by post_build.py after every build, and runnable by hand:
+
+    python3 -I scripts/image_check.py .pio/build/cardputer/firmware.bin \
+        [--map .pio/build/cardputer/firmware.map] \
+        [--nm-output nm.txt] [--budget 0x200000] [--json]
+
+where nm.txt is `xtensa-esp32s3-elf-nm firmware.elf` output.
+
+Exit 0 if every check passes, 1 if one fails, 2 on usage errors.
+
+Image checks (ESP-IDF v5.5 app image format, esp_image_format.h and
+esp_app_desc.h):
+- app-only: magic 0xE9 at offset 0 and the first segment loads into DROM, so
+  it is not a bootloader or a merged image (no partition table at 0x8000);
+- chip ESP32-S3 (chip id 9), 8 MB flash size in the header;
+- the checksum byte and the appended SHA-256 are right;
+- nothing follows the hash (no secure-boot signature block);
+- the app descriptor's magic is present;
+- the image, rounded up to 64 KiB, fits the app slot budget.
+
+Map audit (needs a map linked with -Wl,--cref): the guarded flash write and
+erase functions must have no callers left (every call goes to the __wrap_
+stubs), and the stubs must be linked. Other flash-writing or radio functions
+that the inputs reference are listed for the record.
+
+ELF audit (needs nm output for the final ELF): none of FORBIDDEN_LINKED may be
+in the image (the real flash write/erase API, Wi-Fi, Bluetooth and Matter
+start-up, flash filesystems, OTA writes). Watched functions that are linked are
+listed for the record, not failed: being linked is not being called.
+"""
+
+import argparse
+import hashlib
+import json
+import re
+import struct
+import sys
+
+ESP_IMAGE_MAGIC = 0xE9
+APP_DESC_MAGIC = 0xABCD5432
+CHIP_ID_ESP32S3 = 9
+FLASH_SIZE_8MB = 3  # high nibble of header byte 3: 0=1MB, 1=2MB, 2=4MB, 3=8MB, 4=16MB
+SLOT_ALIGN = 0x10000
+# ESP32-S3 DROM (flash-mapped data) window; an app's first segment is its
+# rodata with the app descriptor, a bootloader's is RAM.
+DROM_LOW, DROM_HIGH = 0x3C000000, 0x3E000000
+
+GUARDED = [
+    "esp_flash_write",
+    "esp_flash_write_encrypted",
+    "esp_flash_erase_region",
+    "esp_flash_erase_chip",
+    "esp_partition_write",
+    "esp_partition_write_raw",
+    "esp_partition_erase_range",
+    "nvs_flash_init",
+]
+
+# Reported if present. Patterns match whole symbol names.
+WATCHED = [
+    r"esp_ota_\w+",
+    r"nvs_flash_\w+",
+    r"nvs_set_\w+",
+    r"nvs_erase_\w+",
+    r"nvs_commit",
+    r"bootloader_flash_(write|erase_\w+)",
+    r"esp_rom_spiflash_(write\w*|erase_\w+)",
+    r"esp_flash_set_(chip_write_protect|protected_region)",
+    r"esp_flash_write_protect_crypt_cnt",
+    r"esp_core_dump_image_erase",
+    r"esp_vfs_spiffs_register|esp_spiffs_format",
+    r"esp_vfs_littlefs_register|esp_littlefs_format",
+    r"esp_vfs_fat_spiflash_mount\w*|wl_mount",
+    r"esp_wifi_init|esp_wifi_start",
+    r"esp_bt_controller_init|esp_bt_controller_enable|esp_bluedroid_init|nimble_port_init",
+    r"_ZN\w*UpdateClass\w*",
+    r"_ZN\w*Preferences\w*",
+    r"_ZN\w*LittleFSFS\w*|_ZN\w*SPIFFSFS\w*",
+]
+
+# Must not be in the final image at all.
+FORBIDDEN_LINKED = [
+    r"esp_flash_write",
+    r"esp_flash_write_encrypted",
+    r"esp_flash_erase_region",
+    r"esp_flash_erase_chip",
+    r"esp_partition_write",
+    r"esp_partition_write_raw",
+    r"esp_partition_erase_range",
+    r"nvs_flash_init",
+    r"nvs_flash_erase\w*",
+    r"esp_ota_(begin|write\w*|end|set_boot_partition|erase_last_boot_app_partition)",
+    r"esp_core_dump_image_erase",
+    r"esp_wifi_init|esp_wifi_start",
+    r"esp_bt_controller_(init|enable)|esp_bluedroid_(init|enable)|nimble_port_init",
+    r"esp_vfs_spiffs_register|esp_spiffs_format",
+    r"esp_vfs_littlefs_register|esp_littlefs_format",
+    r"esp_vfs_fat_spiflash_mount\w*|wl_mount",
+    r"\w*UpdateClass\w*",
+    r"\w*Preferences\w*",
+    r"\w*esp_matter\w*",
+    r"_ZN4chip\w*",
+]
+
+
+def check_image(data, budget):
+    """Returns (facts, failures) for an app image's bytes."""
+    facts, failures = {}, []
+
+    def fail(msg):
+        failures.append(msg)
+
+    if len(data) < 24 + 8:
+        fail("image too short")
+        return facts, failures
+    magic, segments, spi_mode, spi_size_freq, entry = struct.unpack_from("<BBBBI", data, 0)
+    chip_id, min_rev = struct.unpack_from("<HB", data, 12)
+    hash_appended = data[23]
+    facts.update(
+        size=len(data),
+        segments=segments,
+        entry=hex(entry),
+        chip_id=chip_id,
+        flash_size_code=spi_size_freq >> 4,
+        spi_mode=spi_mode,
+        hash_appended=hash_appended,
+    )
+    if magic != ESP_IMAGE_MAGIC:
+        fail(f"magic 0x{magic:02X}, expected 0xE9")
+        return facts, failures
+    if chip_id != CHIP_ID_ESP32S3:
+        fail(f"chip id {chip_id}, expected {CHIP_ID_ESP32S3} (ESP32-S3)")
+    if spi_size_freq >> 4 != FLASH_SIZE_8MB:
+        fail(f"flash size code {spi_size_freq >> 4}, expected {FLASH_SIZE_8MB} (8 MB)")
+
+    offset = 24
+    checksum = 0xEF
+    load_addrs = []
+    for _ in range(segments):
+        if offset + 8 > len(data):
+            fail("segment header past the end")
+            return facts, failures
+        load, length = struct.unpack_from("<II", data, offset)
+        offset += 8
+        if offset + length > len(data):
+            fail("segment data past the end")
+            return facts, failures
+        load_addrs.append(load)
+        for b in data[offset : offset + length]:
+            checksum ^= b
+        if len(load_addrs) == 1:
+            desc_magic = struct.unpack_from("<I", data, offset)[0]
+            facts["app_desc_magic_ok"] = desc_magic == APP_DESC_MAGIC
+            if desc_magic == APP_DESC_MAGIC:
+                facts["app_version"] = data[offset + 16 : offset + 48].split(b"\0")[0].decode("ascii", "replace")
+                facts["project_name"] = data[offset + 48 : offset + 80].split(b"\0")[0].decode("ascii", "replace")
+                facts["idf_version"] = data[offset + 112 : offset + 144].split(b"\0")[0].decode("ascii", "replace")
+        offset += length
+    facts["first_segment_load"] = hex(load_addrs[0]) if load_addrs else None
+    if not load_addrs or not DROM_LOW <= load_addrs[0] < DROM_HIGH:
+        fail("first segment is not in DROM: not an app image (bootloader or merged image?)")
+    if not facts.get("app_desc_magic_ok"):
+        fail("app descriptor magic missing")
+
+    # Padding up to a 16-byte boundary, minus the checksum byte.
+    offset += 15 - (offset % 16)
+    if offset >= len(data):
+        fail("checksum byte missing")
+        return facts, failures
+    if data[offset] != checksum:
+        fail(f"checksum 0x{data[offset]:02X}, computed 0x{checksum:02X}")
+    offset += 1
+    if hash_appended != 1:
+        fail("no SHA-256 appended")
+    else:
+        digest = hashlib.sha256(data[:offset]).digest()
+        if data[offset : offset + 32] != digest:
+            fail("appended SHA-256 does not match")
+        offset += 32
+    if offset != len(data):
+        fail(f"{len(data) - offset} bytes after the image (a signature block?)")
+
+    slot = (len(data) + SLOT_ALIGN - 1) // SLOT_ALIGN * SLOT_ALIGN
+    facts.update(slot_bytes=slot, slot_budget=budget, slot_headroom=budget - slot)
+    if slot > budget:
+        fail(f"needs a {slot:#x}-byte slot, budget {budget:#x}")
+    facts["sha256"] = hashlib.sha256(data).hexdigest()
+    return facts, failures
+
+
+def parse_cref(map_text):
+    """{symbol: [defining file, referencing files...]} from ld's --cref table."""
+    start = map_text.find("Cross Reference Table")
+    if start < 0:
+        return None
+    table = {}
+    current = None
+    for line in map_text[start:].splitlines()[3:]:
+        if not line.strip():
+            continue
+        if not line[0].isspace():
+            parts = line.split(None, 1)
+            current = parts[0]
+            table[current] = [parts[1].strip()] if len(parts) > 1 else []
+        elif current is not None:
+            table[current].append(line.strip())
+    return table
+
+
+def _short(path):
+    return re.sub(r"^.*/", "", path)
+
+
+def audit_map(map_text):
+    """Returns (report, failures) for a --cref map."""
+    cref = parse_cref(map_text)
+    if cref is None:
+        return {}, ["no cross reference table in the map (link with -Wl,--cref)"]
+    failures, guarded, watched = [], {}, {}
+    for name in GUARDED:
+        files = cref.get(name, [])
+        callers = [_short(f) for f in files[1:]]
+        guarded[name] = {"defined_in": _short(files[0]) if files else None, "callers": callers}
+        if callers:
+            failures.append(f"{name} still has callers: {', '.join(callers)}")
+        wrap = cref.get("__wrap_" + name, [])
+        if not wrap or "flash_guard" not in wrap[0]:
+            failures.append(f"__wrap_{name} is not defined by flash_guard")
+    pattern = re.compile("^(" + "|".join(WATCHED) + ")$")
+    for name, files in sorted(cref.items()):
+        if pattern.match(name) and name not in GUARDED:
+            watched[name] = {
+                "defined_in": _short(files[0]) if files else None,
+                "referenced_by": [_short(f) for f in files[1:]],
+            }
+    return {"guarded": guarded, "watched": watched}, failures
+
+
+def audit_elf(nm_text):
+    """Returns (report, failures) for `nm` output of the final ELF."""
+    linked = {}
+    for line in nm_text.splitlines():
+        parts = line.split()
+        if len(parts) >= 3 and parts[1] in "TtWwDdBbRrAVv":
+            linked[parts[2]] = parts[1]
+    forbidden = re.compile("^(" + "|".join(FORBIDDEN_LINKED) + ")$")
+    watched = re.compile("^(" + "|".join(WATCHED) + ")$")
+    failures = [f"{name} is linked" for name in sorted(linked) if forbidden.match(name)]
+    report = {
+        "linked_watched": sorted(n for n in linked if watched.match(n) and not forbidden.match(n)),
+        "wrap_stubs": sorted(n for n in linked if n.startswith("__wrap_")),
+    }
+    return report, failures
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n", 1)[0])
+    ap.add_argument("image")
+    ap.add_argument("--map")
+    ap.add_argument("--nm-output", help="nm output for the final ELF")
+    ap.add_argument("--budget", default="0x200000")
+    ap.add_argument("--json", action="store_true", help="print the full report as JSON")
+    args = ap.parse_args(argv)
+    with open(args.image, "rb") as f:
+        facts, failures = check_image(f.read(), int(args.budget, 0))
+    report = {"version": 1, "image": facts}
+    if args.map:
+        with open(args.map, encoding="utf-8", errors="replace") as f:
+            audit, audit_failures = audit_map(f.read())
+        report["audit"] = audit
+        failures += audit_failures
+    if args.nm_output:
+        with open(args.nm_output, encoding="utf-8", errors="replace") as f:
+            elf, elf_failures = audit_elf(f.read())
+        report["elf"] = elf
+        failures += elf_failures
+    report["failures"] = failures
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(
+            "image: {size} B, slot {slot_bytes:#x} of {slot_budget:#x}, sha256 {sha256}".format(**facts)
+            if "sha256" in facts
+            else "image: unreadable"
+        )
+        for msg in failures:
+            print("FAIL: " + msg, file=sys.stderr)
+    return 1 if failures else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

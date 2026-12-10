@@ -1,0 +1,283 @@
+// SdStorage is plain POSIX, so it runs here against a temporary directory.
+// This tests the adapter's logic (paths, limits, error mapping, checked
+// writes), not FatFs or an SD card: that needs the device [HW].
+
+#include <doctest.h>
+
+#include <cerrno>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "sd_storage.hpp"
+
+using tandem::cardputer::SdStorage;
+using Status = SdStorage::Read::Status;
+
+namespace {
+
+struct TempDir {
+  std::string path;
+  TempDir() {
+    std::string tmpl = (std::filesystem::temp_directory_path() / "tandem-sd-test-XXXXXX").string();
+    const char* dir = ::mkdtemp(tmpl.data());
+    REQUIRE(dir != nullptr);
+    path = dir;
+  }
+  ~TempDir() {
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
+  }
+};
+
+void putFile(const std::string& path, const std::string& data) {
+  std::ofstream out(path, std::ios::binary);
+  out << data;
+}
+
+}  // namespace
+
+TEST_CASE("write creates parent directories and read returns the bytes") {
+  TempDir tmp;
+  SdStorage s(tmp.path);
+  REQUIRE(s.write("saves/example/archivist.0.sav", std::string("abc\0def", 7)));
+  const auto r = s.readLimited("saves/example/archivist.0.sav", 100);
+  CHECK(r.status == Status::Ok);
+  CHECK(r.data == std::string("abc\0def", 7));
+  CHECK(s.read("saves/example/archivist.0.sav") == std::string("abc\0def", 7));
+  // The directories exist now; the next save into them must still work.
+  REQUIRE(s.write("saves/example/archivist.1.sav", "second"));
+  CHECK(s.readLimited("saves/example/archivist.1.sav", 100).data == "second");
+}
+
+TEST_CASE("write replaces a longer file completely") {
+  TempDir tmp;
+  SdStorage s(tmp.path);
+  REQUIRE(s.write("a.sav", std::string(5000, 'x')));
+  REQUIRE(s.write("a.sav", "short"));
+  CHECK(s.readLimited("a.sav", 10000).data == "short");
+}
+
+TEST_CASE("an empty file reads as Ok and empty") {
+  TempDir tmp;
+  SdStorage s(tmp.path);
+  REQUIRE(s.write("empty", ""));
+  const auto r = s.readLimited("empty", 10);
+  CHECK(r.status == Status::Ok);
+  CHECK(r.data.empty());
+}
+
+TEST_CASE("a missing file is Missing, not Failed") {
+  TempDir tmp;
+  SdStorage s(tmp.path);
+  CHECK(s.readLimited("nope.toml", 10).status == Status::Missing);
+  CHECK(s.readLimited("no/such/dir/x.toml", 10).status == Status::Missing);
+  CHECK_FALSE(s.read("nope.toml"));
+}
+
+TEST_CASE("a file that can't be opened is Failed, not Missing") {
+  if (::geteuid() == 0) {
+    return;  // root ignores permissions
+  }
+  TempDir tmp;
+  SdStorage s(tmp.path);
+  putFile(tmp.path + "/locked.toml", "x");
+  REQUIRE(::chmod((tmp.path + "/locked.toml").c_str(), 0) == 0);
+  CHECK(s.readLimited("locked.toml", 100).status == Status::Failed);
+  (void)::chmod((tmp.path + "/locked.toml").c_str(), 0644);
+}
+
+TEST_CASE("a file over the limit is TooLarge and nothing is returned") {
+  TempDir tmp;
+  SdStorage s(tmp.path);
+  putFile(tmp.path + "/big.toml", std::string(101, 'x'));
+  const auto r = s.readLimited("big.toml", 100);
+  CHECK(r.status == Status::TooLarge);
+  CHECK(r.data.empty());
+  CHECK(s.readLimited("big.toml", 101).status == Status::Ok);
+}
+
+TEST_CASE("the adapter's own ceiling applies whatever the caller asks") {
+  TempDir tmp;
+  SdStorage s(tmp.path);
+  putFile(tmp.path + "/huge.toml", std::string(SdStorage::kMaxFileBytes + 1, 'x'));
+  CHECK(s.readLimited("huge.toml", SdStorage::kMaxFileBytes * 2).status == Status::TooLarge);
+  CHECK_FALSE(s.read("huge.toml"));
+}
+
+TEST_CASE("a directory is not a file") {
+  TempDir tmp;
+  SdStorage s(tmp.path);
+  REQUIRE(::mkdir((tmp.path + "/dir").c_str(), 0755) == 0);
+  CHECK(s.readLimited("dir", 100).status == Status::Failed);
+  CHECK_FALSE(s.write("dir", "x"));
+}
+
+TEST_CASE("paths outside the root are refused for reads and writes") {
+  TempDir tmp;
+  SdStorage s(tmp.path + "/root");
+  REQUIRE(::mkdir((tmp.path + "/root").c_str(), 0755) == 0);
+  putFile(tmp.path + "/secret", "s");
+  CHECK(s.readLimited("../secret", 100).status == Status::Failed);
+  CHECK(s.readLimited(tmp.path + "/secret", 100).status == Status::Failed);
+  CHECK_FALSE(s.write("../escaped", "x"));
+  struct stat st {};
+  CHECK(::stat((tmp.path + "/escaped").c_str(), &st) != 0);
+}
+
+TEST_CASE("write fails when a parent is a file") {
+  TempDir tmp;
+  SdStorage s(tmp.path);
+  putFile(tmp.path + "/saves", "not a directory");
+  CHECK_FALSE(s.write("saves/example/a.sav", "x"));
+}
+
+TEST_CASE("write fails when the directory is read-only") {
+  if (::geteuid() == 0) {
+    return;  // root ignores permissions
+  }
+  TempDir tmp;
+  SdStorage s(tmp.path);
+  REQUIRE(::mkdir((tmp.path + "/ro").c_str(), 0555) == 0);
+  CHECK_FALSE(s.write("ro/a.sav", "x"));
+  (void)::chmod((tmp.path + "/ro").c_str(), 0755);
+}
+
+// Fault injection through the FileIo seam: each step of a read or a write can
+// fail, and the storage must report the failure, never success.
+namespace faults {
+
+int failAfterBytes = -1;  // write(): accept this many bytes in total, then fail
+int maxPerCall = -1;      // write(): accept at most this many bytes per call
+bool writeReturnsZero = false;
+bool fsyncFails = false;
+bool closeFails = false;
+bool readFails = false;
+bool readShort = false;  // read(): report end of file early
+
+int written = 0;
+
+void reset() {
+  failAfterBytes = -1;
+  maxPerCall = -1;
+  writeReturnsZero = false;
+  fsyncFails = closeFails = readFails = readShort = false;
+  written = 0;
+}
+
+ssize_t write(int fd, const void* buf, size_t n) {
+  if (writeReturnsZero) return 0;
+  if (maxPerCall >= 0 && static_cast<size_t>(maxPerCall) < n) n = static_cast<size_t>(maxPerCall);
+  if (failAfterBytes >= 0) {
+    const int left = failAfterBytes - written;
+    if (left <= 0) {
+      errno = EIO;
+      return -1;
+    }
+    if (static_cast<size_t>(left) < n) n = static_cast<size_t>(left);  // a short write
+  }
+  const ssize_t r = ::write(fd, buf, n);
+  if (r > 0) written += static_cast<int>(r);
+  return r;
+}
+int fsync(int fd) {
+  if (fsyncFails) {
+    errno = EIO;
+    return -1;
+  }
+  return ::fsync(fd);
+}
+int close(int fd) {
+  const int r = ::close(fd);
+  if (closeFails) {
+    errno = EIO;
+    return -1;
+  }
+  return r;
+}
+ssize_t read(int fd, void* buf, size_t n) {
+  if (readFails) {
+    errno = EIO;
+    return -1;
+  }
+  if (readShort) return 0;
+  return ::read(fd, buf, n);
+}
+
+const tandem::cardputer::FileIo& io() {
+  static tandem::cardputer::FileIo f = [] {
+    tandem::cardputer::FileIo copy = tandem::cardputer::posixFileIo();
+    copy.write = faults::write;
+    copy.fsync = faults::fsync;
+    copy.close = faults::close;
+    copy.read = faults::read;
+    return copy;
+  }();
+  return f;
+}
+
+}  // namespace faults
+
+TEST_CASE("short writes are completed") {
+  TempDir tmp;
+  faults::reset();
+  SdStorage s(tmp.path, faults::io());
+  faults::maxPerCall = 100;
+  REQUIRE(s.write("a.sav", std::string(3000, 'q')));
+  CHECK(faults::written == 3000);
+  faults::reset();
+  CHECK(s.readLimited("a.sav", 5000).data == std::string(3000, 'q'));
+}
+
+TEST_CASE("a failed write is reported, also after a partial one") {
+  TempDir tmp;
+  SdStorage s(tmp.path, faults::io());
+  for (int after : {0, 1, 100}) {
+    faults::reset();
+    faults::failAfterBytes = after;
+    CHECK_FALSE(s.write("a.sav", std::string(500, 'q')));
+  }
+  faults::reset();
+  faults::writeReturnsZero = true;  // must not loop forever
+  CHECK_FALSE(s.write("a.sav", "data"));
+  faults::reset();
+}
+
+TEST_CASE("a failed fsync is reported") {
+  TempDir tmp;
+  faults::reset();
+  faults::fsyncFails = true;
+  SdStorage s(tmp.path, faults::io());
+  CHECK_FALSE(s.write("a.sav", "data"));
+  faults::reset();
+}
+
+TEST_CASE("a failed close is reported") {
+  TempDir tmp;
+  faults::reset();
+  faults::closeFails = true;
+  SdStorage s(tmp.path, faults::io());
+  CHECK_FALSE(s.write("a.sav", "data"));
+  faults::reset();
+}
+
+TEST_CASE("a failed or short read is Failed and returns no data") {
+  TempDir tmp;
+  faults::reset();
+  SdStorage s(tmp.path, faults::io());
+  REQUIRE(s.write("a.toml", "some content"));
+  faults::readFails = true;
+  auto r = s.readLimited("a.toml", 100);
+  CHECK(r.status == Status::Failed);
+  CHECK(r.data.empty());
+  faults::reset();
+  faults::readShort = true;
+  r = s.readLimited("a.toml", 100);
+  CHECK(r.status == Status::Failed);
+  CHECK(r.data.empty());
+  CHECK_FALSE(s.read("a.toml"));
+  faults::reset();
+}

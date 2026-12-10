@@ -1,0 +1,20 @@
+{
+  "name": "tandem-engine",
+  "version": "0.0.0",
+  "description": "The portable tandem-adventure engine, as a PlatformIO library for the Cardputer firmware (firmware/cardputer). The desktop build uses engine/CMakeLists.txt instead; keep the flags below in step with it.",
+  "frameworks": "*",
+  "platforms": "*",
+  "build": {
+    "srcDir": "src",
+    "includeDir": "include",
+    "flags": [
+      "-Wall",
+      "-Wextra",
+      "-Wpedantic",
+      "-Wshadow",
+      "-Wconversion",
+      "-Werror",
+      "-fno-exceptions"
+    ]
+  }
+}
