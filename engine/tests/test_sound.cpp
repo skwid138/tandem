@@ -182,10 +182,15 @@ TEST_CASE("a cue replaces one that matters no more; a lesser one is dropped") {
   CHECK(out == select);
 
   // An equal or greater one starts over; the old one fades out under it.
+  // Cut where Select is loud, so stopping it dead would be a step.
   CueVoice w;
   REQUIRE(w.start(Cue::Select));
-  std::vector<std::int16_t> a(1000);
-  w.render(a.data(), a.size());
+  std::int16_t last = 0;
+  for (int i = 0; i < 2000 && std::abs(static_cast<int>(last)) < peakFor(SoundLevel::Normal) / 2; ++i) {
+    w.render(&last, 1);
+  }
+  REQUIRE(std::abs(static_cast<int>(last)) >= peakFor(SoundLevel::Normal) / 2);
+  const std::vector<std::int16_t> a = {last};
   REQUIRE(w.start(Cue::Back));
   std::vector<std::int16_t> b(cueLength(Cue::Back, 48000) + 200);
   const std::size_t sounding = w.render(b.data(), b.size());

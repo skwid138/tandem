@@ -344,6 +344,42 @@ TEST_CASE("an ending behind a message is Ending when it appears") {
   REQUIRE(p.screen() == "ending");
 }
 
+TEST_CASE("back on an ending after a refused restart: no second Ending") {
+  MemoryStorage content = miniContent();
+  MemoryStorage backing;
+  FaultyStorage saves(backing);
+  Game g(content, saves, Game::Options{"mini", "solo"});
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");
+  REQUIRE(g.snapshot().screen == "ending");
+  drain(g);
+  saves.failAllWrites = true;  // the restart can't be saved
+  press(g, Key::Escape);
+  press(g, Key::Down);
+  press(g, Key::Enter);  // Restart
+  press(g, Key::Enter);  // confirmed, refused: a notice
+  REQUIRE(g.snapshot().screen == "message");
+  CHECK(drained(g) == "back move select select");
+  press(g, Key::Enter);  // back to the ending
+  REQUIRE(g.snapshot().screen == "ending");
+  CHECK(drained(g) == "select");
+}
+
+TEST_CASE("choosing a role whose story is over shows its ending without an Ending cue") {
+  MemoryStorage content = miniContent();
+  MemoryStorage saves;
+  {
+    Game g(content, saves, Game::Options{"mini", "solo"});
+    REQUIRE(chooseAction(g, "Open the door"));
+    answerPrompt(g, "open");
+    REQUIRE(g.snapshot().screen == "ending");
+  }
+  Game again(content, saves, Game::Options{"mini", ""});
+  press(again, Key::Enter);  // the role, from the title screen
+  REQUIRE(again.snapshot().screen == "ending");
+  CHECK(drained(again) == "select");
+}
+
 TEST_CASE("the menu: its confirmation is a screen of its own") {
   Play p(miniContent());
   press(p.g(), Key::Escape);
