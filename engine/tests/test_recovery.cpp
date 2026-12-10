@@ -1,0 +1,271 @@
+// Recovering from a content error without a restart: Enter on the error
+// screen tries again, once per press, after asking each storage to refresh
+// (a re-inserted SD card needs a remount). A failed load or a retry never
+// writes, clears or resets a save, and progress resumes once the problem is
+// fixed.
+
+#include <doctest.h>
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "save.hpp"
+#include "support.hpp"
+#include "tandem/game.hpp"
+
+using namespace tandem;
+using namespace tandem::test;
+
+namespace {
+
+const Game::Options kMini{"mini", "solo"};
+const std::string kSlot0 = "mini/slot0/solo.sav";
+const std::string kSlot1 = "mini/slot1/solo.sav";
+const std::vector<std::string> kLamp = {"lamp"};
+
+bool onError(const Game& g) { return g.snapshot().screen == "error"; }
+
+bool shows(const Game& g, const std::string& text) { return flatText(g).find(text) != std::string::npos; }
+
+std::uint64_t sequenceIn(const std::string& record) {
+  detail::SaveRecord r;
+  return detail::decodeSaveRecord(record, "mini", "solo", r) ? r.sequence : 0;
+}
+
+}  // namespace
+
+TEST_CASE("missing content, then corrected: Enter on the error screen loads it") {
+  MemoryStorage content = miniContent();
+  const std::string adventure = content.files["mini/adventure.toml"];
+  content.files.erase("mini/adventure.toml");
+  MemoryStorage saves;
+  Game g(content, saves, kMini);
+  REQUIRE(onError(g));
+  CHECK(g.snapshot().error == "mini/adventure.toml: file not found");
+  CHECK(g.screenText().find("Fix it, then Enter: try again") != std::string::npos);
+
+  press(g, Key::Enter);
+  CHECK(onError(g));
+  CHECK(g.snapshot().error == "mini/adventure.toml: file not found");
+  CHECK(shows(g, "Still failing after 1 retry."));
+  press(g, Key::Enter);
+  CHECK(shows(g, "Still failing after 2 retries."));
+
+  content.files["mini/adventure.toml"] = adventure;
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().sceneId == "hall");
+  CHECK(saves.writes == 0);
+}
+
+TEST_CASE("corrupt content, then corrected: the saved progress resumes and the saves are untouched") {
+  MemoryStorage content = miniContent();
+  MemoryStorage saves;
+  {
+    Game g(content, saves, kMini);
+    REQUIRE(chooseAction(g, "Take the lamp"));  // save 1, slot 0
+  }
+  const std::map<std::string, std::string> saved = saves.files;
+  const int writes = saves.writes;
+  const std::string good = content.files["mini/solo.toml"];
+  content.files["mini/solo.toml"] = "[scenes.hall\n";
+
+  Game g(content, saves, kMini);  // switched on with the broken file
+  REQUIRE(onError(g));
+  CHECK(g.snapshot().error.find("mini/solo.toml, line 1:") == 0);
+  for (int i = 0; i < 3; ++i) {
+    press(g, Key::Enter);
+  }
+  CHECK(onError(g));
+  CHECK(g.snapshot().error.find("mini/solo.toml, line 1:") == 0);
+  CHECK(saves.files == saved);
+  CHECK(saves.writes == writes);
+
+  content.files["mini/solo.toml"] = good;
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items == kLamp);
+  CHECK(saves.files == saved);  // loading wrote nothing
+  // The next save follows the saved record: the other slot, the next number.
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");
+  CHECK(sequenceIn(saves.files[kSlot1]) == 2);
+  CHECK(saves.files[kSlot0] == saved.at(kSlot0));
+}
+
+TEST_CASE("a failed retry stays on the error screen with the problem as it is now") {
+  MemoryStorage content = miniContent("format = 2\n");
+  MemoryStorage saves;
+  Game g(content, saves, kMini);
+  REQUIRE(g.snapshot().error == "mini/adventure.toml, line 1: unsupported format 2 (this engine reads format 1)");
+  // adventure.toml is fixed, but now the role file is broken.
+  content.files["mini/adventure.toml"] = kMiniAdventure;
+  content.files["mini/solo.toml"] = "[scenes]\n";
+  press(g, Key::Enter);
+  CHECK(onError(g));
+  CHECK(g.snapshot().error.find("mini/solo.toml") == 0);
+  CHECK(shows(g, "mini/solo.toml"));
+  CHECK_FALSE(shows(g, "unsupported format"));
+  CHECK(shows(g, "Still failing after 1 retry."));
+  CHECK(g.screenText().find("Fix it, then Enter: try again") != std::string::npos);
+}
+
+TEST_CASE("only Enter retries, once per press; time and other keys never do") {
+  MemoryStorage files = miniContent("format = 2\n");
+  RemovableStorage content(files);  // counts refreshes
+  MemoryStorage savesFiles;
+  RemovableStorage saves(savesFiles);
+  Game g(content, saves, kMini);
+  REQUIRE(onError(g));
+  const int reads = files.reads;
+  g.tick(10000000);
+  for (Key k : {Key::Up, Key::Down, Key::Left, Key::Right, Key::Escape, Key::Backspace, Key::Tab}) {
+    press(g, k);
+  }
+  type(g, "1ir;./,` ");
+  g.tick(10000000);
+  CHECK(onError(g));
+  CHECK(files.reads == reads);
+  CHECK(content.refreshes == 0);
+  CHECK(saves.refreshes == 0);
+
+  press(g, Key::Enter);
+  CHECK(content.refreshes == 1);
+  CHECK(saves.refreshes == 1);
+  CHECK(files.reads == reads + 1);  // adventure.toml, once
+  press(g, Key::Enter);
+  CHECK(content.refreshes == 2);
+  CHECK(saves.refreshes == 2);
+  CHECK(files.reads == reads + 2);
+  CHECK(saves.writes == 0);
+}
+
+TEST_CASE("a card pulled and put back: Enter remounts it, then loads; nothing is read while it is out") {
+  MemoryStorage card = miniContent();
+  RemovableStorage sd(card);
+  {
+    Game g(sd, sd, kMini);  // content and saves on one card, as on the device
+    REQUIRE(chooseAction(g, "Take the lamp"));
+  }
+  const std::map<std::string, std::string> before = card.files;
+  sd.pull();
+  Game g(sd, sd, kMini);  // switched on without the card
+  REQUIRE(onError(g));
+  CHECK(g.snapshot().error == "mini/adventure.toml: the file can't be read");
+
+  const int reads = card.reads;
+  press(g, Key::Enter);
+  CHECK(onError(g));
+  CHECK(sd.refreshes == 1);  // one storage object: refreshed once, not twice
+  CHECK(card.reads == reads);  // the refresh failed: nothing was read
+  CHECK(g.snapshot().error ==
+        "Can't reach the adventure's files: the card or folder that holds them isn't available.");
+  CHECK(shows(g, "Still failing after 1 retry."));
+
+  sd.insert();  // back in, but the old mount is stale until a refresh
+  press(g, Key::Enter);
+  CHECK(sd.refreshes == 2);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items == kLamp);
+  CHECK(card.files == before);
+  CHECK(sd.writes == 1);  // only the save made before the card was pulled
+}
+
+TEST_CASE("progress held in memory survives failed retries and comes back once the content loads") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  FaultyStorage saves(card);
+  Game g(content, saves, kMini);
+  saves.failAllWrites = true;
+  REQUIRE(chooseAction(g, "Take the lamp"));  // in memory only: the save failed
+  const std::string good = content.files["mini/solo.toml"];
+  content.files["mini/solo.toml"] = "x = [";
+  g.reloadContent();
+  REQUIRE(onError(g));
+  press(g, Key::Enter);
+  press(g, Key::Enter);
+  CHECK(onError(g));
+  content.files["mini/solo.toml"] = good;
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items == kLamp);
+  CHECK(card.files.empty());
+}
+
+// Every way a load can fail, after a restart and after a reload: retries
+// while it is broken leave the saves byte for byte as they were, and once it
+// is fixed the progress resumes and the next save follows the newest record.
+TEST_CASE("saves are byte-identical across failed loads and retries, and progress resumes after the fix") {
+  struct World {
+    MemoryStorage contentFiles = miniContent();
+    MemoryStorage saveFiles;
+    RemovableStorage content{contentFiles};
+    RemovableStorage saves{saveFiles};
+  };
+  struct Breakage {
+    const char* name;
+    std::function<void(World&)> breakIt;
+    std::function<void(World&)> fixIt;
+  };
+  const std::string adventure = kMiniAdventure;
+  const std::string role = kMiniRole;
+  const Breakage breakages[] = {
+      {"adventure.toml missing", [](World& w) { w.contentFiles.files.erase("mini/adventure.toml"); },
+       [&](World& w) { w.contentFiles.files["mini/adventure.toml"] = adventure; }},
+      {"adventure.toml not TOML", [](World& w) { w.contentFiles.files["mini/adventure.toml"] = "id = ["; },
+       [&](World& w) { w.contentFiles.files["mini/adventure.toml"] = adventure; }},
+      {"an unknown format", [](World& w) { w.contentFiles.files["mini/adventure.toml"] = "format = 9\n"; },
+       [&](World& w) { w.contentFiles.files["mini/adventure.toml"] = adventure; }},
+      {"the role removed",
+       [&](World& w) { w.contentFiles.files["mini/adventure.toml"] = replaced(adventure, "id = \"solo\"", "id = \"duo\""); },
+       [&](World& w) { w.contentFiles.files["mini/adventure.toml"] = adventure; }},
+      {"the role file missing", [](World& w) { w.contentFiles.files.erase("mini/solo.toml"); },
+       [&](World& w) { w.contentFiles.files["mini/solo.toml"] = role; }},
+      {"the role file not TOML", [](World& w) { w.contentFiles.files["mini/solo.toml"] = "[scenes.hall"; },
+       [&](World& w) { w.contentFiles.files["mini/solo.toml"] = role; }},
+      {"a scene that doesn't exist",
+       [&](World& w) { w.contentFiles.files["mini/solo.toml"] = replaced(role, "goto = \"out\"", "goto = \"nowhere\""); },
+       [&](World& w) { w.contentFiles.files["mini/solo.toml"] = role; }},
+      {"the content card out", [](World& w) { w.content.pull(); }, [](World& w) { w.content.insert(); }},
+  };
+  for (const Breakage& b : breakages) {
+    for (const bool restart : {true, false}) {
+      CAPTURE(b.name);
+      CAPTURE(restart);
+      World w;
+      auto g = std::make_unique<Game>(w.content, w.saves, kMini);
+      REQUIRE(chooseAction(*g, "Take the lamp"));  // save 1, slot 0
+      const std::map<std::string, std::string> saved = w.saveFiles.files;
+      const int writes = w.saves.writes;
+
+      b.breakIt(w);
+      if (restart) {
+        g = std::make_unique<Game>(w.content, w.saves, kMini);
+      } else {
+        g->reloadContent();
+      }
+      REQUIRE(onError(*g));
+      for (int i = 0; i < 3; ++i) {
+        press(*g, Key::Enter);
+        CHECK(onError(*g));
+      }
+      CHECK(w.saveFiles.files == saved);
+      CHECK(w.saves.writes == writes);
+
+      b.fixIt(w);
+      press(*g, Key::Enter);
+      CHECK(g->snapshot().screen == "scene");
+      CHECK(g->snapshot().sceneId == "hall");
+      CHECK(g->snapshot().items == kLamp);
+      CHECK(w.saveFiles.files == saved);
+      REQUIRE(chooseAction(*g, "Open the door"));
+      answerPrompt(*g, "open");
+      CHECK(g->snapshot().sceneId == "out");
+      CHECK(sequenceIn(w.saveFiles.files[kSlot1]) == 2);
+      CHECK(w.saveFiles.files[kSlot0] == saved.at(kSlot0));
+    }
+  }
+}

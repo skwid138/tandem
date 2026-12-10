@@ -46,6 +46,7 @@ build/platform/desktop/tandem-sim --content private/adventures --adventure mygam
 
 - F1 and F2 switch the active player.
 - **F5 reloads the files after an edit and keeps your progress.**
+- If a file is broken, the view shows an error screen naming the file, the line and the problem. Fix it, then press Enter in that view (or F5) to try again. Each press is one attempt; the progress and the saves are kept as they were.
 - F6 starts the active player over.
 - F12 saves screenshots to `out/`.
 - Ctrl+Q quits.
@@ -68,9 +69,12 @@ Game keys, provisional until the Cardputer keyboard is verified (`engine/src/key
 | Up/Down, or `;` and `.` | move or scroll |
 | `i` | inventory |
 | Esc or Backspace | back |
+| Enter on the error screen | try again (reads the files again) |
 | at a prompt: type, Backspace, Enter, Esc | type an answer, erase, try it, cancel |
 
 The screen shows 39 characters per line, with 11 lines of text below the title bar.
+
+**On the Cardputer** (designed, not yet validated on the device [HW]): an error screen names the file and the problem. Switch nothing off: take the SD card out, fix the file on a computer, put the card back and press Enter. The game remounts the card and loads again. Saved progress is never changed by a failed load or a retry.
 
 ## 5. Lock in the solution
 

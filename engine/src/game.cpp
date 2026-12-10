@@ -78,6 +78,12 @@ constexpr std::string_view kResetFailed =
 constexpr std::string_view kResetPending = "This role will start over once its content loads.";
 constexpr std::string_view kResetUnreachable =
     "Can't start over until adventure.toml loads: the saves can't be found without it.";
+// Storage::refresh() said the medium isn't there. The platform knows whether
+// that is a card or a folder; the engine doesn't.
+constexpr std::string_view kContentUnavailable =
+    "Can't reach the adventure's files: the card or folder that holds them isn't available.";
+constexpr std::string_view kSavesUnavailable =
+    "Can't reach the saves: the card or folder that holds them isn't available.";
 
 // Enough rows for typical screens; a longer one grows the vector once.
 constexpr std::size_t kReservedLines = 128;
@@ -99,7 +105,11 @@ void formatNumber(std::uint8_t n, char out[kNumberColumns]) {
 
 struct Game::Impl {
   Impl(Storage& contentStorage, Storage& savesStorage, Options opts)
-      : content(contentStorage), slots(savesStorage), options(std::move(opts)), chosenRole(options.roleId) {
+      : content(contentStorage),
+        saves(savesStorage),
+        slots(savesStorage),
+        options(std::move(opts)),
+        chosenRole(options.roleId) {
     lines.reserve(kReservedLines);
     visible.reserve(16);
     start();
@@ -153,6 +163,40 @@ struct Game::Impl {
     }
   }
 
+  // Asks each storage to re-establish access before anything is read again
+  // (Storage::refresh): once per request, the content's first. One object
+  // serving both is asked once.
+  bool refreshStorage() {
+    if (!content.refresh()) {
+      error = kContentUnavailable;
+      return false;
+    }
+    if (&saves != &content && !saves.refresh()) {
+      error = kSavesUnavailable;
+      return false;
+    }
+    return true;
+  }
+
+  // Game::reloadContent(), and Enter on the error screen: one request, one
+  // attempt. Nothing retries by itself. A failed attempt on the error screen
+  // says how many have failed, so the player sees each key press was tried.
+  void reloadContent() {
+    const bool retrying = screen == ScreenId::Error;
+    reload();
+    if (screen != ScreenId::Error) {
+      failedRetries = 0;
+      return;
+    }
+    failedRetries = retrying ? failedRetries + 1 : 0;
+    if (failedRetries > 0) {
+      retryNotice = "Still failing after " + std::to_string(failedRetries) +
+                    (failedRetries == 1 ? " retry." : " retries.");
+      errorNotice = retryNotice;
+      rebuild();
+    }
+  }
+
   void reload() {
     std::optional<PortableState> keep = carried;
     if (roleLoaded) {
@@ -162,9 +206,9 @@ struct Game::Impl {
     roleLoaded = false;
     roleIndex = -1;
     dirty = true;
-    if (!loadAdventure(content, options.adventureDir, adventure, error)) {
-      // Keep the progress in memory, so fixing the files and reloading
-      // again picks up where the player was.
+    // Keep the progress in memory on any failure, so fixing the problem and
+    // trying again picks up where the player was.
+    if (!refreshStorage() || !loadAdventure(content, options.adventureDir, adventure, error)) {
       carried = keep;
       showError();
       return;
@@ -509,7 +553,11 @@ struct Game::Impl {
         onMenu(command, number);
         break;
       case ScreenId::Error:
-        scrollBy(command);
+        if (command == Command::Confirm) {
+          reloadContent();  // one key press, one attempt
+        } else {
+          scrollBy(command);
+        }
         break;
     }
   }
@@ -990,6 +1038,7 @@ struct Game::Impl {
   // ---- data -------------------------------------------------------------
 
   Storage& content;
+  Storage& saves;  // only to refresh it; SaveSlots does the reading and writing
   SaveSlots slots;
   Options options;
   // The role being played: fixed by Options or chosen on the title screen,
@@ -1028,9 +1077,12 @@ struct Game::Impl {
 
   std::string error;
   std::string errorDisplay;
-  // A note under the error, such as the outcome of a reset; cleared when a
-  // new error is shown.
+  // A note under the error, such as the outcome of a reset or of a retry;
+  // cleared when a new error is shown.
   std::string_view errorNotice;
+  // Attempts from the error screen that failed in a row, and what it says.
+  int failedRetries = 0;
+  std::string retryNotice;
   // Text for a message screen that isn't content (a refused reset).
   std::string_view notice;
 
@@ -1053,7 +1105,7 @@ void Game::handleKey(const KeyEvent& event) { impl_->handleKey(event); }
 void Game::tick(std::uint32_t elapsedMs) { impl_->tick(elapsedMs); }
 void Game::render(Framebuffer& frame) { impl_->render(frame); }
 bool Game::needsRender() const { return impl_->dirty; }
-void Game::reloadContent() { impl_->reload(); }
+void Game::reloadContent() { impl_->reloadContent(); }
 bool Game::resetProgress() { return impl_->resetProgress(); }
 GameSnapshot Game::snapshot() const { return impl_->snapshot(); }
 std::string Game::screenText() const { return impl_->screenText(); }

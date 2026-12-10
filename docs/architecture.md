@@ -26,11 +26,14 @@
 
 The engine knows nothing about SDL, Arduino, M5Stack, MeshCore, radios or Launcher. The facade in [`engine/include/tandem/game.hpp`](../engine/include/tandem/game.hpp) and the three interfaces beside it (`Framebuffer`, `KeyEvent`, `Storage`) are the whole contract between the engine and a platform ([ADR-0002](adr/0002-engine-owned-framebuffer.md)).
 
+`Storage` has one optional hook, `refresh()`, with a default that does nothing and succeeds. The engine calls it just before it reads its storage again at the player's request (Enter on the error screen, or `Game::reloadContent()`): once per request, on the content storage and then on the saves storage (once if both are one object), never by itself or in a loop. A backend on removable media re-establishes access there: a card pulled and put back leaves a stale mount, so the firmware remounts the SD card. It returns false while the medium is unavailable; the engine then reads nothing and stays on the error screen. It must not create, change or delete any file.
+
 ## Constraints the engine keeps
 
 - **C++17, no exceptions, no RTTI needed.** The engine library is built with `-fno-exceptions -Werror` on the desktop, so code that wouldn't build for the device fails early.
 - **Memory:** the target has about 320 KB of usable internal RAM and no PSRAM [S, to measure: [HW]]. Allocate at load time. Don't allocate per frame or per key. Keep the parsed content compact: copy what is needed out of the toml++ tree, then drop the tree.
-- **Failure:** never crash on bad content or a bad save. Show an error screen with the file and the problem.
+- **Failure:** never crash on bad content or a bad save. Show an error screen with the file and the problem, and let the player try again with one key, so a fixed file or a re-inserted card needs no restart.
+- **A failed load never costs progress:** loading writes no save, a failed load or retry keeps the progress held in memory for the next attempt, and once the content loads the role resumes from its newest save.
 - **Determinism:** no wall-clock time and no randomness in game rules. Animations advance only by `tick(ms)`, so tests are exact.
 
 ## Screens (key bindings provisional until the keyboard is verified)
@@ -46,7 +49,7 @@ The layout is a title bar, 11 body rows of 39 columns (X.org misc-fixed 6×10), 
 | Message | the result text of an action; any key continues |
 | Inventory | items carried and their descriptions |
 | Ending | the ending scene; the role's story is over |
-| Error | what failed to load and where |
+| Error | what failed to load and where; Enter tries again (refreshing the storage first), and a failed attempt says how many have failed |
 
 The interaction principles are fixed even though the exact keys are not:
 - Any key finishes a typewriter reveal at once. That key does nothing else.

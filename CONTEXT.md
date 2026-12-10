@@ -48,6 +48,12 @@ The portable C++ library that loads content, applies the rules, keeps state and 
 **Platform backend**:
 Code that connects the engine to one environment by presenting frames, delivering keys and providing storage: the simulator, the headless runner or the firmware.
 
+**Retry**:
+One attempt, from one key press on the error screen, to load the content again after refreshing the storage, without restarting and without touching any save.
+
+**Storage refresh**:
+A platform backend re-establishing access to its storage, such as remounting a re-inserted SD card, just before the engine reads it again at the player's request.
+
 **Simulator**:
 The desktop program that runs two independent games side by side, one per role.
 
