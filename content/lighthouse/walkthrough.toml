@@ -1,0 +1,26 @@
+# The solution, played through the real engine by the automated tests. In a
+# real game each answer is worked out by both players together; here it is
+# written down so a broken edit fails the test. Each wrong answer is what one
+# player could try alone: the steps without the bells, the code without its
+# key. `hidden` steps prove that a lock holds.
+
+[roles.keeper]
+steps = [
+  { hidden = "Read the logbook" },
+  { choose = "Count the steps" },
+  { choose = "Try the number wheels", answer = "25", wrong = true },
+  { choose = "Try the number wheels", answer = "32" },
+  { hidden = "Light the lamp" },
+  { choose = "Read the logbook" },
+  { choose = "Light the lamp" },
+]
+end_scene = "beam"
+items = ["logbook"]
+
+[roles.pilot]
+steps = [
+  { choose = "Row toward the bell" },
+  { choose = "Speak into the tube", answer = "KRPH", wrong = true },
+  { choose = "Speak into the tube", answer = "home" },
+]
+end_scene = "harbour"

@@ -71,6 +71,19 @@ TEST_CASE("the reference adventure in content/example loads, both roles") {
   }
 }
 
+TEST_CASE("the derived-answer adventure in content/lighthouse loads, both roles") {
+  tandem::host::HostStorage storage(TANDEM_CONTENT_DIR);
+  Adventure adventure;
+  std::string error;
+  REQUIRE_MESSAGE(loadAdventure(storage, "lighthouse", adventure, error), error);
+  CHECK(adventure.id == "lighthouse");
+  REQUIRE(adventure.roles.size() == 2);
+  for (const RoleInfo& info : adventure.roles) {
+    RoleContent role;
+    CHECK_MESSAGE(loadRole(storage, adventure, info, role, error), error);
+  }
+}
+
 TEST_CASE("text_speed defaults to 60 and is capped") {
   auto storage = miniContent(replaced(kMiniAdventure, "text_speed = 0\n", ""));
   Adventure adventure;

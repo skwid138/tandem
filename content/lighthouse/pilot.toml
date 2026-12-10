@@ -1,0 +1,51 @@
+# The Pilot's world. Placeholder content. The two exchanges are described at
+# the top of keeper.toml.
+
+[scenes.deck]
+title = "The Deck"
+text = """
+Fog presses close around the little boat. Somewhere out in the grey, a bell
+buoy rings seven times, then falls silent. Far off, a lighthouse stands
+dark.
+"""
+
+[[scenes.deck.actions]]
+label = "Row toward the bell"
+goto = "buoy"
+
+[scenes.buoy]
+title = "The Bell Buoy"
+text = """
+The buoy rocks beside the boat. Painted on its side in tall white letters:
+KRPH.
+
+Beyond it, a chain stretches across the harbour mouth. A brass speaking
+tube on the buoy is marked: SAY THE SIGNAL.
+"""
+
+[[scenes.buoy.actions]]
+label = "Speak into the tube"
+prompt = "The tube waits. Say the signal word."
+answers = ["HOME"]
+max_length = 4
+derived_from = ["pilot:buoy", "keeper:item:logbook"]
+wrong_text = """
+Only the sound of water. The letters on the buoy look like a code. Whoever
+keeps the light might know how to read it.
+"""
+text = "Gears turn somewhere below the water, and the chain sinks out of sight."
+goto = "harbour"
+
+[[scenes.buoy.actions]]
+label = "Row back"
+goto = "deck"
+
+[scenes.harbour]
+title = "The Harbour"
+ending = true
+text = """
+You row through the gap into still water. Above you, the lighthouse beam
+sweeps across the bay.
+
+The Pilot's story ends here.
+"""

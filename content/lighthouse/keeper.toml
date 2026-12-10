@@ -1,0 +1,76 @@
+# The Keeper's world. Placeholder content.
+#
+# Two exchanges, one in each direction. Neither answer appears in any text:
+#   1. Pilot -> Keeper, arithmetic: the door wants the steps the Keeper
+#      counts (25) plus the bells the Pilot hears (7), so 32.
+#   2. Keeper -> Pilot, a shift cipher: the Pilot sees KRPH on a buoy, and
+#      the Keeper's logbook says each letter was moved three places on, so
+#      HOME.
+
+[items.logbook]
+name = "Logbook"
+description = """
+The last entry: Signals to boats go out in the old code. Each letter is
+moved three places along the alphabet, so A is sent as D.
+"""
+
+[scenes.stairs]
+title = "The Tower Stairs"
+text = """
+A spiral stair winds up through the dark tower. At the top, the door to
+the lamp room is held by a lock with two number wheels.
+
+Words are cut into the door: ADD THE STEPS BELOW TO THE BELLS AT SEA.
+"""
+
+[[scenes.stairs.actions]]
+label = "Count the steps"
+text = """
+You walk down to the bottom and climb again, counting as you go. There are
+25 steps.
+"""
+
+[[scenes.stairs.actions]]
+label = "Try the number wheels"
+prompt = "Two number wheels. Enter two digits."
+answers = ["32"]
+max_length = 2
+derived_from = ["keeper:stairs", "pilot:deck"]
+wrong_text = """
+The wheels click back to zero. The steps are only half of it: someone out
+at sea must be able to hear the bells.
+"""
+text = "The lock gives with a clank, and the door swings inward."
+goto = "lamp_room"
+
+[scenes.lamp_room]
+title = "The Lamp Room"
+text = """
+The great lamp sits cold in its brass frame, ringed by glass. A logbook
+lies open on the desk beside it.
+"""
+
+[[scenes.lamp_room.actions]]
+label = "Read the logbook"
+show_if = ["!has:logbook"]
+text = """
+The last entry reads: Signals to boats go out in the old code. Each letter
+is moved three places along the alphabet, so A is sent as D. You keep the
+logbook.
+"""
+give = ["logbook"]
+
+[[scenes.lamp_room.actions]]
+label = "Light the lamp"
+show_if = ["has:logbook"]
+goto = "beam"
+
+[scenes.beam]
+title = "The Beam"
+ending = true
+text = """
+The wick catches. Light pours through the glass and sweeps out across the
+water, again and again.
+
+The Keeper's story ends here.
+"""

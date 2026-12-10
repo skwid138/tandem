@@ -7,14 +7,17 @@ both sides must accept and reject the same forms and roles.
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
 
 from tandem_validate.findings import Finding
+from tandem_validate.validator import validate
 
 from .fixtures import findings_for, has
 
+LIGHTHOUSE = Path(__file__).resolve().parents[3] / "content" / "lighthouse"
 WHERE = "scenes.hall.actions[0]"
 # The baseline prompt's answer is 42 and beta's lab shows "4, 2". These edits hide it, so a
 # literal clue would fail and only a derived reference can pass.
@@ -169,3 +172,31 @@ def test_literal_clue_failure_points_to_derived_from(tmp_path: Path) -> None:
     (f,) = findings_for(tmp_path, beta=HIDE_ANSWER)
     assert f.code == "clue-answer-not-found"
     assert "derived_from" in f.message
+
+
+# The reference adventure for derived answers ---------------------------------------------
+
+
+def test_lighthouse_adventure_is_clean() -> None:
+    assert validate(LIGHTHOUSE) == []
+
+
+def test_lighthouse_answers_are_not_written_where_a_clue_would_look(tmp_path: Path) -> None:
+    # Why the example needs derived_from: as literal clues, both of its prompts fail.
+    root = tmp_path / "lighthouse"
+    shutil.copytree(LIGHTHOUSE, root)
+    for name, old, new in [
+        ("keeper.toml", 'derived_from = ["keeper:stairs", "pilot:deck"]', 'clue = "pilot:deck"'),
+        (
+            "pilot.toml",
+            'derived_from = ["pilot:buoy", "keeper:item:logbook"]',
+            'clue = "keeper:item:logbook"',
+        ),
+    ]:
+        text = (root / name).read_text(encoding="utf-8")
+        assert text.count(old) == 1
+        (root / name).write_text(text.replace(old, new), encoding="utf-8")
+    assert [(f.file, f.code) for f in validate(root)] == [
+        ("keeper.toml", "clue-answer-not-found"),
+        ("pilot.toml", "clue-answer-not-found"),
+    ]
