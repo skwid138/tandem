@@ -4,6 +4,7 @@
 set(TANDEM_PLATFORM_WARNINGS -Wall -Wextra -Wpedantic -Werror)
 
 add_library(tandem_headless_lib STATIC
+  cue_audition.cpp
   cue_report.cpp
   headless_cli.cpp
   json.cpp
@@ -19,12 +20,18 @@ add_executable(tandem-headless main.cpp)
 target_link_libraries(tandem-headless PRIVATE tandem_headless_lib)
 target_compile_options(tandem-headless PRIVATE ${TANDEM_PLATFORM_WARNINGS})
 
+# tandem-cues: the engine's cue sounds as WAV files, for listening.
+add_executable(tandem-cues cues_main.cpp)
+target_link_libraries(tandem-cues PRIVATE tandem_headless_lib)
+target_compile_options(tandem-cues PRIVATE ${TANDEM_PLATFORM_WARNINGS})
+
 if(TANDEM_BUILD_TESTS)
   add_executable(tandem_headless_tests
     tests/test_main.cpp
     tests/test_cli.cpp
     tests/test_json.cpp
     tests/test_cli_cues.cpp
+    tests/test_cue_audition.cpp
   )
   target_link_libraries(tandem_headless_tests PRIVATE tandem_headless_lib doctest)
   target_compile_options(tandem_headless_tests PRIVATE ${TANDEM_PLATFORM_WARNINGS})
@@ -33,6 +40,13 @@ if(TANDEM_BUILD_TESTS)
 
   # The real executable, end to end: exact exit codes and stream routing.
   set(expect ${CMAKE_CURRENT_SOURCE_DIR}/tests/expect_exit.cmake)
+  add_test(NAME tandem_cues_cli_help
+    COMMAND ${CMAKE_COMMAND} -DCOMMAND=$<TARGET_FILE:tandem-cues> -DARGS=--help
+            -DEXPECT_EXIT=0 -DSTDOUT_MATCHES=Usage: -P ${expect})
+  add_test(NAME tandem_cues_writes_files
+    COMMAND ${CMAKE_COMMAND} -DCOMMAND=$<TARGET_FILE:tandem-cues>
+            "-DARGS=--out-dir|${CMAKE_CURRENT_BINARY_DIR}/cues"
+            -DEXPECT_EXIT=0 "-DSTDOUT_MATCHES=\"cue\": \"problem\"" -P ${expect})
   add_test(NAME tandem_headless_cli_help
     COMMAND ${CMAKE_COMMAND} -DCOMMAND=$<TARGET_FILE:tandem-headless> -DARGS=--help
             -DEXPECT_EXIT=0 -DSTDOUT_MATCHES=Usage: -P ${expect})
