@@ -12,12 +12,16 @@ from .reader import join
 
 def check_roles(roles: dict[str, Role], sink: Sink) -> None:
     for role in roles.values():
+        if not role.loaded:
+            continue
         _check_start(role, sink)
         _check_references(role, roles, sink)
         _check_flags(role, sink)
         _check_items(role, sink)
         _check_reachability(role, sink)
     for role in roles.values():
+        if not role.loaded:
+            continue
         _check_clues(role, roles, sink)
 
 
@@ -190,6 +194,8 @@ def _check_clues(role: Role, roles: dict[str, Role], sink: Sink) -> None:
                     f"The clue names role '{role_id}', which is not listed in adventure.toml.",
                 )
                 continue
+            if not target_role.loaded:
+                continue  # its file problem is reported on its own
             target = target_role.scenes.get(scene_id)
             if target is None:
                 sink.error(

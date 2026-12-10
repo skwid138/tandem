@@ -105,6 +105,7 @@ def _load_role(
             f"Two roles are called '{role_id}'. Role ids must be unique.",
         )
         return None
+    unavailable = Role(role_id, role_id, file, start or "", join(where, "start"), loaded=False)
     if "/" in file or "\\" in file or file in ("", ".", "..") or file in _RESERVED_FILES:
         reader.error(
             "role-file-path",
@@ -112,7 +113,7 @@ def _load_role(
             f"'{file}' must be the name of a role file in the same directory as adventure.toml "
             "(no folders), and not adventure.toml or walkthrough.toml.",
         )
-        return None
+        return unavailable
 
     if not (root / file).is_file():
         reader.error(
@@ -121,10 +122,10 @@ def _load_role(
             f"Role '{role_id}' names the file '{file}', which does not exist next to "
             "adventure.toml.",
         )
-        return None
+        return unavailable
     data = load_toml(root / file, file, reader.sink)
     if data is None:
-        return None
+        return unavailable
     items, scenes = parse_role_file(data, file, Reader(reader.sink, file))
     return Role(role_id, name or role_id, file, start or "", join(where, "start"), scenes, items)
 

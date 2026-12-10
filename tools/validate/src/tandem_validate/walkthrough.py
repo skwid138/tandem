@@ -36,6 +36,8 @@ def check_walkthrough(data: dict[str, Any], roles: dict[str, Role], sink: Sink) 
                 "adventure.toml.",
             )
             continue
+        if not role.loaded:
+            continue
         if not isinstance(entry, dict):
             reader.error("field-type", where, f"'{role_id}' must be a table [roles.{role_id}].")
             continue

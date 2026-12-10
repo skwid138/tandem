@@ -59,3 +59,6 @@ class Role:
     start_location: str
     scenes: dict[str, Scene] = field(default_factory=dict)
     items: dict[str, str] = field(default_factory=dict)  # item id -> location
+    # False when the role is listed but its file is missing or unparseable: the role is still
+    # known, but checks that need its contents are skipped.
+    loaded: bool = True

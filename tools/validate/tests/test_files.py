@@ -61,3 +61,20 @@ def test_booleans_are_not_accepted_as_format_number(tmp_path: Path) -> None:
     text = (root / "adventure.toml").read_text(encoding="utf-8")
     (root / "adventure.toml").write_text(text.replace("format = 1", "format = true"))
     assert has(validate(root), "error", "format-unsupported")
+
+
+def test_unparseable_role_file_does_not_cascade(tmp_path: Path) -> None:
+    root = build(tmp_path)
+    (root / "beta.toml").write_text('[scenes.lab]\ntitle = "a\\q"\n', encoding="utf-8")
+    findings = validate(root)
+    assert [f.code for f in findings if f.severity == "error"] == ["toml-syntax"]
+    assert not has(findings, "error", "ref-missing-role")
+    assert not has(findings, "warning", "file-unlisted")
+
+
+def test_missing_role_file_does_not_cascade(tmp_path: Path) -> None:
+    root = build(tmp_path)
+    (root / "beta.toml").unlink()
+    findings = validate(root)
+    assert [f.code for f in findings if f.severity == "error"] == ["role-file-missing"]
+    assert not has(findings, "warning", "file-unlisted")
