@@ -56,7 +56,7 @@ Simulator controls use keys the game never sees:
 | Key | Action |
 |---|---|
 | F1 / F2, or a click | make the left / right view active |
-| F5 | reload the active view's content files, keeping its state where it still fits |
+| F5 | reload the active view's content files, keeping its state where it still fits. On a game's error screen, Enter does the same for that view |
 | Shift+F5 | reload both views' content |
 | F6 | reset the active view's role: starts over and **discards its saved progress**. The log says `progress reset`, or `reset failed: old progress may return` when the fresh state couldn't be saved (or no role is loaded yet) |
 | F12 | save a native 240 × 135 PNG of each view, named `<date>-<time>-<n>-<player>-<role>.png` |
@@ -77,7 +77,7 @@ The window title shows each player's role and which view is active. Log lines on
 
 ## Tests
 
-`ctest` runs `tandem_sim_tests` (option parsing, key mapping, present pacing, layout math), `tandem_sim_sdl_tests` (the simulator itself under SDL's dummy video driver: view switching, the composite's pixels against each game's frame, the highlight, screenshots, quitting, the F6 log, escaped log lines, presenting only on change and the present cap), two smoke runs of the real binary (`tandem_sim_smoke_*`, with `SDL_VIDEODRIVER=dummy` and `--frames`), and its exit codes. To run a smoke test by hand without a window:
+`ctest` runs `tandem_sim_tests` (option parsing, key mapping, present pacing, layout math), `tandem_sim_sdl_tests` (the simulator itself under SDL's dummy video driver: view switching, the composite's pixels against each game's frame, the highlight, screenshots, quitting, the F6 log, escaped log lines, presenting only on change and the present cap, and retrying from the error screen with Enter or F5 after the files are fixed), two smoke runs of the real binary (`tandem_sim_smoke_*`, with `SDL_VIDEODRIVER=dummy` and `--frames`), and its exit codes. To run a smoke test by hand without a window:
 
 ```sh
 SDL_VIDEODRIVER=dummy build/platform/desktop/tandem-sim --frames 10

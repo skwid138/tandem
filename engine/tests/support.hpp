@@ -116,6 +116,49 @@ class FaultyStorage : public Storage {
   MemoryStorage& backing_;
 };
 
+// A removable card over a MemoryStorage, as on the device: pull it out and
+// put it back. Once it has been out, the old mount is stale: every read fails
+// and every write is refused until refresh() remounts a card that is in.
+class RemovableStorage : public Storage {
+ public:
+  explicit RemovableStorage(MemoryStorage& backing) : backing_(backing) {}
+
+  ReadResult read(const std::string& path, std::size_t maxBytes) override {
+    if (!inserted || !mounted) {
+      return statusRead(ReadResult::Status::Failed);
+    }
+    return backing_.read(path, maxBytes);
+  }
+
+  bool write(const std::string& path, const std::string& data) override {
+    ++writes;
+    if (!inserted || !mounted) {
+      return false;
+    }
+    return backing_.write(path, data);
+  }
+
+  bool refresh() override {
+    ++refreshes;
+    mounted = inserted;
+    return mounted;
+  }
+
+  void pull() {
+    inserted = false;
+    mounted = false;  // stays stale after the card is back
+  }
+  void insert() { inserted = true; }
+
+  bool inserted = true;
+  bool mounted = true;
+  int refreshes = 0;
+  int writes = 0;
+
+ private:
+  MemoryStorage& backing_;
+};
+
 // A tiny valid adventure in directory "mini": one role, "solo", with a hall,
 // a prompt, an item and an ending. Tests edit copies of these strings.
 inline const char* const kMiniAdventure = R"(format = 1

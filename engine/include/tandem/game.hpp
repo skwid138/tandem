@@ -57,8 +57,13 @@ class Game {
   // True when the screen changed since the last render().
   bool needsRender() const;
 
-  // Development aid: reloads the content files and keeps this role's state
-  // where it still fits the new content.
+  // Reads the content files again and keeps this role's state where it still
+  // fits the new content. Each storage is refreshed first (Storage::refresh),
+  // so a re-inserted SD card is remounted. Enter on the error screen does
+  // the same: one key press, one attempt; nothing retries by itself. A
+  // failed attempt stays on the error screen with the problem as it is now,
+  // and keeps any progress held in memory for the next attempt. No save is
+  // written, cleared or reset by a load, failed or not.
   void reloadContent();
 
   // Starts this role over and discards its saved progress. Returns false if

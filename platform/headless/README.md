@@ -35,6 +35,8 @@ Double quotes group a word that contains spaces: `"type:two words"` and `type:"t
 
 The runner never advances the clock by itself, so runs are exact: add a `wait:` where an animation such as the typewriter reveal should finish. Any key finishes a reveal and does nothing else, so a key pressed mid-reveal is spent on that.
 
+Enter on the engine's error screen tries again: the engine reads the content again, so a script can't fix a file mid-run, and an unchanged problem stays on the error screen (exit code 1).
+
 Escape on a scene or an ending opens the in-game menu (Continue, Restart this role, and Choose another role when the role wasn't fixed); the snapshot's `screen` is then `"menu"`. For example, `--keys 'wait:60000 esc'` ends on the menu.
 
 ## Output and exit codes
@@ -79,4 +81,4 @@ build/platform/headless/tandem-headless play --content private/adventures --adve
 
 ## Tests
 
-`ctest` runs the in-process CLI tests (`tandem_headless_tests`: passed, failed and skipped roles, the menu, I/O failures, escaping), end-to-end checks of the real binary's exit codes (`tandem_headless_cli_*`), and `tandem_headless_walkthrough_example`, which plays the reference adventure for both roles, including its `hidden` and `wrong` steps.
+`ctest` runs the in-process CLI tests (`tandem_headless_tests`: passed, failed and skipped roles, the menu, a retry on the error screen, I/O failures, escaping), end-to-end checks of the real binary's exit codes (`tandem_headless_cli_*`), and `tandem_headless_walkthrough_example`, which plays the reference adventure for both roles, including its `hidden` and `wrong` steps.

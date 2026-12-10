@@ -78,7 +78,10 @@ const char* const kPrompt = "Enter: try it  Esc: cancel";
 const char* const kMessage = "Any key: continue";
 const char* const kInventory = "Esc: back  ;/.: scroll";
 const char* const kEnding = "The end.  i: items  Esc: menu";
-const char* const kError = "Fix the content files, then restart.";
+// Enter retries (Storage::refresh, then a reload); ;/. scroll a long error.
+const char* const kError = "Fix it, then Enter: try again  ;/.";
+// Saves that can't be read: the menu's Restart is the deliberate way out.
+const char* const kSavesError = "Enter: try again  Esc: menu  ;/.";
 const char* const kMenu = "1-9/Enter: choose  Esc: back";
 const char* const kConfirm = "Enter: start over  Esc: keep playing";
 const char* const kRevealing = "Any key: show all";

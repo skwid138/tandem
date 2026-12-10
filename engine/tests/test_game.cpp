@@ -90,7 +90,7 @@ TEST_CASE("a missing adventure, an unknown role and a broken role file are error
   CHECK(broken.snap().sceneId.empty());
 }
 
-TEST_CASE("the error screen is still: no animation, keys do nothing") {
+TEST_CASE("the error screen is still: no animation, and only Enter (a retry) changes it") {
   Play p(miniContent("format = 2\n"));
   Framebuffer frame;
   CHECK(p.g().needsRender());
@@ -98,8 +98,10 @@ TEST_CASE("the error screen is still: no animation, keys do nothing") {
   CHECK_FALSE(p.g().needsRender());
   p.g().tick(1000);
   CHECK_FALSE(p.g().needsRender());
-  press(p.g(), Key::Enter);
   type(p.g(), "1i.");
+  CHECK_FALSE(p.g().needsRender());
+  press(p.g(), Key::Enter);  // tries again, and says so
+  CHECK(p.g().needsRender());
   CHECK(p.screen() == "error");
 }
 
@@ -753,8 +755,8 @@ TEST_CASE("a tall prompt scrolls above an input line that stays on screen") {
   CHECK(p.screen() == "ending");
 }
 
-TEST_CASE("the error screen's hint doesn't mention reloading") {
+TEST_CASE("the error screen's hint says how to try again") {
   Play p(miniContent("format = 2\n"));
-  CHECK(p.g().screenText().find("Fix the content files, then restart.") != std::string::npos);
-  CHECK(p.g().screenText().find("reload") == std::string::npos);
+  CHECK(p.g().screenText().find("Fix it, then Enter: try again  ;/.") != std::string::npos);
+  CHECK(p.g().screenText().find("restart") == std::string::npos);
 }

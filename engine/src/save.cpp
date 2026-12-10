@@ -226,15 +226,23 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
   roleId_ = roleId;
   newestSlot_ = -1;
   newestSequence_ = 0;
+  usable_ = false;
+  unreadablePath_.clear();
   bool anyFile = false;
   SaveRecord newest;
   for (int slot = 0; slot < 2; ++slot) {
-    const ReadResult data = storage_.read(slotPath(adventureId, roleId, slot), kMaxSaveRecordBytes);
+    const std::string path = slotPath(adventureId, roleId, slot);
+    const ReadResult data = storage_.read(path, kMaxSaveRecordBytes);
     if (data.status == ReadResult::Status::Missing) {
       continue;
     }
     // Too large or unreadable still means a save file existed.
     anyFile = true;
+    // A read that failed says nothing about the bytes: the slot may hold
+    // good progress (a card pulled or not yet remounted).
+    if (data.status == ReadResult::Status::Failed && unreadablePath_.empty()) {
+      unreadablePath_ = path;
+    }
     SaveRecord record;
     if (!data.ok() || !decodeSaveRecord(data.data, adventureId, roleId, record)) {
       continue;
@@ -247,13 +255,28 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
     }
   }
   if (newestSlot_ >= 0) {
+    // A slot that couldn't be read beside a valid one costs at most the
+    // one save that slot may hold, and the next save repairs it; refusing
+    // would lock the player out over a card with one bad file.
+    usable_ = true;
     out = std::move(newest.state);
     return Found::Record;
   }
+  // Nothing valid, and a slot that couldn't be read: starting fresh would
+  // save over both slots within two moves. Wait until it can be read.
+  if (!unreadablePath_.empty()) {
+    return Found::Unavailable;
+  }
+  usable_ = true;
   return anyFile ? Found::Unreadable : Found::Nothing;
 }
 
 bool SaveSlots::save(const PortableState& state) {
+  // Slots that couldn't be read may hold newer progress than anything known
+  // here (Found::Unavailable): never write over them.
+  if (!usable_) {
+    return false;
+  }
   // A crafted record may carry the largest sequence; there is no next one,
   // and writing anything the decoder would reject only loses progress.
   if (newestSlot_ >= 0 && newestSequence_ == kMaxSequence) {
@@ -310,8 +333,22 @@ bool SaveSlots::reset(const PortableState& fresh) {
   return true;
 }
 
+bool SaveSlots::resetDespiteUnreadable(const PortableState& fresh) {
+  if (usable_) {
+    return reset(fresh);
+  }
+  // No record is known, so the fresh state goes to slot 0 with sequence 1,
+  // then to slot 1 with sequence 2.
+  usable_ = true;
+  if (save(fresh) && save(fresh)) {
+    return true;
+  }
+  usable_ = false;
+  return false;
+}
+
 bool SaveSlots::isFor(const std::string& adventureId, const std::string& roleId) const {
-  return adventureId_ == adventureId && roleId_ == roleId;
+  return usable_ && adventureId_ == adventureId && roleId_ == roleId;
 }
 
 }  // namespace tandem::detail

@@ -42,6 +42,22 @@ class Storage {
   // be missing, empty, or a mix of old and new bytes. Callers that need
   // durability must tolerate that (see docs/adr/0004-save-slots.md).
   virtual bool write(const std::string& path, const std::string& data) = 0;
+
+  // Re-establishes access to the medium before the engine reads it again at
+  // the player's request: Enter on the error screen, or
+  // Game::reloadContent(). A card that was pulled and put back leaves a
+  // stale mount, so on the device this remounts the SD card. The engine
+  // calls it once per request, never by itself or in a loop, on the content
+  // storage and then on the saves storage (unless both are one object).
+  // After a save failed, it also calls it on the saves storage once before
+  // the next save attempt (the player's next state-changing action), so a
+  // card put back mid-game can be saved to again: the saves storage must be
+  // able to remount on its own.
+  // Returns false if the medium is still unavailable: the engine then reads
+  // nothing and stays on its error screen. It must not create, change or
+  // delete any file. The default does nothing and succeeds: a host
+  // directory needs no refresh.
+  virtual bool refresh() { return true; }
 };
 
 }  // namespace tandem

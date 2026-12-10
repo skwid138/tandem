@@ -78,6 +78,15 @@ constexpr std::string_view kResetFailed =
 constexpr std::string_view kResetPending = "This role will start over once its content loads.";
 constexpr std::string_view kResetUnreachable =
     "Can't start over until adventure.toml loads: the saves can't be found without it.";
+// Storage::refresh() said the medium isn't there. The platform knows whether
+// that is a card or a folder; the engine doesn't.
+constexpr std::string_view kContentUnavailable =
+    "Can't reach the adventure's files: the card or folder that holds them isn't available.";
+constexpr std::string_view kSavesUnavailable =
+    "Can't reach the saves: the card or folder that holds them isn't available.";
+constexpr std::string_view kSavesDamaged = "The card or folder holding the saves has a problem: ";
+constexpr std::string_view kSavesDamagedEnd =
+    " can't be read or written, so this role can't start over. Check it on a computer.";
 
 // Enough rows for typical screens; a longer one grows the vector once.
 constexpr std::size_t kReservedLines = 128;
@@ -99,7 +108,11 @@ void formatNumber(std::uint8_t n, char out[kNumberColumns]) {
 
 struct Game::Impl {
   Impl(Storage& contentStorage, Storage& savesStorage, Options opts)
-      : content(contentStorage), slots(savesStorage), options(std::move(opts)), chosenRole(options.roleId) {
+      : content(contentStorage),
+        saves(savesStorage),
+        slots(savesStorage),
+        options(std::move(opts)),
+        chosenRole(options.roleId) {
     lines.reserve(kReservedLines);
     visible.reserve(16);
     start();
@@ -134,9 +147,16 @@ struct Game::Impl {
       showError();
       return;
     }
-    roleLoaded = true;
     PortableState saved;
-    switch (slots.open(adventure.id, info.id, saved)) {
+    const SaveSlots::Found found = slots.open(adventure.id, info.id, saved);
+    if (found == SaveSlots::Found::Unavailable) {
+      // Not playable, so nothing can be saved over the slot it couldn't
+      // read; a retry opens the slots again.
+      showUnreadableSaves();
+      return;
+    }
+    roleLoaded = true;
+    switch (found) {
       case SaveSlots::Found::Record:
         state = fromPortable(role, saved);
         enterScene(true);
@@ -150,6 +170,55 @@ struct Game::Impl {
         state = freshState(role);
         showMessage(kUnreadableSave, adventure.title, ScreenId::Scene, true);
         break;
+      case SaveSlots::Found::Unavailable:
+        break;  // handled above
+    }
+  }
+
+  void showUnreadableSaves() {
+    showSavesError("Save file " + slots.unreadablePath() +
+                   " can't be read. Your saved progress is left untouched until it can be.");
+  }
+
+  // An error about the saves, not the content: its screen also offers the
+  // menu, whose Restart is the deliberate way out of a damaged save file.
+  void showSavesError(std::string message) {
+    error = std::move(message);
+    showError();
+    savesError = true;
+  }
+
+  // Asks each storage to re-establish access before anything is read again
+  // (Storage::refresh): once per request, the content's first. One object
+  // serving both is asked once.
+  bool refreshStorage() {
+    if (!content.refresh()) {
+      error = kContentUnavailable;
+      return false;
+    }
+    if (&saves != &content && !saves.refresh()) {
+      error = kSavesUnavailable;
+      return false;
+    }
+    return true;
+  }
+
+  // Game::reloadContent(), and Enter on the error screen: one request, one
+  // attempt. Nothing retries by itself. A failed attempt on the error screen
+  // says how many have failed, so the player sees each key press was tried.
+  void reloadContent() {
+    const bool retrying = screen == ScreenId::Error;
+    reload();
+    if (screen != ScreenId::Error) {
+      failedRetries = 0;
+      return;
+    }
+    failedRetries = retrying ? failedRetries + 1 : 0;
+    if (failedRetries > 0) {
+      retryNotice = "Still failing after " + std::to_string(failedRetries) +
+                    (failedRetries == 1 ? " retry." : " retries.");
+      errorNotice = retryNotice;
+      rebuild();
     }
   }
 
@@ -162,9 +231,9 @@ struct Game::Impl {
     roleLoaded = false;
     roleIndex = -1;
     dirty = true;
-    if (!loadAdventure(content, options.adventureDir, adventure, error)) {
-      // Keep the progress in memory, so fixing the files and reloading
-      // again picks up where the player was.
+    // Keep the progress in memory on any failure, so fixing the problem and
+    // trying again picks up where the player was.
+    if (!refreshStorage() || !loadAdventure(content, options.adventureDir, adventure, error)) {
       carried = keep;
       showError();
       return;
@@ -196,16 +265,20 @@ struct Game::Impl {
       showError();
       return;
     }
-    roleLoaded = true;
-    carried.reset();
     // Keep the in-memory state: it is as new as any save. The save
     // bookkeeping stays too, unless the adventure id changed: re-reading the
     // slots would only replace what the last verified save established with
     // whatever the card returns now (review round 1, T4).
     if (!slots.isFor(adventure.id, info.id)) {
       PortableState ignored;
-      slots.open(adventure.id, info.id, ignored);
+      if (slots.open(adventure.id, info.id, ignored) == SaveSlots::Found::Unavailable) {
+        carried = keep;
+        showUnreadableSaves();
+        return;
+      }
     }
+    roleLoaded = true;
+    carried.reset();
     state = fromPortable(role, *keep);
     enterScene(true);
   }
@@ -220,7 +293,7 @@ struct Game::Impl {
     }
     if (roleLoaded) {
       const RoleState fresh = freshState(role);
-      if (!slots.reset(toPortable(role, fresh))) {
+      if (!savesReachable() || !slots.reset(toPortable(role, fresh))) {
         notice = kResetFailed;
         showMessage(notice, scene().title, ScreenId::Scene, false);
         return false;
@@ -230,33 +303,52 @@ struct Game::Impl {
       enterScene(true);
       return true;
     }
-    // The role's content didn't load (the error screen). Progress kept from
-    // before a failed reload must not come back after a reset, so reset the
-    // slots now if the adventure tells where they are, and forget the kept
-    // progress; the role then starts fresh once its content loads.
+    // The error screen: the role's content didn't load, or its saves
+    // couldn't be read. Progress kept from before a failed reload must not
+    // come back after a reset, so reset the slots now if the adventure tells
+    // where they are, and forget the kept progress; the role then starts
+    // fresh once its content loads.
     const int index = adventureLoaded ? adventure.findRole(chosenRole) : -1;
     bool done = false;
+    bool unreadable = false;
     if (index >= 0) {
       const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
       if (!slots.isFor(adventure.id, info.id)) {
         PortableState ignored;
-        slots.open(adventure.id, info.id, ignored);
+        unreadable = slots.open(adventure.id, info.id, ignored) == SaveSlots::Found::Unavailable;
       }
       PortableState fresh;
       fresh.scene = info.start;
-      done = slots.reset(fresh);
+      // A reset is always the player's own request (F6, or the menu's
+      // confirmed Restart), so it may write over slots that couldn't be read.
+      done = slots.resetDespiteUnreadable(fresh);
     }
     if (done) {
       carried.reset();
     }
+    if (done && savesError) {
+      startRole(index);  // only the saves were in the way
+      return true;
+    }
+    if (unreadable && !done) {
+      showSavesError(std::string(kSavesDamaged) + slots.unreadablePath() + std::string(kSavesDamagedEnd));
+      return false;
+    }
     errorNotice = done ? kResetPending : index >= 0 ? kResetFailed : kResetUnreachable;
-    if (screen == ScreenId::Error) {
+    if (screen == ScreenId::Error || screen == ScreenId::Menu) {
+      screen = ScreenId::Error;  // the menu's Restart comes back here
       rebuild();
     }
     return done;
   }
 
-  void persist() { saveFailed = !slots.save(toPortable(role, state)); }
+  // After a failed save the card may have been pulled and put back, which
+  // leaves a stale mount: the next save attempt refreshes the saves storage
+  // once first. One refresh per attempt, never a loop or a timer; if the
+  // storage still can't be reached, nothing is written.
+  bool savesReachable() { return !saveFailed || saves.refresh(); }
+
+  void persist() { saveFailed = !(savesReachable() && slots.save(toPortable(role, state))); }
 
   const Scene& scene() const { return role.scenes[state.scene]; }
 
@@ -328,8 +420,9 @@ struct Game::Impl {
     menu[menuCount++] = MenuEntry::Continue;
     menu[menuCount++] = MenuEntry::Restart;
     // Another role only when the player chose this one; a platform that
-    // fixed the role (one device, one role) keeps it.
-    if (options.roleId.empty()) {
+    // fixed the role (one device, one role) keeps it. Not from the error
+    // screen: progress held only in memory would be dropped.
+    if (options.roleId.empty() && menuReturn != ScreenId::Error) {
       menu[menuCount++] = MenuEntry::ChooseRole;
     }
     selected = 0;
@@ -349,16 +442,25 @@ struct Game::Impl {
       return;
     }
     if (command == Command::Back) {
-      enterScene(false);
+      closeMenu();
       return;
     }
     onList(command, number, menuCount);
   }
 
+  void closeMenu() {
+    if (menuReturn == ScreenId::Error) {
+      screen = ScreenId::Error;  // the error, its notice and its menu as they were
+      rebuild();
+    } else {
+      enterScene(false);
+    }
+  }
+
   void pickMenu(int index) {
     switch (menu[static_cast<std::size_t>(index)]) {
       case MenuEntry::Continue:
-        enterScene(false);
+        closeMenu();
         break;
       case MenuEntry::Restart:
         // Losing progress takes a second, deliberate key press.
@@ -381,6 +483,7 @@ struct Game::Impl {
 
   void showError() {
     screen = ScreenId::Error;
+    savesError = false;
     errorNotice = {};
     // Messages may quote raw content; show them in the font's alphabet.
     errorDisplay = normalizeLine(error);
@@ -509,7 +612,13 @@ struct Game::Impl {
         onMenu(command, number);
         break;
       case ScreenId::Error:
-        scrollBy(command);
+        if (command == Command::Confirm) {
+          reloadContent();  // one key press, one attempt
+        } else if (command == Command::Back && savesError) {
+          openMenu();  // its Restart is the way out of a damaged save file
+        } else {
+          scrollBy(command);
+        }
         break;
     }
   }
@@ -840,7 +949,7 @@ struct Game::Impl {
       case ScreenId::Ending:
         return hints::kEnding;
       case ScreenId::Error:
-        return hints::kError;
+        return savesError ? hints::kSavesError : hints::kError;
       case ScreenId::Menu:
         return confirming ? hints::kConfirm : hints::kMenu;
     }
@@ -990,6 +1099,7 @@ struct Game::Impl {
   // ---- data -------------------------------------------------------------
 
   Storage& content;
+  Storage& saves;  // only to refresh it; SaveSlots does the reading and writing
   SaveSlots slots;
   Options options;
   // The role being played: fixed by Options or chosen on the title screen,
@@ -1028,9 +1138,14 @@ struct Game::Impl {
 
   std::string error;
   std::string errorDisplay;
-  // A note under the error, such as the outcome of a reset; cleared when a
-  // new error is shown.
+  // A note under the error, such as the outcome of a reset or of a retry;
+  // cleared when a new error is shown.
   std::string_view errorNotice;
+  // The error is about the saves (Escape opens the menu), not the content.
+  bool savesError = false;
+  // Attempts from the error screen that failed in a row, and what it says.
+  int failedRetries = 0;
+  std::string retryNotice;
   // Text for a message screen that isn't content (a refused reset).
   std::string_view notice;
 
@@ -1053,7 +1168,7 @@ void Game::handleKey(const KeyEvent& event) { impl_->handleKey(event); }
 void Game::tick(std::uint32_t elapsedMs) { impl_->tick(elapsedMs); }
 void Game::render(Framebuffer& frame) { impl_->render(frame); }
 bool Game::needsRender() const { return impl_->dirty; }
-void Game::reloadContent() { impl_->reload(); }
+void Game::reloadContent() { impl_->reloadContent(); }
 bool Game::resetProgress() { return impl_->resetProgress(); }
 GameSnapshot Game::snapshot() const { return impl_->snapshot(); }
 std::string Game::screenText() const { return impl_->screenText(); }

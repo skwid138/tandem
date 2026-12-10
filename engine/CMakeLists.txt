@@ -61,6 +61,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_persistence.cpp
     tests/test_allocation.cpp
     tests/test_toml_hardening.cpp
+    tests/test_recovery.cpp
   )
   # The tests exercise the facade and, for the pure modules (text rules,
   # layout, save records), their internal headers in src/.

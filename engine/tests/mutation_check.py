@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Targeted mutation check of the save/load guards (CLAUDE.md, "Engineering").
+"""Targeted mutation check of the save/load and retry guards (CLAUDE.md, "Engineering").
 
 Exports the committed tree (git HEAD) into a scratch directory, then breaks
 one guarded condition at a time, rebuilds and runs the engine tests. A
@@ -11,7 +11,8 @@ Usage (standard library only; needs git, cmake and a C++17 compiler):
     python3 -I engine/tests/mutation_check.py <scratch-dir>
 
 Exit status: 0 when every mutant is killed or listed as equivalent, 1 when
-one survives, 2 on usage or setup errors. Each anchor must match exactly
+one survives, 2 on usage or setup errors or when a mutant doesn't build (it
+tests nothing, so it must be rewritten until it compiles). Each anchor must match exactly
 once, so a mutant that no longer applies fails loudly instead of passing.
 """
 
@@ -154,13 +155,145 @@ MUTANTS = [
      "    // whatever the card returns now (review round 1, T4).\n    if (true) {",
      "reload re-reads the slots and drops the bookkeeping"),
     ("M27", "engine/src/game.cpp",
-     "      if (!slots.reset(toPortable(role, fresh))) {",
-     "      if ((slots.reset(toPortable(role, fresh)), false)) {",
+     "      if (!savesReachable() || !slots.reset(toPortable(role, fresh))) {",
+     "      if (!savesReachable() || (slots.reset(toPortable(role, fresh)), false)) {",
      "a reset that wasn't saved still starts over in memory"),
     ("M28", "engine/src/game.cpp",
      "    if (done) {\n      carried.reset();\n    }",
      "    (void)done;",
      "a reset after a failed reload keeps the old progress in memory"),
+    # Content error recovery (issue #1): the retry and the guards that keep
+    # a failed load or a retry from costing saved progress.
+    ("R1", "engine/src/game.cpp",
+     "        if (command == Command::Confirm) {\n          reloadContent();  // one key press, one attempt",
+     "        if (false) {\n          reloadContent();  // one key press, one attempt",
+     "Enter on the error screen doesn't retry"),
+    ("R2", "engine/src/game.cpp",
+     "        if (command == Command::Confirm) {\n          reloadContent();  // one key press, one attempt",
+     "        if (command != Command::None) {\n          reloadContent();  // one key press, one attempt",
+     "scrolling the error screen retries too"),
+    ("R3", "engine/src/game.cpp",
+     "    if (!content.refresh()) {\n      error = kContentUnavailable;",
+     "    if (false) {\n      error = kContentUnavailable;",
+     "the content storage isn't refreshed before a retry"),
+    ("R4", "engine/src/game.cpp",
+     "    if (!content.refresh()) {\n      error = kContentUnavailable;",
+     "    if ((content.refresh(), false)) {\n      error = kContentUnavailable;",
+     "a failed content refresh is ignored: the card is read anyway"),
+    ("R5", "engine/src/game.cpp",
+     "    if (&saves != &content && !saves.refresh()) {",
+     "    if (false) {",
+     "the saves storage isn't refreshed before a retry"),
+    ("R6", "engine/src/game.cpp",
+     "    if (&saves != &content && !saves.refresh()) {",
+     "    if (!saves.refresh()) {",
+     "one storage serving both is refreshed twice per retry"),
+    ("R7", "engine/src/game.cpp",
+     "    if (&saves != &content && !saves.refresh()) {",
+     "    if (&saves != &content && (saves.refresh(), false)) {",
+     "a failed saves refresh is ignored"),
+    ("R8", "engine/src/game.cpp",
+     "    if (!refreshStorage() || !loadAdventure(content, options.adventureDir, adventure, error)) {\n      carried = keep;",
+     "    if (!refreshStorage() || !loadAdventure(content, options.adventureDir, adventure, error)) {\n      carried.reset();",
+     "a failed retry drops the progress held in memory"),
+    ("R9", "engine/src/game.cpp",
+     "    failedRetries = retrying ? failedRetries + 1 : 0;",
+     "    failedRetries = retrying ? 1 : 0;",
+     "the failed-retry count doesn't advance"),
+    ("S1", "engine/src/save.cpp",
+     "    if (data.status == ReadResult::Status::Failed && unreadablePath_.empty()) {",
+     "    if (false) {",
+     "a slot that couldn't be read counts as corrupt: the role starts fresh"),
+    ("S2", "engine/src/save.cpp",
+     "  if (!usable_) {\n    return false;\n  }",
+     "  if (false) {\n    return false;\n  }",
+     "unavailable slots still save"),
+    ("S3", "engine/src/save.cpp",
+     "  return usable_ && adventureId_ == adventureId && roleId_ == roleId;",
+     "  return adventureId_ == adventureId && roleId_ == roleId;",
+     "unavailable slots pass for open, so they aren't opened again"),
+    ("S4", "engine/src/save.cpp",
+     "  usable_ = false;\n  unreadablePath_.clear();",
+     "  unreadablePath_.clear();",
+     "an open() that finds the slots unavailable keeps the previous permission to save"),
+    ("S5", "engine/src/save.cpp",
+     "  usable_ = true;\n  return anyFile ? Found::Unreadable : Found::Nothing;",
+     "  return anyFile ? Found::Unreadable : Found::Nothing;",
+     "slots without a record never allow a save (fails closed too far)"),
+    ("S6", "engine/src/game.cpp",
+     "    if (found == SaveSlots::Found::Unavailable) {",
+     "    if (false) {",
+     "the game plays a role whose slots couldn't be read"),
+    ("S7", "engine/src/game.cpp",
+     "      if (slots.open(adventure.id, info.id, ignored) == SaveSlots::Found::Unavailable) {",
+     "      if ((slots.open(adventure.id, info.id, ignored), false)) {",
+     "a reload plays on over new slots it couldn't read"),
+    # A card put back mid-game: the save after a failed one refreshes first.
+    ("P1", "engine/src/game.cpp",
+     "  bool savesReachable() { return !saveFailed || saves.refresh(); }",
+     "  bool savesReachable() { return true; }",
+     "a save after a failed one doesn't refresh the card"),
+    ("P2", "engine/src/game.cpp",
+     "  bool savesReachable() { return !saveFailed || saves.refresh(); }",
+     "  bool savesReachable() { return saves.refresh() || !saveFailed; }",
+     "every save refreshes the card"),
+    ("P3", "engine/src/game.cpp",
+     "  bool savesReachable() { return !saveFailed || saves.refresh(); }",
+     "  bool savesReachable() { return !saveFailed || (saves.refresh(), true); }",
+     "a failed refresh is ignored: the save is written anyway"),
+    ("P4", "engine/src/game.cpp",
+     "  void persist() { saveFailed = !(savesReachable() && slots.save(toPortable(role, state))); }",
+     "  void persist() { saveFailed = !slots.save(toPortable(role, state)); }",
+     "saving after a failed save doesn't refresh"),
+    ("P5", "engine/src/game.cpp",
+     "      if (!savesReachable() || !slots.reset(toPortable(role, fresh))) {",
+     "      if (!slots.reset(toPortable(role, fresh))) {",
+     "starting over after a failed save doesn't refresh"),
+    # The deliberate way out of an unreadable-saves error.
+    ("U1", "engine/src/game.cpp",
+     "        } else if (command == Command::Back && savesError) {",
+     "        } else if (false) {",
+     "Escape on the saves error doesn't open the menu"),
+    ("U2", "engine/src/game.cpp",
+     "        } else if (command == Command::Back && savesError) {",
+     "        } else if (command == Command::Back) {",
+     "Escape on a content error opens the menu too"),
+    ("U3", "engine/src/game.cpp",
+     "      done = slots.resetDespiteUnreadable(fresh);",
+     "      done = slots.reset(fresh);",
+     "a confirmed restart can't write over unreadable slots (locked out)"),
+    ("U4", "engine/src/save.cpp",
+     "  if (save(fresh) && save(fresh)) {\n    return true;",
+     "  if (save(fresh)) {\n    save(fresh);\n    return true;",
+     "the override counts with only one slot written"),
+    ("U5", "engine/src/save.cpp",
+     "  usable_ = false;\n  return false;\n}",
+     "  return false;\n}",
+     "a failed override leaves the slots open to saves"),
+    ("U6", "engine/src/save.cpp",
+     "  if (usable_) {\n    return reset(fresh);\n  }\n",
+     "",
+     "the override on readable slots isn't a plain reset"),
+    ("U7", "engine/src/game.cpp",
+     "    if (unreadable && !done) {",
+     "    if (unreadable && !done && false) {",
+     "a failed override doesn't say the card has a problem"),
+    ("U8", "engine/src/game.cpp",
+     "    if (done && savesError) {",
+     "    if (false) {",
+     "a successful restart doesn't start the role"),
+    ("U9", "engine/src/game.cpp",
+     "    if (menuReturn == ScreenId::Error) {",
+     "    if (false) {",
+     "the menu's Continue or Escape leaves the error for a scene that isn't loaded"),
+    ("U10", "engine/src/game.cpp",
+     "    if (options.roleId.empty() && menuReturn != ScreenId::Error) {",
+     "    if (options.roleId.empty()) {",
+     "the error's menu offers another role (dropping progress held in memory)"),
+    ("U11", "engine/src/game.cpp",
+     "    savesError = false;\n    errorNotice = {};",
+     "    errorNotice = {};",
+     "a later content error keeps the saves error's menu"),
     ("M18", "engine/src/save.cpp",
      "  if (!lines.field(\"seq\", v) || !parseSequence(v, record.sequence)) {\n    return false;\n  }",
      "  if (!lines.field(\"seq\", v)) {\n    return false;\n  }\n  if (!parseSequence(v, record.sequence)) {\n    record.sequence = 0;\n  }",
@@ -242,6 +375,7 @@ def main() -> int:
     print(f"Mutation check of {head} (baseline passes)")
     print(f"{'id':4} {'result':12} {'file':22} what it breaks")
     surviving = []
+    unbuildable = []
     for mid, rel, original, mutant, what in MUTANTS:
         path = src / rel
         text = path.read_text()
@@ -257,6 +391,8 @@ def main() -> int:
             result = "equivalent"
         elif result == "survived":
             surviving.append(mid)
+        elif result == "build-failed":
+            unbuildable.append(mid)
         print(f"{mid:4} {result:12} {Path(rel).name:22} {what}")
         if failing:
             shown = "; ".join(failing[:3]) + (f"; +{len(failing) - 3} more" if len(failing) > 3 else "")
@@ -271,6 +407,9 @@ def main() -> int:
     if surviving:
         print(f"SURVIVED: {', '.join(surviving)}")
         return 1
+    if unbuildable:
+        print(f"DIDN'T BUILD (rewrite them): {', '.join(unbuildable)}")
+        return 2
     return 0
 
 
