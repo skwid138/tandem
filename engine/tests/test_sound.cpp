@@ -256,6 +256,19 @@ TEST_CASE("tones have their pitch at any rate") {
   }
 }
 
+TEST_CASE("the ticks are noise: about half the samples change sign") {
+  for (const Cue cue : {Cue::Reveal, Cue::Keystroke}) {
+    INFO(cueName(cue));
+    const auto s = renderCue(cue);
+    int changes = 0;
+    for (std::size_t i = 1; i < s.size(); ++i) {
+      changes += (s[i - 1] < 0) != (s[i] < 0) ? 1 : 0;
+    }
+    CHECK(changes > static_cast<int>(s.size()) / 4);
+    CHECK(changes < static_cast<int>(s.size()) * 3 / 4);
+  }
+}
+
 TEST_CASE("sample rates are clamped to 8 to 96 kHz") {
   CHECK(CueVoice(0).sampleRate() == CueVoice::kMinSampleRate);
   CHECK(CueVoice(7999).sampleRate() == CueVoice::kMinSampleRate);

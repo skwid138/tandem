@@ -97,6 +97,15 @@ TEST_CASE("the cue queue hands cues out oldest first, in pieces") {
   CHECK(out[0] == Cue::Back);
   CHECK(q.take(out, 2) == 0);
   CHECK(q.take(nullptr, 0) == 0);
+
+  // Never more than asked for: the rest of `out` is left alone.
+  q.push(Cue::Move);
+  q.push(Cue::Select);
+  q.push(Cue::Back);
+  Cue wide[4] = {Cue::Problem, Cue::Problem, Cue::Problem, Cue::Problem};
+  REQUIRE(q.take(wide, 2) == 2);
+  CHECK(wide[2] == Cue::Problem);
+  CHECK(q.size() == 1);
 }
 
 TEST_CASE("a full queue keeps its first 16 cues and counts the dropped ones") {
