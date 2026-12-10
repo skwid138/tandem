@@ -8,8 +8,8 @@ Labels: **[V]** verified against a cited primary source or measured here · **[S
 
 | State | What |
 |---|---|
-| Implemented | `firmware/cardputer`: PlatformIO project running the real engine; adapter (display, keyboard, SD storage on the reviewed `Storage` contract, tick loop, error screens); flash guard; post-build image check and audit; a diagnostics build for hardware validation |
-| Automatically validated | Builds of both environments (with a scratch rename of one engine helper, see [The real engine on the device](#the-real-engine-on-the-device)); host tests of key translation, SD path rules and the SD storage with fault injection (36 cases); unit tests of the image check (11 cases); targeted mutation checks of the path guards, the storage, the image check and the build gates; byte-identical builds (twice in one checkout, once from another checkout and core path); a static worst-case stack bound for the load path |
+| Implemented | `firmware/cardputer`: PlatformIO project running the real engine; adapter (display, a polled keyboard reader, SD storage on the reviewed `Storage` contract, tick loop, error and notice screens); flash and SD-format guards; post-build image check and audit; a diagnostics build for hardware validation |
+| Automatically validated | Builds of both environments; host tests of key translation, the keyboard reader, SD paths and storage with fault injection, and tick timing (55 cases); unit tests of the image check and audit (18 cases); targeted mutation checks of the storage, the reader, the timing and every gate; 12 gate-mutant builds; byte-identical builds (twice in one checkout, once from another checkout and core path); a static worst-case stack bound; the desktop suite (17 of 17) |
 | Hardware-validated | **Nothing.** No device was touched. A successful build is not evidence that the firmware runs. See [docs/hardware-validation-plan.md](../hardware-validation-plan.md) |
 
 ## Chosen stack
@@ -48,15 +48,7 @@ All versions [V] from the installed `package.json` files, `versions.txt`, `pio p
 
 ### The real engine on the device
 
-**`main` at `6d97dfe` does not compile for the device [V].** All 13 errors are in `engine/src/loader.cpp`, the first of them:
-
-```text
-engine/src/loader.cpp:357:56: error: no match for 'operator+' (operand types are 'std::__cxx11::basic_string<char>' and 'std::__detail::_Quoted_string<const std::__cxx11::basic_string<char>&, char>')
-```
-
-(lines 357, 445, 452, 469, 486, 562, 609, 629, 740, 752, 836, 865, 869). Cause: `loader.cpp` defines `std::string quoted(std::string_view)`. On the device, `toml.hpp` includes `<chrono>`, which in libstdc++ 14's C++20 mode includes `<bits/chrono_io.h>` and through it `<iomanip>` (traced with `-H`). A call `quoted(x)` with a `std::string` argument then finds `std::quoted(const std::string&)` by argument-dependent lookup, an exact match that beats the engine's `string_view` overload. The desktop's C++20 check target uses Apple clang's libc++, whose `<chrono>` doesn't pull in `<iomanip>`, so it cannot catch this. The fix belongs to the engine: rename the helper (or qualify its calls). **Everything measured below used a scratch copy with the helper renamed `quotedText`** (a 29-line rename, patch SHA-256 `9c4216ce8415fc6f55050e3e3a3d7ccc50b25a621b80a4b42f05e3a2384ea1e9`); nothing of it is committed here.
-
-History: `main` at `b9dd884` compiled cleanly (image 880,176 B with toml++'s defaults, 688,240 B with `TOML_FLOAT_CHARCONV=1` and `TOML_INT_CHARCONV=1`), which led to the engine's `<charconv>` setting in review round 1.
+`main` compiles for the device since `6f7c4bc`, which renamed the engine's `quoted()` helper: on the device, `toml.hpp` includes `<chrono>`, which in libstdc++ 14's C++20 mode pulls in `<iomanip>`, and argument-dependent lookup then picked `std::quoted` for every `quoted(std::string)` call (13 errors in `loader.cpp` at `6d97dfe`) [V]. The desktop's C++20 check now force-includes `<iomanip>`, `<chrono>` and `<sstream>`, so the same class of clash fails there too.
 
 ## Review round 1: what the adapter does
 
@@ -74,25 +66,44 @@ The contract changes of review round 1 (`docs/reviews/2026-12-10-round-1.md`, me
 | toml++ v3.5.1 with `<charconv>` for numbers | sizes below; the stringstream/locale path is gone (about 3 KB of stream code remains) |
 | present at most about 30 fps | the loop renders and pushes at most every 33 ms |
 
+## Review 2: findings and fixes
+
+Two independent reviews of the firmware at `3ac50f8`; branch `fix/firmware-review-2`.
+
+| ID | Finding | Fix | State |
+|---|---|---|---|
+| C1 | Saves were never written on a card prepared per the plan: `SdStorage` created directories only below its root, and nothing created `/sd/tandem/saves` | `SdStorage(mount, root)` creates every missing directory from just below `/sd` down to the file | [V] host tests, red then green; [HW] |
+| C2 | The library's TCA8418 reader can lock up (edge-triggered flag cleared after `INT_STAT`) and loses releases on FIFO overflow (one event per update) | own polled reader: drain the whole FIFO every pass, clear the status that was set, release all keys on overflow, set the chip up again if INT stays low ([keyboard.md](../keyboard.md#our-own-reader)) | [V] against a fake chip; [HW] soak |
+| C3 | The first tick after an error-screen retry underflowed | time read after the keys; `tickDelta` clamps to 0–1,000 ms | [V] host tests |
+| C4 | G5 could pulse low when switched to output | `gpio_set_level(5, 1)` before `pinMode` | [V] code; [HW] logic probe optional |
+| C5 | A crash in loading content could become a reboot loop | after a panic, watchdog or brownout reset: a notice and a key before loading; diagnostics always wait for a key before writing | [V] code; [HW] |
+| C6 | Plan gaps | card pulled mid-game, battery only, USB unplugged, brownout, keys during start, a typed `reset` for the software-reset check, corrected stack expectations, the flash-mode note | docs |
+| G1 | Flash writers below the `esp_flash` API not gated | ROM write/erase/unlock names, `SPIWrite`-style names and the status-register setters forbidden in the ELF; chip-driver symbols may be referenced only from the flash libraries | **Build** [V, mutants B1–B3] |
+| G2 | Nothing gated SD formatting | `f_mkfs` wrapped to a stub returning `FR_DENIED`, in `GUARDED` and forbidden in the ELF | **Build** [V, mutants E, E2] |
+| G3 | The image check missed Launcher's merged-image test | fail on AA 50 at 0x8000 or an image too short to test | **Build** [V, unit tests and the reviewer's `aa50.py`] |
+| G4 | The audit said the chip driver is reachable only through the gone API: wrong at boot | corrected under [Hazard symbol audit](#hazard-symbol-audit); owner note in the plan | docs |
+| G5 | `nvs_flash_init_partition`, secure NVS init and `EEPROMClass` not forbidden; the rollback hook not checked | forbidden; `verifyRollbackLater` must be defined by `flash_guard` | **Build** [V, mutants D, D2, G, I] |
+
 ## Sizes
 
-Commit `14b795d` plus the scratch engine fix above, version `0.1.0+g14b795d.dirty` (`.dirty` because of that fix). "Image" is `firmware.bin`, what Launcher installs. "Slot" is the image rounded up to 64 KiB. "Static RAM" is `.dram0.data + .dram0.bss`. IRAM code is 67,072 B [V, measured].
+Commit `b65cf38`, version `0.1.0+gb65cf38`. "Image" is `firmware.bin`, what Launcher installs. "Slot" is the image rounded up to 64 KiB. "Static RAM" is `.dram0.data + .dram0.bss`. IRAM code is 67,072 B [V, measured].
 
 | Environment | Image (B) | Slot | Static RAM (B) | `.flash.text` / `.flash.rodata` (B) |
 |---|---|---|---|---|
-| `cardputer` (the game, real engine) | 707,632 | 0xB0000 (704 KiB) | 28,436 | 458,764 / 141,376 |
-| `cardputer-diag` | 712,800 | 0xB0000 (704 KiB) | 28,460 | 463,584 / 141,696 |
+| `cardputer` (the game) | 706,784 | 0xB0000 (704 KiB) | 28,412 | 457,568 / 141,748 |
+| `cardputer-diag` | 712,928 | 0xB0000 (704 KiB) | 28,468 | 463,108 / 142,324 |
 
 SHA-256 (`firmware.bin`, then `firmware.elf`):
 
-- `cardputer`: `60a70aea9a9b49ca6840f826380b6ed7c425bfe0ce8f7b01d89fe5c2f3f7b35a`, `2175832bd40b772003279213e37f8cc594b7f5d259af41de1277795e2fadd308`
-- `cardputer-diag`: `bf75193c5246f519e131cfcc41ac799c5f0d0dee678168baab5b13db7993578a`, `c98a729c824ce46cab2a9cde7cc94003ba8e4cd56fe9792a9ab53777434d01ce`
+- `cardputer`: `fb4f84343285ff932f6123b86b544c6ceacb41f17bc110aa6ab74a39d198618c`, `8ec94d7a4dfb530cedaf31feb12575360c69ee54fbb3a1ef922f5d8a9d9ff6b3`
+- `cardputer-diag`: `6f178dd49b361c93d3165127955a7ca80c950b80dee9293b6d3af71c907e6167`, `46ad81042813bec5b99dc5d4bc6616f4de3de07a951d1818dcb7803d8eb98c3c`
 
-These belong to that exact tree; once the engine fix lands on `main`, the version string and so the digests change, and the sizes should not.
+Every commit has its own digests, because the version string is in the image.
 
 - **Slot budget:** both fit 0x200000 with 1.31 MiB to spare; the image check and the hazard audit pass with no failures [V].
 - **The engine costs 93 KB of flash** in the link map: toml++'s implementation 48 KB, the loader 24 KB, the game 9 KB, saves 5 KB, the rest under 4 KB each [V].
 - **toml++'s number parsing:** with `<charconv>` the stringstream/locale path (about 170 KB in the earlier probe builds) is gone; floating-point `from_chars` costs 21 KB, and about 3 KB of stream code remains linked [V].
+- The game image is 848 B smaller than at `14b795d`: FatFs's formatter is no longer linked, and the new reader and notices add a little.
 - Earlier configurations, for the record: the adapter with the placeholder engine was 583,744 B (`568b858`); a toml++ v3.4.0 probe cost about 262 KB with the stringstream path and 70 KB with `TOML_FLOAT_CHARCONV=1`.
 
 ### Where the bytes go (`cardputer`)
@@ -112,8 +123,8 @@ M5GFX 121 KB (of which fonts 18 KB), the engine 93 KB, merged string constants f
 - **Pins [V]:** SCK G40, MISO G39, MOSI G14, CS G12, on Arduino's `SPI` object, which is SPI2 (FSPI) on the ESP32-S3 (`esp32-hal-spi.h`: `#define FSPI 0 // ... S3 - SPI 2 bus`). `SPIClass::begin()` does not attach CS as hardware CS; the SD driver drives G12 itself [V] (`SPI.cpp`, `sd_diskio.cpp`). Matches the lab's pin map and M5Unified's `_pin_table_sd` [V].
 - **Shared with the Cap LoRa-1262's SX1262 [V lab reference]:** SCK/MOSI/MISO shared, radio NSS on G5. `setup()` drives **G5 high before `SPI.begin()` and any SD access**, so the radio ignores the bus and leaves MISO to the card [I: usual SPI-slave behaviour, not checked in the SX1262 datasheet]. The firmware never touches G3 (radio reset), G4 (DIO1), G6 (BUSY) or the Cap's I²C expander at 0x43 [V, code]. With the board fixed, M5Unified/M5GFX touch only the display pins (G33–G38), the internal I²C bus (G8/G9, keyboard at 0x34), G0, G10 (battery ADC), G21 (LED) and G46 on the ADV [V, source reading]; they never write 0x43 for this board. Speaker, microphone, IMU and RTC are disabled, so the ES8311 and BMI270 are not addressed [V, `M5Unified.inl`]. G5 high is harmless without a Cap [I].
 - **Frequency:** 10 MHz rather than M5Stack's example 25 MHz: the Cap adds load to the shared lines and content files are a few KB [I]. [HW] confirm reliable reads and writes.
-- **Mount [V]:** `SD.begin(12, SPI, 10 MHz, "/sd", 2, false)`. Two file slots, because each costs a 4 KB buffer at mount and the game never has more than one file open. The last argument is `format_if_empty`, which stays false, so an unreadable card is reported and never formatted (`SD.cpp`, `sd_diskio.cpp`: `f_mkfs` only if `format_if_empty`). No card-detect pin exists [V lab]; a missing or pulled card shows up as a failed mount or failed reads. FAT12/16/32 only: ESP-IDF's FatFs is built with `FF_FS_EXFAT 0` (`ffconf.h`), so an exFAT card (most SDXC cards out of the box) will not mount [V]. Long file names are on (`FF_USE_LFN 2`, 255 characters, buffer on the stack) [V].
-- **Layout:** content in `/sd/tandem/adventures/<dir>/`; saves in `/sd/tandem/saves/<id>/slot0/<role>.sav` and `slot1/` (the engine writes `<id>/slot<n>/<role>.sav` relative to the saves root, where `<id>` is the adventure's `id`). The diagnostics build writes only under `/sd/tandem/saves/_diag/`, which no adventure id can name. `joinSdPath` refuses absolute paths, `..`, `.` and backslashes (FatFs treats `\` as a separator), so nothing outside `/sd/tandem` is read or written [V, host tests]. Reads check the size with `fstat` before reading and refuse anything over the caller's limit or the adapter's 64 KiB ceiling, so an oversized file never costs RAM [V, host tests].
+- **Mount [V]:** `SD.begin(12, SPI, 10 MHz, "/sd", 2, false)`. Two file slots, because each costs a 4 KB buffer at mount and the game never has more than one file open. The last argument is `format_if_empty`, which stays false, so an unreadable card is reported and never formatted (`SD.cpp`, `sd_diskio.cpp`: `f_mkfs` only if `format_if_empty`). As a guarantee, `f_mkfs` is wrapped to a stub that refuses (`FR_DENIED`) and counts; the boot report prints `formats refused` [V, mutant E2]. No card-detect pin exists [V lab]; a missing or pulled card shows up as a failed mount or failed reads. FAT12/16/32 only: ESP-IDF's FatFs is built with `FF_FS_EXFAT 0` (`ffconf.h`), so an exFAT card (most SDXC cards out of the box) will not mount [V]. Long file names are on (`FF_USE_LFN 2`, 255 characters, buffer on the stack) [V].
+- **Layout:** content in `/sd/tandem/adventures/<dir>/`; saves in `/sd/tandem/saves/<id>/slot0/<role>.sav` and `slot1/` (the engine writes `<id>/slot<n>/<role>.sav` relative to the saves root, where `<id>` is the adventure's `id`). The diagnostics build writes only under `/sd/tandem/saves/_diag/`, which no adventure id can name. Each `SdStorage` has the mount point (`/sd`) and a root below it, and a write creates every missing directory from just below the mount point down, so a card needs only the content [V, host tests]. `joinSdPath` refuses absolute paths, `..`, `.` and backslashes (FatFs treats `\` as a separator), so nothing outside `/sd/tandem` is read or written [V, host tests]. Reads check the size with `fstat` before reading and refuse anything over the caller's limit or the adapter's 64 KiB ceiling, so an oversized file never costs RAM [V, host tests].
 - **Errors:** no card, or no `adventure.toml`, shows an error screen that waits for any key and retries. Neither path can reboot [V, code; HW confirm].
 
 ## FAT persistence semantics (for ADR-0004)
@@ -156,15 +167,16 @@ Requirements from the coordinator's deployment research (Launcher at `bmorcelli/
 
 | # | Requirement | How | State |
 |---|---|---|---|
-| 1 | App-only `.bin`: magic 0xE9, no partition table, ESP32-S3, 8 MB header, appended SHA-256, unsigned | `scripts/image_check.py` after every build: magic, chip id 9, flash-size code 3 (8 MB), first segment in DROM (an app, not a bootloader or merged image), app-descriptor magic, checksum, appended SHA-256 recomputed, nothing after it (no signature block) | **Build** [V] |
+| 1 | App-only `.bin`: magic 0xE9, no partition table, ESP32-S3, 8 MB header, appended SHA-256, unsigned | `scripts/image_check.py` after every build: magic, chip id 9, flash-size code 3 (8 MB), first segment in DROM (an app, not a bootloader or merged image), app-descriptor magic, checksum, appended SHA-256 recomputed, nothing after it (no signature block), no AA 50 at 0x8000 (Launcher's merged-image test) and long enough for that test | **Build** [V] |
 | 1 | No secure boot, flash encryption or anti-rollback | `CONFIG_SECURE_BOOT`, `CONFIG_SECURE_FLASH_ENC_ENABLED` and `CONFIG_BOOTLOADER_APP_ANTI_ROLLBACK` are unset in the libs' `sdkconfig.h` | [V] |
 | 1 | Merged image only for standalone test flashing | Not produced by the build. The command to make one is in `firmware/cardputer/README.md`, labelled never for Launcher | [V] |
 | 1 | No PSRAM | The libs are built with PSRAM support, but `CONFIG_SPIRAM_BOOT_INIT` is unset: Arduino's `psramInit()` tries, logs "PSRAM init failed!" and continues | [V]; [HW] confirm boot |
 | 2 | Slot (size rounded up to 64 KiB) ≤ 0x200000 | `custom_app_slot_budget`; the check fails the build above it and renames the image `firmware.bin.rejected` | **Build** [V, mutation] |
-| 3 | No NVS writes or erases | `nvs_flash_init` is wrapped to a no-op, so Arduino's `initArduino()` never initialises or erases NVS (it erases the whole partition on `NO_FREE_PAGES`/`NEW_VERSION_FOUND`, `esp32-hal-misc.c`); M5GFX's NVS write is skipped by the fixed board; no Preferences, Wi-Fi or Bluetooth | **Build** [V] |
-| 3 | No otadata or boot-partition changes | The libs set `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`, so `initArduino()` would mark a `PENDING_VERIFY` app valid (an otadata write). The firmware overrides Arduino's weak `verifyRollbackLater()` to skip that | [V]; runtime [HW] |
+| 3 | No NVS writes or erases | `nvs_flash_init` is wrapped to a no-op, so Arduino's `initArduino()` never initialises or erases NVS (it erases the whole partition on `NO_FREE_PAGES`/`NEW_VERSION_FOUND`, `esp32-hal-misc.c`); M5GFX's NVS write is skipped by the fixed board; `nvs_flash_init_partition*`, `nvs_flash_secure_init*`, `Preferences` and `EEPROMClass` may not be linked; no Wi-Fi or Bluetooth | **Build** [V, mutants A, D, D2, I] |
+| 3 | No otadata or boot-partition changes | The libs set `CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE`, so `initArduino()` would mark a `PENDING_VERIFY` app valid (an otadata write). The firmware overrides Arduino's weak `verifyRollbackLater()` to skip that, and the audit checks that the override is the linked one | **Build** [V, mutant G]; runtime [HW] |
+| 3 | No flash writes below the API | ROM write/erase/unlock routines, `SPIWrite`-style names, `esp_flash_set_protected_region`/`_set_chip_write_protect`/`_set_io_mode` and `esp_flash_init` may not be linked; `esp_flash_default_chip`, `esp_flash_chip_*`, `memspi_host_*` and `spi_flash_hal_program/erase*` may be referenced only from libspi_flash, libhal, libespcoredump, libesp_partition, libapp_update and Arduino's `Esp.cpp`. One write remains possible at boot: the QE bit (see the audit below) | **Build** [V, mutants B1–B3]; QE [HW] |
 | 3 | No OTA, SPIFFS, LittleFS or FAT on flash; no raw flash or partition writes; don't erase the coredump | All seven ESP-IDF flash write/erase entry points (`esp_flash_write`, `_write_encrypted`, `_erase_region`, `_erase_chip`, `esp_partition_write`, `_write_raw`, `_erase_range`) are linked to stubs that refuse and count (`-Wl,--wrap`, `src/flash_guard.cpp`). The libs enable core dump to flash (`CONFIG_ESP_COREDUMP_ENABLE_TO_FLASH`), so a crash would erase and write a coredump partition; the stubs stop that too. The boot report prints how many writes were refused | **Build** [V]; runtime [HW] |
-| 4 | Mount without formatting; only `/tandem`; error screen, never a reboot loop | see [SD card](#sd-card) | [V] code and tests; [HW] |
+| 4 | Mount without formatting; only `/tandem`; error screen, never a reboot loop | see [SD card](#sd-card); `f_mkfs` refused at link time; after a crash, watchdog or brownout reset a notice waits for a key before content is loaded | **Build** for formatting [V, mutant E2]; the rest [V] code and tests; [HW] |
 | 4 | G5 high before SD access; never G3, G4, G6; never I²C 0x43 | see [SD card](#sd-card); pins checked against the lab's hardware reference | [V] code, source reading; [HW] logic probe optional |
 | 5 | Boot behaviour under Launcher | Per the coordinator's Launcher research [S]: Launcher's bootloader starts Launcher on power-on and deep-sleep wake; resets and crashes restart the game. The game does not change otadata, so it cannot change that. An "exit to Launcher" (a short timed deep sleep) is not implemented; propose it for the engine/adapter only after the boot behaviour is confirmed | [?][HW] |
 | 5 | Bootloader compatibility | The image is built with ESP-IDF 5.5.5; Launcher's bootloader is whatever its installed version built. App image format compatibility is expected [S] | [HW] |
@@ -175,16 +187,38 @@ Requirements from the coordinator's deployment research (Launcher at `bmorcelli/
 Run on every build by `scripts/post_build.py`, results in `.pio/build/<env>/image-check.json`; by hand with `python3 -I scripts/image_check.py <bin> --map <map> --nm-output <nm.txt> --json`. Two checks:
 
 1. **Link map (`-Wl,--cref`):** each wrapped function must have no callers left and its `__wrap_` stub must come from `flash_guard`. For the record, the callers the stubs intercept (from the mutation runs): core dump, NVS, OTA (`esp_ota_ops.c`), `esp_partition`, `bootloader_flash.c`, and Arduino's `Esp.cpp` (`ESP.flashWrite` and friends).
-2. **Final ELF (`xtensa-esp32s3-elf-nm`):** none of the real flash write/erase functions, `nvs_flash_init`/`nvs_flash_erase*`, `esp_ota_begin/write/end/set_boot_partition`, `esp_core_dump_image_erase`, Wi-Fi or Bluetooth start-up, SPIFFS/LittleFS/wear-levelled FAT, `UpdateClass`, `Preferences`, or Matter (`esp_matter`, `chip::`) may be linked.
+   The map audit also allows references to the flash chip driver (`esp_flash_default_chip`, `esp_flash_chip_*`, `memspi_host_*`, `spi_flash_hal_program/erase*`) only from the flash libraries listed above, and requires `verifyRollbackLater` to be defined by `flash_guard`.
+2. **Final ELF (`xtensa-esp32s3-elf-nm`):** none of the real flash write/erase functions, the ROM flash writers (`esp_rom_spiflash_write*` except `_write_enable`, `_erase*`, `_unlock`, `_clear_bp`, `SPIWrite`, `SPIErase*`, `SPIUnlock`, `SPI_Write_Encrypt*`), the status-register setters (`esp_flash_set_protected_region`, `_set_chip_write_protect`, `_set_io_mode`), `esp_flash_init`, `nvs_flash_init`/`_init_partition*`/`_secure_init*`/`_erase*`, `f_mkfs`, `esp_ota_begin/write/end/set_boot_partition`, `esp_core_dump_image_erase`, Wi-Fi or Bluetooth start-up, SPIFFS/LittleFS/wear-levelled FAT, `UpdateClass`, `Preferences`, `EEPROMClass`, or Matter (`esp_matter`, `chip::`) may be linked.
 
-Result for both environments: no failures [V]. Still linked, reported and harmless: `esp_ota_mark_app_valid_cancel_rollback` and friends (Arduino's rollback check, skipped; its otadata write would hit the stubs), `nvs_set_u32` (M5GFX's skipped autodetect path; NVS is never initialised), `esp_rom_spiflash_write_enable` (a ROM address). The flash chip driver's own write functions (`spi_flash_chip_generic_write` and similar) remain in the image, reachable only through the driver table from the public API functions, which are gone [I from V].
+Result for both environments: no failures [V]. Still linked, reported and harmless: `esp_ota_mark_app_valid_cancel_rollback` and friends (Arduino's rollback check, skipped; its otadata write would hit the stubs), `nvs_set_u32` (M5GFX's skipped autodetect path; NVS is never initialised), `esp_rom_spiflash_write_enable` (a ROM address). The flash chip driver's write functions (`spi_flash_chip_generic_write` and similar) remain in the image behind the driver table.
 
-Limitations: a function being absent proves it cannot be called; a function being present proves nothing either way. The guard covers ESP-IDF's public API, not code that would drive the flash chip driver or ROM routines directly; nothing in this image does so [I].
+**Correction (review 2, G4): one flash write can still happen, at boot [V].** `esp_flash_init_main` (ESP-IDF v5.5.5 `esp_flash_api.c`) calls the chip driver's `set_io_mode` before the app runs. The image header says DIO (PlatformIO writes `dio` for a `qio` board: `_get_board_flash_mode` in the platform's `main.py`), but the precompiled libraries run QIO (`qio_qspi`, `CONFIG_ESPTOOLPY_FLASHMODE_QIO`). In QIO mode, `spi_flash_common_set_io_mode` reads the status register and, only if the Quad Enable bit is clear, writes it back with QE set; it never clears QE (`force_check = false`, `spi_flash_chip_generic.c`). So at most one non-volatile status-register write, and none if QE is already set, as it is after any QIO firmware has run. The firmware keeps QIO; the validation plan asks the owner to confirm the resident MeshCore build's flash mode with the lab [HW].
+
+Limitations: a function being absent proves it cannot be called; a function being present proves nothing either way. The cross-reference rule catches new code that touches the chip driver; the ROM list catches the ROM routines by name. A ROM routine called through a hand-made function pointer would slip past both [I]; nothing in this image does that.
+
+### Gate mutants (review 2)
+
+Each review build was reconstructed in a scratch clone at `e9ddf5c` (the reviewers' exact diffs were not kept: their helper resets the tree) and built; `firmware.bin.rejected` means the post-build gate failed the build [V]:
+
+| Build | What it adds | Gate result |
+|---|---|---|
+| A | `Preferences` begin/putInt | rejected: `Preferences` linked |
+| B1 | `esp_rom_spiflash_erase_sector()` | rejected: ROM writer linked |
+| B2 | `esp_flash_default_chip->chip_drv->erase_sector()` | rejected: chip driver referenced from `main.cpp.o` |
+| B3 | `esp_flash_set_io_mode()` | rejected: chip driver referenced, setter linked |
+| D | `nvs_flash_init_partition()` | rejected |
+| D2 | `nvs_flash_secure_init()` | rejected |
+| E | `SD.begin(..., format_if_empty = true)` | builds: neutralized, the real `f_mkfs` has no callers and the stub refuses |
+| E2 | E without `--wrap=f_mkfs` | rejected: `f_mkfs` has callers and is linked |
+| F | `--wrap=esp_partition_erase_range` removed | rejected |
+| G | `verifyRollbackLater` override removed | rejected: not defined by `flash_guard` |
+| H | budget below the image | rejected |
+| I | `EEPROM` begin/write/commit | rejected: `EEPROMClass` linked |
 
 ## Resource budget
 
-- **Static RAM:** 28,436 B (`.dram0.data` 15,372 + `.dram0.bss` 13,064) [V]. IRAM code 67,072 B, which takes the same amount out of the shared SRAM [V].
-- **Heap [I from V].** The 8-bit heap regions run from `_heap_start` (0x3FC9B518) to 0x3FCF0000 (about 347 KB), plus 0x3FCF0000–0x3FCF8000 (32 KB, usable because the data cache is 32 KB): about 380 KB before any task or driver allocates (ESP-IDF v5.5.5 `heap/port/esp32s3/memory_layout.c`, the libs' `sdkconfig.h`). Known deductions: the 16 KB loop-task stack, the esp_timer task (8 KB), the SD mount (one FatFs volume with a 4 KB window plus two file objects with 4 KB buffers each, about 13 KB, because `FF_MAX_SS` is 4096 in these libraries [V, `ffconf.h`, `vfs_fat.c`]) and the 64,800-byte frame. Wi-Fi and Bluetooth are never started. **Estimate: about 230–280 KB free after the frame is allocated** [I], against the reviewer's estimate of about 120 KB peak while loading a 20 KB role file [I]. The `boot:` line of the serial report is printed right after the frame is allocated; the diagnostics build measures a real load (heap kept, heap peak) [HW].
+- **Static RAM:** 28,412 B (`.dram0.data` 15,372 + `.dram0.bss` 13,040) [V]. IRAM code 67,072 B, which takes the same amount out of the shared SRAM [V].
+- **Heap [I from V].** The 8-bit heap regions run from `_heap_start` (0x3FC9B500) to 0x3FCF0000 (about 347 KB), plus 0x3FCF0000–0x3FCF8000 (32 KB, usable because the data cache is 32 KB): about 380 KB before any task or driver allocates (ESP-IDF v5.5.5 `heap/port/esp32s3/memory_layout.c`, the libs' `sdkconfig.h`). Known deductions: the 16 KB loop-task stack, the esp_timer task (8 KB), the SD mount (one FatFs volume with a 4 KB window plus two file objects with 4 KB buffers each, about 13 KB, because `FF_MAX_SS` is 4096 in these libraries [V, `ffconf.h`, `vfs_fat.c`]) and the 64,800-byte frame. Wi-Fi and Bluetooth are never started. **Estimate: about 230–280 KB free after the frame is allocated** [I], against the reviewer's estimate of about 120 KB peak while loading a 20 KB role file [I]. The `boot:` line of the serial report is printed right after the frame is allocated; the diagnostics build measures a real load (heap kept, heap peak) [HW].
 - **Flash:** 8 MB chip; the image is 0.71 MB. Standalone builds use `default_8MB.csv` (two 3.25 MB app slots); under Launcher only the app slot size matters.
 - **Content:** each file is read whole into RAM after a size check (the engine's limits: 8 KB for `adventure.toml`, 24 KB for a role file; the adapter's backstop: 64 KiB), then parsed; the engine copies what it needs and drops the tree.
 
@@ -192,14 +226,15 @@ Limitations: a function being absent proves it cannot be called; a function bein
 
 The game runs in Arduino's loop task. Its default is 8,192 B (`CONFIG_ARDUINO_LOOP_STACK_SIZE`); the firmware sets **16,384 B** with `SET_LOOP_TASK_STACK_SIZE(16 * 1024)`, and the linked `getArduinoLoopTaskStackSize()` returns `1 << 14` [V, disassembly]. That takes 8 KB more heap.
 
-**Static worst case [V for the frames; I for the bound]: 12,848 B from the top of the loop task, 12,400 B from `Game::Game`. Margin: 3,536 B (22 %) of 16 KB.**
+**Static worst case [V for the frames; I for the bound] at `b65cf38`: 13,040 B from the top of the loop task in the game build (margin 3,344 B, 20 %), 13,584 B in the diagnostics build (margin 2,800 B), 12,400 B from `Game::Game`.**
 
-- **Method.** Every function's frame is the operand of its `entry a1, N` (windowed ABI) in the disassembled `firmware.elf`, which includes the register-spill areas. Direct calls come from `call0/4/8/12`. Indirect calls are added by hand where they matter: the engine's `Storage` calls to `SdStorage`, `SdStorage`'s `FileIo` pointers, newlib's syscalls to the FAT VFS, and FatFs's disk I/O to Arduino's SD driver. objdump leaves 241 precompiled functions undecoded; the VFS syscalls and the FatFs disk dispatch among them take their frames from the library objects (32 B each). Recursion is bounded per cycle, and the longest path through the graph is the bound. Exception paths (`__cxa_throw`, `_Unwind_*`) are left out: nothing in the firmware catches, so a throw ends in `abort`. The frames agree with `-fstack-usage` (a separate build with `-fstack-usage -fcallgraph-info=su`) for every load-path function checked: `loadRole` 816, `readAndParse` 272, `do_parse` 544, `parse_value` 640, `parse_array` 80, `parse_float` 464.
+- **Method.** Every function's frame is the operand of its `entry a1, N` (windowed ABI) in the disassembled `firmware.elf`, which includes the register-spill areas. Direct calls come from `call0/4/8/12`. Indirect calls are added by hand where they matter: the keyboard's handler pointer, the engine's `Storage` calls to `SdStorage`, `SdStorage`'s `FileIo` pointers, newlib's syscalls to the FAT VFS, and FatFs's disk I/O to Arduino's SD driver. objdump leaves 241 precompiled functions undecoded; the VFS syscalls and the FatFs disk dispatch among them take their frames from the library objects (32 B each). Recursion is bounded per cycle, and the longest path through the graph is the bound. Exception paths (`__cxa_throw`, `_Unwind_*`) are left out: nothing in the firmware catches, so a throw ends in `abort`. The frames agree with `-fstack-usage` (a separate build with `-fstack-usage -fcallgraph-info=su`) for every load-path function checked: `loadRole` 816, `readAndParse` 272, `do_parse` 544, `parse_value` 640, `parse_array` 80, `parse_float` 464.
 - **Reproduce:** `python3 -I firmware/cardputer/scripts/stack_bound.py firmware/cardputer/.pio/build/cardputer/firmware.elf --toolchain .cache/platformio/packages/toolchain-xtensa-esp-elf/bin` (its docstring has the method; EDGES, OVERRIDES and DEPTH hold every assumption).
-- **The worst path:** `loopTask` → `setup` → `startGame` (304) → `Game::Game` (112) → `Impl::start` (176) → `startRole` (128) → `loadRole` (816) → `readAndParse` (272) → `toml::parse` (176) → `do_parse` (544) → the parser's recursive cycle (`parse_value` 640 B, then `parse_array` or `parse_inline_table`; **1,024 B per nesting level**) → `parse_float` (464) → `from_chars` → fast_float's big-number path (about 2.3 KB).
+- **The worst path (game build):** `loopTask` → `loop` → `Keyboard::poll` (192) → `handle` (32) → `startGame` (352) → `Game::Game` (112) → `Impl::start` (176) → `startRole` (128) → `loadRole` (816) → `readAndParse` (272) → `toml::parse` (176) → `do_parse` (544) → the parser's recursive cycle (`parse_value` 640 B, then `parse_array` or `parse_inline_table`; **1,024 B per nesting level**) → `parse_float` (464) → `from_chars` → fast_float's big-number path (about 2.3 KB).
 - **Recursion bound.** `parse_value` raises `nested_values` on entry and fails once it exceeds `TOML_MAX_NESTED_VALUES` (6), so at most 7 of its frames are on the stack (the seventh returns at once): 7,248 B for the cycle. The other bounded recursions (std stable sort of at most 1,536 values, the tree walk in `update_region_ends`) sit on shorter paths.
 - **Not counted:** the interrupted-context frame the FreeRTOS port saves on the task stack (a few hundred bytes [I]); interrupts themselves run on the ISR stack.
 - **The reviewer's estimate** (about 6.3 KB plus about 1 KB per level, 12–13 KB at 6) agrees.
+- The diagnostics build's path is the same through `startDiag` (656 B, with the load measurement inlined) and a larger `handle` (272 B).
 - Keeping 16 KB is enough with a measured margin; 20 KB would cost 4 KB more heap for no known need. The diagnostics build reports the real high-water mark after a load, and the validation plan adds a load at the nesting cap [HW].
 
 Other stack facts: FatFs keeps its long-file-name buffer on the caller's stack (`f_open`'s frame is 624 B; the whole SD read path is 1,728 B, far below the parse path). The task watchdog checks only CPU0's idle task, and Arduino's loop-task watchdog is off by default, so a long parse on CPU1 does not trip it [V].
@@ -222,7 +257,7 @@ What makes the bytes repeatable [V]:
 - It maps the normalised repository root and the PlatformIO core directory to fixed names with `-ffile-prefix-map`. A first attempt with `$PROJECT_DIR/../..` never matched (GCC compares prefixes as text) and two absolute paths reached the image through asserts.
 - The version string depends only on the commit (and gets `.dirty` if the tree has any change, tracked or not).
 
-Results at commit `14b795d` plus the scratch engine fix (patch `9c4216ce…`), both environments [V]. The same three-way comparison passed earlier at `9d68db1`, `5ceeb45` and `568b858` (placeholder engine; `568b858` was also reproduced by the coordinator):
+Results at commit `b65cf38`, both environments [V]. The same three-way comparison passed earlier at `9d68db1`, `5ceeb45`, `568b858` (also reproduced by the coordinator) and `14b795d` plus a scratch engine fix:
 
 | Build | Where | firmware.bin and firmware.elf |
 |---|---|---|
@@ -230,25 +265,30 @@ Results at commit `14b795d` plus the scratch engine fix (patch `9c4216ce…`), b
 | 2 | the same clone, `.pio/build` removed, built again | byte-identical to 1 |
 | 3 | a second clone at another path, with its own core directory and `.pio` | byte-identical to 1 |
 
-Clones were used so the worktree's engine stays untouched; both clones carry the same uncommitted engine fix, hence `.dirty`.
+Clean clones were used, so the version has no `.dirty`.
 
 Limits: the other-path build reused the same downloaded packages; a fresh download and a Linux host were not tried. The lab found that toolchain packages for other hosts embed different paths in newlib's assert strings, so a Linux build is expected to differ [S] (cardputer-lab `research/meshcore-builds/README.md`). The PlatformIO venv's Python packages: `platformio==6.2.0` with `click 8.5.1`, `requests 2.34.2`, `pyelftools 0.33`, `pyserial 3.5` and others (`uv pip freeze`, 23 packages). Library trees (`.pio/libdeps/cardputer`, SHA-256 over sorted per-file digests, excluding `.piopm` and `.git`): IRremote `bf339a0f…`, M5Cardputer `1cdf8e71…`, M5GFX `52d9b838…`, M5Unified `78049ed6…`.
 
 ## Verification performed
 
-- Host tests (`firmware/cardputer/host-tests`, Apple clang, doctest 2.4.11): 36 cases, 333 assertions, all passing, including that bare `` ` `` `;` `.` `,` `/` reach the engine as characters. They include `SdStorage` on a temporary directory with injected failed and short writes, failed `fsync` and `close`, failed and short reads, an unopenable file, read-only directories and paths outside the root.
-- Image-check tests (`python3 -I firmware/cardputer/scripts/test_image_check.py`): 11 cases passing.
-- Targeted mutation checks (scratch copies, 2026-12-10, re-run on `14b795d` with the same results; each mutant rebuilt from clean, because macOS `make` missed same-second edits in a first run):
-  - SD path guards: 5 of 6 mutants killed (empty, absolute, backslash, `..`, `.`). Survivor: `start <= size` → `start < size` is equivalent (it only skips the empty component after a trailing slash, which is allowed anyway).
-  - SD storage: 16 mutants, 13 killed: ignoring a failed `fsync`, a failed `close`, a failed `write` or a zero-length one (which would loop forever), writing only once, not tolerating an existing directory, both path guards, missing reported as failed and the reverse, the caller's limit, the adapter's ceiling, ignoring a failed `read`. Three equivalent survivors, each still failing closed one step later: ignoring a failed `open` for writing (the next `write` or `fsync` on fd -1 fails), ignoring a failed `mkdir` (`open` then fails), dropping the regular-file check (`read` on a directory fails). Two tests came out of this: a second save into an existing directory, and an unopenable file reported as Failed rather than Missing.
-  - Image check and audit: 15 of 16 killed. Survivor: dropping the symbol-type filter in `audit_elf` is equivalent for `nm` output, whose undefined symbols have no address column and are skipped by the field count.
-  - Build gates: removing `--wrap` for `esp_partition_write`, `esp_flash_erase_region` or `nvs_flash_init`, and lowering the budget below the image (0x80000 with the placeholder engine, 0xA0000 with the real one), each failed the build with the expected message and renamed the image `firmware.bin.rejected`.
+- Host tests (`firmware/cardputer/host-tests`, Apple clang, doctest 2.4.11): 55 cases, 852 assertions, all passing: key translation; the TCA8418 reader against a fake chip (decoding all 56 keys against the library's grid, full drains, overflow, a stuck interrupt, I2C failure, configuration, the stuck-line watch); SD paths; `SdStorage` on a temporary directory (missing roots and an empty card, limits, error mapping, injected failed and short writes, failed `fsync` and `close`, failed and short reads); tick deltas.
+- Image-check and audit tests (`python3 -I firmware/cardputer/scripts/test_image_check.py`): 18 cases passing.
+- The reviewer's `aa50.py` reproducer now fails the image check.
+- Desktop suite (`ctest`, the root CMake project at this branch): 17 of 17 passed.
+- Targeted mutation checks (scratch copies, 2026-12-10, each mutant rebuilt from clean):
+  - SD storage, review 2: 9 of 9 killed (directories from the root instead of the mount point, both root and path guards, EEXIST, `fsync`, `close`, Missing/Failed, both size limits).
+  - TCA8418 reader: 15 of 17 killed. Equivalent survivors: dropping the key-number upper bound (the row check rejects the same keys) and dropping the early stop on a zero event (the next reads return zero and are skipped).
+  - Tick delta: 2 of 2 killed.
+  - SD path guards (unchanged): 5 of 6 killed, 1 equivalent (as before).
+  - Image check and audit: 29 of 30 killed, including every review-2 gate (AA 50, short image, cross-reference rule and its allow-list, the `flash_guard` definer, ROM, `SPI*` and setter names, `f_mkfs` guarded and forbidden, EEPROM, secure and partition NVS init). Survivor: the symbol-type filter in `audit_elf`, equivalent for `nm` output.
+  - Build gates: the 12 gate-mutant builds above.
 - Byte-identical builds (above).
 
 ## Limitations and open questions
 
-- **`main` does not build for the device** until the engine's `quoted` helper is renamed (see [The real engine on the device](#the-real-engine-on-the-device)). The desktop's C++20 check target can't see this class of problem, because libc++ and libstdc++ include different headers transitively; only a libstdc++ build (this one, or a GCC build on Linux) can.
-- **Nothing has run on a device.** Every [HW] item above is open, starting with: boot to the title screen, keyboard events, SD read and write, frame time, free heap, the heap and stack of a real content load, flash writes refused = 0, behaviour with and without the Cap, behaviour under Launcher.
+- The keyboard reader is new code; the lock-up and lost releases it fixes are inferred from the library's source, and it is tested against a fake chip only [HW: Stage 3 soak].
+- The boot-time QE write (G4) can't be blocked by the firmware; whether it ever happens depends on the resident firmware's flash mode [HW].
+- **Nothing has run on a device.** Every [HW] item above is open, starting with: boot to the title screen, keyboard events, SD read and write (including the first save on a card without `/tandem/saves`), frame time, free heap, the heap and stack of a real content load, flash writes refused = 0, behaviour with and without the Cap, behaviour under Launcher.
 - The stack bound is static and assumes the hand-resolved indirect calls are complete for the load path; the diagnostics build's high-water mark is the check [HW].
 - On the device, a content error shows the engine's error screen ("Fix the content files, then restart."): restarting means switching off and on, and under Launcher that returns to Launcher first. An adapter key to reload content on that screen would need the coordinator's decision.
 - Exit to Launcher and Launcher's boot behaviour [?][HW].

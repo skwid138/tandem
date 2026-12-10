@@ -44,6 +44,8 @@ As the library's key table gives it (`_key_value_map` in `Keyboard.h`, M5Cardput
 
 ## What the library reports
 
+The firmware no longer uses the library's reader (see [Our own reader](#our-own-reader)); it still uses the library's key table. What the library does:
+
 M5Cardputer 1.2.0 (commit `2d4fa66`) [V] [4]:
 
 - `M5Cardputer.update()` calls `M5.update()`, `Keyboard.updateKeyList()` and `Keyboard.updateKeysState()`.
@@ -57,6 +59,24 @@ M5Cardputer 1.2.0 (commit `2d4fa66`) [V] [4]:
 - **Repeat:** none. A held key stays in the list; nothing reports it again [V] [4][6].
 - **Board selection:** `Keyboard.begin()` picks the reader from `M5.getBoard()`. M5Unified/M5GFX detect the ADV by an I²C acknowledge at 0x34 on G8/G9, or take a board fixed at build time (`BOARD_ID`) [V] [7]. The firmware fixes the board (see [embedded-platform.md](research/embedded-platform.md#build-configuration-findings)).
 
+### Our own reader
+
+Review 2 found two ways the library's ADV reader fails (C2) [I from V source; HW to observe]:
+
+- **Lock-up.** The interrupt handler fires on a change of INT (G11). `update()` reads one event, then clears the chip's interrupt status and drops its flag only if no event is pending. An event that arrives between those steps keeps INT low without another edge, and the flag can end up clear while the chip still holds events: from then on nothing is read. The same window exists at boot, between the library's FIFO flush and attaching the interrupt, which is likely when the game starts from Launcher while a key (Enter) is being released.
+- **Lost releases.** One event per `update()` means a burst of more than 10 events during blocking work (a content load, a frame push) overflows the FIFO. The chip then drops events, and a lost release leaves Fn or Shift "held" or an arrow repeating forever.
+
+The firmware therefore starts M5Cardputer without its keyboard (`M5Cardputer.begin(cfg, false)`) and reads the TCA8418 itself ([`tca8418.cpp`](../firmware/cardputer/src/tca8418.cpp), [`keyboard.cpp`](../firmware/cardputer/src/keyboard.cpp)):
+
+- **Setup:** ROW0–6 and COL0–7 as the keypad (the same 7 × 8 matrix as the library), FIFO emptied, interrupt status cleared.
+- **Every loop pass (about every 5 ms):** read the interrupt status and the event count over I²C, pop that many events (the whole FIFO), then clear exactly the status bits that were set. It never depends on INT edges, so it cannot lock up.
+- **Decoding:** key number `row * 10 + column + 1`, bit 7 = pressed, mapped to the printed grid with the library's formula; the key's codes come from the library's table (`getKeyValue`). Tested on the host for all 56 keys.
+- **Overflow:** if the chip reports a FIFO overflow, every key counts as released (the translator forgets held modifiers and stops any repeat). A key still held counts again from its next press.
+- **Recovery:** if INT stays low (or I²C keeps failing) for 500 ms while polls find nothing, the chip is set up again.
+- **Cost:** two or three I²C register reads per pass, about 0.2 ms at 400 kHz [I].
+
+The diagnostics build shows the number of overflows and recoveries [HW].
+
 ### Versions
 
 | Library version | ADV keyboard | Fn layer (arrows, Esc, Del, F-keys) | In the PlatformIO registry |
@@ -69,7 +89,7 @@ M5Cardputer 1.2.0 (commit `2d4fa66`) [V] [4]:
 
 ## Mapping to `tandem::KeyEvent`
 
-Implemented in [`firmware/cardputer/src/key_translator.cpp`](../firmware/cardputer/src/key_translator.cpp) and tested on the host (`firmware/cardputer/host-tests`). The firmware compares the library's key list between polls; for each key that went down it passes the key's three codes from `getKeyValue()` to the translator.
+Implemented in [`firmware/cardputer/src/key_translator.cpp`](../firmware/cardputer/src/key_translator.cpp) and tested on the host (`firmware/cardputer/host-tests`). The reader above delivers each press and release from the chip; the translator gets the key's three codes from the library's table.
 
 | Keys | `KeyEvent` | Notes |
 |---|---|---|
@@ -87,7 +107,7 @@ Implemented in [`firmware/cardputer/src/key_translator.cpp`](../firmware/cardput
 
 **Repeat:** the arrows and Backspace repeat after 450 ms, then every 70 ms, until released or until a modifier changes. Characters, Enter and Tab never repeat. A late poll gets one repeat, not a burst. These timings are provisional [HW].
 
-**Polling:** the firmware polls every 5 ms between frames. A full-frame redraw takes about 13 ms (see [embedded-platform.md](research/embedded-platform.md#display)). The chip queues 10 events, about five keystrokes, so typing during a redraw is not lost; a long blocking load could overflow the queue [I].
+**Polling:** the firmware polls every 5 ms between frames and drains the whole FIFO each time. A full-frame redraw takes about 13 ms (see [embedded-platform.md](research/embedded-platform.md#display)). The chip queues 10 events, about five keystrokes, so typing during a redraw is not lost. Only a long blocking step (a content load) with fast typing can overflow it, and then every key counts as released rather than stuck [I; HW: the soak test in the validation plan].
 
 ## What the keys do in the game
 
@@ -122,8 +142,8 @@ The proposals of the first round of this document (bare arrows and Escape, Backs
 - Physical legends vs the library table, including which keys carry printed arrows and "esc"/"del" [HW].
 - Ghosting with three-key chords; whether the ADV matrix really has no diodes [HW].
 - Repeat timings, and whether 5 ms polling feels immediate [HW].
-- FIFO overflow if the game blocks for long with keys being pressed: the library neither checks nor clears the chip's overflow flag [V] [4]; effect not measured [HW].
-- The library reads one FIFO event per `update()`. If a release is lost (overflow), the key stays "down" in the list until it is pressed again [I].
+- FIFO overflow if the game blocks for long with keys being pressed: detected, and every key counts as released; how often it happens is not measured [HW].
+- The polled reader is new code on a chip nobody here has observed: the lock-up and the lost releases are inferred from the library's source, and the fix is tested against a fake chip only [HW: Stage 3 soak].
 - The firmware supports only the ADV: it fixes the board at build time. On an original Cardputer it would use the wrong keyboard reader [I].
 
 ## Sources

@@ -14,12 +14,15 @@ Building never touches a device. Uploading, monitoring or anything else that ope
 
 ```text
 platformio.ini        pinned platform, packages, libraries; two environments
-src/main.cpp          setup, loop, error screens, SD mount, radio NSS
+src/main.cpp          setup, loop, error and notice screens, SD mount, radio NSS
+src/keyboard.*        polls the keyboard controller, delivers KeyEvents
+src/tca8418.*         keyboard controller: decode, drain, recover (pure C++, host-tested)
 src/key_translator.*  keys -> KeyEvent (pure C++, host-tested)
+src/loop_timing.hpp   tick deltas (host-tested)
 src/sd_paths.*        SD path rules (pure C++, host-tested)
-src/sd_storage.*      tandem::Storage over the ESP-IDF VFS (FatFs)
+src/sd_storage.*      tandem::Storage over the ESP-IDF VFS (FatFs; host-tested)
 src/screen.*          frame present and text screens (M5GFX)
-src/flash_guard.*     keeps the firmware from writing the flash
+src/flash_guard.*     keeps the firmware from writing the flash or formatting the card
 src/diag.*            diagnostics build only (SD self-test, key display)
 src/version.hpp       firmware version string
 scripts/              build hooks: reproducibility, version, image check and audit
@@ -53,7 +56,7 @@ PLATFORMIO_CORE_DIR="$PWD/../../.cache/platformio" PLATFORMIO_SETTING_ENABLE_TEL
 | Environment | Purpose |
 |---|---|
 | `cardputer` (default) | the firmware |
-| `cardputer-diag` | hardware validation: SD self-test, a measured content load (time, heap, stack), frame-push timing, a screen showing every key event (no game) |
+| `cardputer-diag` | hardware validation, after a key press: SD self-test, a measured content load (time, heap, stack), frame-push timing, a screen showing every key event and the keyboard reader's recoveries; typing `reset` and Enter restarts in software (no game) |
 
 Outputs, in `firmware/cardputer/.pio/build/<environment>/` (git-ignored; never commit them):
 
@@ -66,10 +69,10 @@ Outputs, in `firmware/cardputer/.pio/build/<environment>/` (git-ignored; never c
 
 `scripts/post_build.py` runs after `firmware.bin` is written. The build fails, and the image is renamed `firmware.bin.rejected`, unless:
 
-- the image is app-only (magic 0xE9, first segment in DROM), for the ESP32-S3, with an 8 MB flash header, a correct checksum and appended SHA-256, and nothing after it (unsigned);
+- the image is app-only (magic 0xE9, first segment in DROM), for the ESP32-S3, with an 8 MB flash header, a correct checksum and appended SHA-256, nothing after it (unsigned), and no AA 50 at 0x8000 (Launcher would take it for a merged image);
 - rounded up to 64 KiB it fits `custom_app_slot_budget` (0x200000, the largest Launcher app slot);
-- the link map shows no remaining callers of the ESP-IDF flash write/erase functions (all go to `src/flash_guard.cpp`);
-- the final ELF contains none of: the real flash write/erase functions, NVS init or erase, OTA writes, core-dump erase, Wi-Fi or Bluetooth start-up, SPIFFS, LittleFS or wear-levelled FAT, `Update`, `Preferences`, Matter.
+- the link map shows no remaining callers of the ESP-IDF flash write/erase functions or of `f_mkfs` (all go to `src/flash_guard.cpp`), no reference to the flash chip driver outside the flash libraries, and the rollback hook from `flash_guard`;
+- the final ELF contains none of: the real flash write/erase functions, ROM flash writers, the flash status-register setters, NVS init (any variant) or erase, `f_mkfs`, OTA writes, core-dump erase, Wi-Fi or Bluetooth start-up, SPIFFS, LittleFS or wear-levelled FAT, `Update`, `Preferences`, `EEPROM`, Matter.
 
 The same checks by hand, for any image:
 
@@ -109,7 +112,7 @@ python3 -I firmware/cardputer/scripts/test_image_check.py
 
 ## SD card
 
-FAT32 (FAT12/16 also work; exFAT does not). Copy an adventure directory to `/tandem/adventures/<adventure>/`; the build plays `example` (`TANDEM_ADVENTURE_DIR`). Saves go to `/tandem/saves/<id>/slot0/<role>.sav` and `slot1/`, where `<id>` is the adventure's `id`; the diagnostics build writes only under `/tandem/saves/_diag/`. Nothing outside `/tandem` is read or written. With no card, or no `adventure.toml`, the firmware shows an error screen and retries on any key.
+FAT32 (FAT12/16 also work; exFAT does not). Copy an adventure directory to `/tandem/adventures/<adventure>/`; the build plays `example` (`TANDEM_ADVENTURE_DIR`). Saves go to `/tandem/saves/<id>/slot0/<role>.sav` and `slot1/`, where `<id>` is the adventure's `id`; the firmware creates those folders. The diagnostics build writes only under `/tandem/saves/_diag/`, and only after a key press. The card is never formatted. Nothing outside `/tandem` is read or written. With no card, or no `adventure.toml`, the firmware shows an error screen and retries on any key.
 
 ## Standalone install (owner only, never for Launcher)
 
@@ -126,6 +129,7 @@ cd firmware/cardputer
 - Everything compiles as the framework's C++20 (`gnu++2a`). Forcing `-std=gnu++17` links Matter, Bluetooth and Wi-Fi (+581 KB); see the research doc.
 - `-D BOARD_ID=24` fixes the board. Without it M5GFX probes pins the LoRa Cap uses and writes NVS.
 - The `-Wl,--wrap` flags and `src/flash_guard.cpp` belong together. The post-build audit fails if one is missing.
-- `src/main.cpp` sets the loop task's stack to 16 KB (content loading needs more than Arduino's 8 KB), mounts the SD card with two file slots (each costs 4 KB of heap), and pushes at most about 30 frames per second.
+- `src/main.cpp` sets the loop task's stack to 16 KB (content loading needs more than Arduino's 8 KB), mounts the SD card with two file slots (each costs 4 KB of heap), and pushes at most about 30 frames per second. After a crash, watchdog or brownout reset it waits for a key before loading content.
+- M5Cardputer is started without its keyboard reader (`begin(cfg, false)`); `src/keyboard.cpp` reads the TCA8418 itself (docs/keyboard.md, "Our own reader"). Don't turn the library's reader back on.
 - toml++ is configured only by the engine (`engine/src/toml_config.hpp`); the firmware adds just its include path. Don't define `TOML_*` macros here.
 - `scripts/stack_bound.py` computes the static worst-case stack of a built image (measurement only): `python3 -I firmware/cardputer/scripts/stack_bound.py firmware/cardputer/.pio/build/cardputer/firmware.elf --toolchain .cache/platformio/packages/toolchain-xtensa-esp-elf/bin`, from the repository root.

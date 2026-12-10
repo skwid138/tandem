@@ -8,21 +8,26 @@ Status: firmware built and checked automatically (see [docs/research/embedded-pl
 
 - **Do not use the lab's existing Cardputer ADV for game testing** while it holds the MeshCore identity, unless the lab's backup procedure has been followed first: a verified full-flash backup and identity check as described in cardputer-lab's [`docs/guides/meshcore-identity-backup.md`](https://github.com/skwid138/cardputer-lab/blob/main/docs/guides/meshcore-identity-backup.md) (L1 full flash image, L2 verification), stored where the lab keeps private backups. A lost identity cannot be recreated.
 - **Preferred:** a second, disposable Cardputer ADV for stages 1–5 (standalone). The game firmware is built to write nothing to the flash, but installing any firmware is itself a flash write.
-- **Under Launcher** (stage 6) the install is done by Launcher on the lab's device, following the lab's own slot plan and gates. This repository supplies the image, its SHA-256 and its check report; deploying it is cardputer-lab's work.
+- **Under Launcher** (stage 7) the install is done by Launcher on the lab's device, following the lab's own slot plan and gates. This repository supplies the image, its SHA-256 and its check report; deploying it is cardputer-lab's work.
 
 ## Preconditions (every stage)
 
 1. A build at a recorded commit, from a clean tree (version without `.dirty`), whose `image-check.json` lists no failures. Record the commit, the environment and `firmware.bin`'s SHA-256.
 2. A test microSD card, FAT32, holding no personal data. Copy `content/example/` to `/tandem/adventures/example/` on it. (exFAT cards will not mount; that is expected.)
-3. The Cap LoRa-1262: stages 1–4 **without** the Cap. For stage 5 with the Cap fitted, follow the lab's rules: **antenna attached before power-on**, no hot-swapping the Cap. The game never uses the radio; the antenna rule protects the hardware anyway.
+3. The Cap LoRa-1262: stages 1–5 **without** the Cap. For stage 6 with the Cap fitted, follow the lab's rules: **antenna attached before power-on**, no hot-swapping the Cap. The game never uses the radio; the antenna rule protects the hardware anyway.
 4. The device's side switch off before connecting or disconnecting anything.
 5. Evidence to keep: the serial log (if the owner opens one), photos of the screen with only the example content visible, timings, and any failure messages. No personal material.
 
 ## How the firmware would be written (owner only, with approval)
 
 - **Standalone, disposable device:** the owner builds, then writes with PlatformIO (`pio run -e <env> -t upload`) or writes the merged image from `firmware/cardputer/README.md` with esptool. Either writes the bootloader, partition table, `boot_app0.bin` and the app. If download mode is needed: side switch off, hold G0, connect USB-C, release G0 (cardputer-lab hardware reference).
-- **Under Launcher:** only `firmware.bin`, through Launcher, per the lab's procedure (stage 6).
+- **Under Launcher:** only `firmware.bin`, through Launcher, per the lab's procedure (stage 7).
 - **Recovery** for a standalone device: rewrite its previous firmware (or the lab's backup image) in download mode. The firmware never disables USB, JTAG or download mode and burns no eFuses.
+- **Recovery from a crash loop** (bad content that crashes the game): after a crash, watchdog or brownout reset the game shows "The game restarted ... Press any key to continue" and loads nothing until a key is pressed. If it crashes again: switch off, take the SD card out, check or replace the adventure files on a computer (from `content/example/`), and try again. Without a card the game only shows "No SD card".
+
+## Flash mode note (owner, with the lab)
+
+The image header says DIO (PlatformIO writes `dio` for a `qio` board), and the precompiled libraries run the flash in QIO (`CONFIG_ESPTOOLPY_FLASHMODE_QIO`). At boot, ESP-IDF's `esp_flash_init_main` calls the chip driver's `set_io_mode`; in QIO mode it reads the flash status register and, only if the Quad Enable bit is clear, writes it once with QE set. It never clears QE (ESP-IDF v5.5.5 `spi_flash_chip_generic.c`, `force_check = false`). This is a write to the flash's non-volatile status register that the firmware's guards cannot block, because it happens before the app runs. **Before stage 7, confirm with the lab which flash mode the resident MeshCore build and Launcher use.** If both already run QIO, QE is set and nothing is written; nothing in ESP-IDF clears it again, so the two builds cannot keep flipping it [I; HW: read the status register before and after, read only, with the lab's tools].
 
 ## Stages
 
@@ -36,20 +41,20 @@ Each stage lists what to do, what should happen, what counts as a failure, and h
 
 ### Stage 1: boot and screen (`cardputer-diag`, no SD card)
 
-- **Do:** write `cardputer-diag`, remove the SD card, switch on. Optionally open the USB serial console (115200).
-- **Expect:** a "No SD card" screen in a 6 × 8 font, readable, right way up, the version line at the bottom matching the build. Serial: `[tandem] tandem-adventure 0.1.0+g...` and a `boot:` line with heap figures and `flash writes refused 0`. The `boot:` line is printed after the frame is allocated: **record its free heap and largest block**, the figures the engine's content-size limits depend on (estimate 230–280 KB).
+- **Do:** write `cardputer-diag`, remove the SD card, switch on. Optionally open the USB serial console (115200). The diagnostics build first shows "Diagnostics: writes test files to the SD card ... Press any key to start"; press a key.
+- **Expect:** a "No SD card" screen in a 6 × 8 font, readable, right way up, the version line at the bottom matching the build. Serial: `[tandem] tandem-adventure 0.1.0+g...` and a `boot:` line with heap figures, `flash writes refused 0` and `formats refused 0`. The `boot:` line is printed after the frame is allocated: **record its free heap and largest block**, the figures the engine's content-size limits depend on (estimate 230–280 KB).
 - **Failure:** repeated boot banners (reboot loop), a blank or white screen, wrong orientation, `flash writes refused` above 0.
 - **Recovery:** switch off; reflash the previous firmware in download mode.
 
 ### Stage 2: SD, content load and frame (`cardputer-diag`, SD card in)
 
-- **Do:** insert the card (with `content/example/` copied to `/tandem/adventures/example/`), press any key (retries the mount).
+- **Do:** insert the card (with only `content/example/` copied to `/tandem/adventures/example/`; no `saves` folder), press any key (retries the mount).
 - **Expect:** a test pattern: dark blue with a 1-pixel white border exactly on all four screen edges. Serial:
-  - `SD self-test 6/6 ok` with write and read times (files under `/tandem/saves/_diag/`);
+  - `SD self-test 6/6 ok` with write and read times (files under `/tandem/saves/_diag/`, which the firmware creates);
   - `roles ...` and `archivist ...` lines: load time, heap kept by the loaded game, heap peak;
   - `screen scene` (the archivist's first scene loaded), `after load stack min free ... B`;
   - `frame push avg ... us`.
-- **Record:** the load's heap peak and the stack's minimum free bytes. The static bound is 12.8 KB of the 16 KB stack, so expect at least about 3.5 KB free.
+- **Record:** the load's heap peak and the stack's minimum free bytes. In the diagnostics build the static bound for this load is 13,584 B of the 16 KB stack, so expect at least about 2.8 KB free (the game build's bound is 13,040 B). The example content needs far less than the bound.
 - **Failure:** border missing on an edge or off by a few pixels (panel offsets), wrong colours (byte order), self-test below 6/6, `screen error`, a reboot during the load, less than 1 KB of stack left, frame push far above about 13 ms.
 - **Recovery:** none needed on the device; the card can be reformatted on a computer.
 
@@ -57,7 +62,8 @@ Each stage lists what to do, what should happen, what counts as a failure, and h
 
 - **Do:** press keys and watch the diagnostics screen (and serial): every letter, digit and symbol, with and without Shift; Enter, Backspace, Tab, Space; bare `` ` `` `;` `.` `,` `/`; Fn + `;` `.` `,` `/`; Fn + `` ` ``; hold an arrow and Backspace; Ctrl, Alt and Opt chords; type fast.
 - **Expect:** each key shows the event in docs/keyboard.md's mapping table: bare `` ` `` `;` `.` `,` `/` as characters, Fn + them as Escape and arrows. A held arrow or Backspace starts repeating after about half a second, then about 14 per second. Ctrl/Alt/Opt chords, Fn + letters, Fn + Backspace and Fn + digits show nothing. No missed or doubled keys when typing quickly.
-- **Failure:** wrong characters, missed keys, stuck repeats, phantom keys during three-key chords (record which), repeat timing that feels wrong.
+- **Soak (several minutes):** type as fast as possible, mash several keys at once, roll Fn and Shift chords, hold arrows and let go mid-repeat. Then check that nothing is left "held": a plain letter types lower case and no repeat runs. The screen's `kbd overflows` and `resets` counters say whether the reader had to recover.
+- **Failure:** wrong characters, missed keys, stuck repeats, a Shift or Fn that stays on, the screen no longer reacting to keys, phantom keys during three-key chords (record which), repeat timing that feels wrong.
 
 ### Stage 4: stack and size limits (`cardputer-diag`, then `cardputer`; test card only)
 
@@ -82,8 +88,16 @@ Edit files **on the test card only**, never in the repository:
 - **In-game menu:** from a scene press bare `` ` `` (or Fn + `` ` ``). **Expect** a menu with Restart this role and Choose another role.
   - **Restart:** choose it; **expect** "Enter: start over  Esc: keep playing"; Enter starts the role over, Escape keeps the progress.
   - **Choose another role:** **expect** the role selection; the other role starts from its own save or fresh.
-- **Saves:** switch off mid-role and on again; **expect** the role to resume where it was. On a computer, the card holds `/tandem/saves/example/slot0/<role>.sav` and `slot1/`.
-- **Failure:** keys that do nothing, the menu not opening without Fn, a restart that doesn't take after a power cycle, "Saving failed! Progress may be lost." in the footer, any file written outside `/tandem/`.
+- **Saves:** switch off mid-role and on again; **expect** the role to resume where it was. On a computer, the card holds `/tandem/saves/example/slot0/<role>.sav` and `slot1/`, created by the firmware on a card that had only the content.
+- **Card pulled mid-game:** pull the card, take an action that saves, put the card back, take another action. **Expect** "Saving failed! Progress may be lost." in the footer while the card is out, and no crash or reboot. Whether saving works again after the card is back is not known [?]: record it. If not, switch off and on.
+- **Failure:** keys that do nothing, the menu not opening without Fn, a restart that doesn't take after a power cycle, "Saving failed! Progress may be lost." with the card in, any file written outside `/tandem/`.
+
+### Stage 5b: power (`cardputer`)
+
+- **Battery only:** play for 30 minutes on battery with USB unplugged. **Expect** no difference from USB power; record the battery drop if the owner has a way to.
+- **USB unplugged during play:** with USB connected, unplug it mid-game. **Expect** the game to keep running (a reboot on USB disconnect has been reported for other firmware on this board [S, cardputer-lab]).
+- **Low battery:** play until the battery is nearly flat. **Expect** either normal play or, after a brownout reset, "The game restarted after low power (brownout). Press any key to continue", never a reboot loop. Charge, then press a key.
+- **Key held at start:** start the game (from Launcher in stage 7, or by switching on) while holding Enter, and separately while releasing it during the start. **Expect** the keyboard to work normally afterwards: no stuck key, no dead keyboard.
 
 ### Stage 6: with the Cap fitted (repeat stages 1–3 and 5)
 
@@ -95,6 +109,7 @@ Edit files **on the test card only**, never in the repository:
 ### Stage 7: as a Launcher guest (lab procedure)
 
 - **Do (cardputer-lab):** install `cardputer` `firmware.bin` as a guest with the lab's gates, then start it from Launcher. Before and after, read back (read only) and hash the NVS, otadata and coredump partitions and check the MeshCore identity with the lab's tools.
+- **Software reset:** with `cardputer-diag` installed the same way, type `reset` and Enter on the diagnostics screen; it calls `esp_restart()`. **Expect** (per the lab's Launcher research) the diagnostics build to come back, not Launcher.
 - **Expect:** the game boots to the title screen. Power off and on returns to Launcher. A software reset returns to the game. NVS, otadata and coredump hashes unchanged; MeshCore identity unchanged; `flash writes refused 0` in the log.
 - **Failure:** any changed partition hash or identity check; the game not starting from Launcher (bootloader compatibility); Launcher not returning on power-on.
 - **Recovery:** the lab's restore procedure, with its own approvals.
