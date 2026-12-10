@@ -1,0 +1,40 @@
+diff --git a/firmware/cardputer/src/main.cpp b/firmware/cardputer/src/main.cpp
+index 95acf9c..0e8153e 100644
+--- a/firmware/cardputer/src/main.cpp
++++ b/firmware/cardputer/src/main.cpp
+@@ -45,9 +45,13 @@
+ // reports the measured high-water mark [HW].
+ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+ 
++bool probeAudioBegin();
++bool probeAudioPlay(const std::int16_t* pcm, std::size_t samples);
+ namespace {
+ 
+ using namespace tandem::cardputer;
++constexpr int kProbeClickLen = 320;  // AUDIO PROBE B
++std::int16_t g_probeClick[kProbeClickLen];
+ 
+ // microSD on the ADV: SPI2 (Arduino's SPI/FSPI) on G40/G39/G14, CS G12. The
+ // display has its own SPI3 bus and pins, so the two never share a bus.
+@@ -304,6 +308,7 @@ void handle(const tandem::KeyEvent& event) {
+     return;
+   }
+ #endif
++  probeAudioPlay(g_probeClick, kProbeClickLen);  // AUDIO PROBE B
+   app.game->handleKey(event);
+ }
+ 
+@@ -341,6 +346,13 @@ void setup() {
+   // false: not M5Cardputer's keyboard reader (see keyboard.hpp).
+   M5Cardputer.begin(cfg, false);
+   M5.Display.setRotation(1);  // landscape, 240 x 135
++  {  // AUDIO PROBE B
++    probeAudioBegin();
++    for (int i = 0; i < kProbeClickLen; ++i) {
++      const int env = 8000 * (kProbeClickLen - i) / kProbeClickLen;
++      g_probeClick[i] = static_cast<std::int16_t>(((i / 8) & 1) ? env : -env);
++    }
++  }
+ 
+   // Deselect the radio before anything clocks the shared SPI lines. The
+   // level goes into the output latch first, so switching the pin to output
