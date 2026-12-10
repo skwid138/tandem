@@ -1,0 +1,69 @@
+# Glossary
+
+One-sentence definitions of the project's terms. The content format's details live in [docs/content-format.md](docs/content-format.md).
+
+## Language
+
+**Adventure**:
+A directory of TOML content files that the engine plays: its title, roles, scenes, items and an optional walkthrough.
+
+**Role**:
+One player's perspective and separate world inside an adventure, with its own scenes, items and state.
+_Avoid_: character (a role may involve several), player (the person, not the role)
+
+**Player**:
+The person holding one device and playing one role.
+
+**Scene**:
+A place or moment in a role's world: a title, text, conditional details and actions.
+_Avoid_: room, screen (a screen is a UI view)
+
+**Action**:
+A menu choice in a scene that may reveal text, change flags or items, or move the player to another scene.
+
+**Prompt**:
+An action that asks the player to type an answer and takes effect only when the answer matches.
+
+**Clue**:
+Information shown to one role that the other role needs, passed on by the players talking.
+
+**Flag**:
+A named true/false fact about one role's progress.
+
+**Item**:
+A declared object a role can carry in its inventory.
+
+**Ending**:
+A scene that finishes a role's story.
+
+**Walkthrough**:
+A content file listing each role's solution steps, played by the real engine as an automated test.
+
+**Save slot**:
+One of the two alternating files holding a role's saved progress, each with a sequence number and a checksum.
+
+**Engine**:
+The portable C++ library that loads content, applies the rules, keeps state and draws screens.
+
+**Platform backend**:
+Code that connects the engine to one environment by presenting frames, delivering keys and providing storage: the simulator, the headless runner or the firmware.
+
+**Simulator**:
+The desktop program that runs two independent games side by side, one per role.
+
+**Headless runner**:
+The command-line program that plays walkthroughs and key scripts without a window and writes screenshots.
+
+**Key script**:
+A recorded sequence of key events that drives a game in tests.
+
+## Relationships
+
+- An adventure has one or more roles. Each role has scenes and items. A scene has actions.
+- A game is one adventure and one role on one device. Two games never share state.
+- A walkthrough proves that a role can be finished. Only human playtesting shows whether it is fun.
+
+## Flagged ambiguities
+
+- **"Character"** may mean a role or a person in the story. Use role for the player's perspective.
+- **"Screen"** means the UI view (title, scene, prompt), never a scene.

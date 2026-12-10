@@ -1,0 +1,29 @@
+# Build output and caches
+/build/
+/build-*/
+/.cache/
+.pio/
+__pycache__/
+.pytest_cache/
+.venv/
+.ruff_cache/
+.mypy_cache/
+
+# Parallel worktrees
+/.worktrees/
+
+# Simulator and test output
+/out/
+/saves/
+*.sav
+
+# Firmware artifacts never go into Git
+*.bin
+*.elf
+*.map
+
+# Personal content: only the README is tracked
+/private/*
+!/private/README.md
+
+.DS_Store

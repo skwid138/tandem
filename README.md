@@ -1,0 +1,59 @@
+# tandem-adventure
+
+An asymmetric cooperative adventure engine and game for the M5Stack Cardputer ADV. Two players each play their own role on their own device. Each finds information the other needs, and they solve the game by talking to each other: in person, on a call, or over video. The devices never communicate.
+
+The engine is portable C++17. Content is plain TOML files, so story and puzzles can be written and revised without touching code. A desktop simulator shows both players side by side.
+
+## Status
+
+Early development (started 2026-12-10). The three states are kept apart:
+
+| Part | Implemented | Automatically validated | Hardware-validated |
+|---|---|---|---|
+| Platform contract (`Game`, `Framebuffer`, `KeyEvent`, `Storage`) | Yes; `Game` is a placeholder | Framebuffer and host storage unit tests | n/a |
+| Content format v1 and example adventure | Spec and example written | Example parses as TOML; validator and walkthrough pending | n/a |
+| Engine core | In progress | — | — |
+| Desktop simulator | In progress | — | n/a |
+| Content validator | In progress | — | n/a |
+| Cardputer firmware | Feasibility in progress | — | Not started |
+
+## Build and test (macOS)
+
+Requirements: CMake ≥ 3.20, a C++17 compiler (Apple clang), and SDL2 for the simulator. On the development Mac, SDL2 comes from Homebrew's `sdl2-compat` (2.32.74, on SDL3 3.4.20) [V, 2026-12-10]. Nothing else is needed on the desktop. Firmware builds use PlatformIO (see `firmware/` once it exists).
+
+```sh
+cmake -S . -B build
+cmake --build build -j
+ctest --test-dir build --output-on-failure
+```
+
+Set `-DTANDEM_BUILD_SIMULATOR=OFF` to build without SDL2.
+
+## Layout
+
+```text
+engine/       portable engine: include/tandem (public contract), src, tests
+platform/     host storage, headless runner, SDL2 desktop simulator
+firmware/     Cardputer firmware (PlatformIO)
+content/      example/: the reference adventure (neutral placeholder content)
+tools/        validate/: Python content validator
+third_party/  vendored, pinned single-header libraries (see PROVENANCE.md)
+docs/         architecture, content format, ADRs, research, hardware validation
+private/      git-ignored: personal content and assets (README only is tracked)
+```
+
+## Documentation
+
+- [docs/content-format.md](docs/content-format.md): how to write an adventure
+- [docs/architecture.md](docs/architecture.md): modules, contract and constraints
+- [docs/adr/](docs/adr/): decisions
+- [CONTEXT.md](CONTEXT.md): glossary
+- [CLAUDE.md](CLAUDE.md): working agreement for agents and humans
+
+## Relationship to cardputer-lab
+
+[cardputer-lab](https://github.com/skwid138/cardputer-lab) is the owner's lab for firmware management, MeshCore and the Cardputer ecosystem. This game is standalone firmware. Running it beside MeshCore under Launcher is that lab's concern. This repository states what such a deployment needs ([ADR-0001](docs/adr/0001-separate-game-repository.md)).
+
+## License
+
+Not yet chosen. Nothing here is published. Vendored libraries keep their own licenses (`third_party/`).
