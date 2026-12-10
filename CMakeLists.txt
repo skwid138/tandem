@@ -13,6 +13,19 @@ if(TANDEM_BUILD_TESTS)
   enable_testing()
 endif()
 
+# Structural validation of the reference adventure (tools/validate, Python via
+# uv). Skipped with a notice when uv isn't installed.
+if(TANDEM_BUILD_TESTS)
+  find_program(TANDEM_UV uv)
+  if(TANDEM_UV)
+    add_test(NAME validate_example_content
+      COMMAND ${TANDEM_UV} run --frozen --project ${CMAKE_CURRENT_SOURCE_DIR}/tools/validate
+              tandem-validate ${CMAKE_CURRENT_SOURCE_DIR}/content/example)
+  else()
+    message(STATUS "uv not found: the content validation test is not registered")
+  endif()
+endif()
+
 add_subdirectory(third_party)
 add_subdirectory(engine)
 add_subdirectory(platform/host)
