@@ -4,7 +4,7 @@ Standalone firmware that runs the tandem-adventure engine on the M5Stack Cardput
 
 | State | |
 |---|---|
-| Implemented | yes, with the real engine; `main` at `6d97dfe` needs one engine helper renamed to compile for the device (see the research doc) |
+| Implemented | yes, with the real engine (it compiles for the device since `6f7c4bc`, which renamed the engine helper `quoted()`; see the research doc) |
 | Automatically validated | builds, host tests, image check, reproducible builds |
 | Hardware-validated | **no**: see [docs/hardware-validation-plan.md](../../docs/hardware-validation-plan.md) |
 
