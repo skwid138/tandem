@@ -6,6 +6,7 @@ add_library(tandem_engine
   src/toml_impl.cpp
   src/rules.cpp
   src/walkthrough.cpp
+  src/font_6x10.cpp
 )
 target_include_directories(tandem_engine PUBLIC include PRIVATE src)
 # toml++ is an implementation detail: no public header includes it, and the
@@ -41,4 +42,14 @@ if(TANDEM_BUILD_TESTS)
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
   )
   add_test(NAME tandem_engine_tests COMMAND tandem_engine_tests)
+
+  # The committed glyph table must match what the generator makes from the
+  # vendored BDF (engine/font/PROVENANCE.md).
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME tandem_font_table_up_to_date
+      COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/font/generate_font.py --check)
+  else()
+    message(STATUS "Python 3 not found: the font table check is not registered")
+  endif()
 endif()
