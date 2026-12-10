@@ -29,6 +29,9 @@ The owner decides product and creative direction. The owner and an AI assistant 
 - The engine stays independent of Arduino, M5Stack libraries, SDL, MeshCore, radios and the firmware switcher. Platform code goes in `platform/` or `firmware/`.
 - Build the abstractions the game needs now. No general-purpose game platform, scripting language, animation engine or rendering framework without a demonstrated need.
 - TDD for understood behavior. Test failure and recovery paths. Persistence gets fault injection (torn and failed writes, corrupt reads).
+- The engine library builds with `-fno-exceptions -Werror`. Don't allocate per frame.
+- Pin toolchains and dependencies, and vendor single headers with provenance (`third_party/PROVENANCE.md`). Record firmware size and RAM use.
+- Comments explain *why*: hardware behavior, constraints, trade-offs.
 
 ## Testing consequential logic
 
@@ -36,9 +39,6 @@ The owner decides product and creative direction. The owner and an AI assistant 
 - Where they apply in Tandem: puzzle locks and prerequisite conditions (`show_if`), wrong-answer behavior, flag and inventory transitions, literal and derived clue validation, adventure discovery and save isolation, error recovery, save corruption and interrupted writes, and the firmware's hardware-safety guards (link-time flash refusal, image and symbol gates, radio chip select, SD paths).
 - **Deliberate-fault tests** for the safety gates: a deliberately broken build or input that the gate must reject.
 - A mutation check covers the predicates it mutated, not the program's correctness. No mutation tooling, no score targets, and no use on routine low-risk changes. Keep the fast feedback loop fast, and spend the expensive checks on consequential changes.
-- The engine library builds with `-fno-exceptions -Werror`. Don't allocate per frame.
-- Pin toolchains and dependencies, and vendor single headers with provenance (`third_party/PROVENANCE.md`). Record firmware size and RAM use.
-- Comments explain *why*: hardware behavior, constraints, trade-offs.
 
 ## Git and GitHub
 
