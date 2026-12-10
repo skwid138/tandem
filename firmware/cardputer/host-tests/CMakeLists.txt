@@ -1,5 +1,6 @@
-# Host tests for the Cardputer firmware's pure logic (key translation, SD
-# paths). They need no Arduino or M5Stack code and no device. Standalone, so
+# Host tests for the Cardputer firmware's portable parts (key translation, SD
+# paths, the POSIX storage the firmware uses on the SD card). They need no
+# Arduino or M5Stack code and no device. Standalone, so
 # the firmware branch does not touch the root CMakeLists.txt:
 #
 #   cmake -S firmware/cardputer/host-tests -B build-fw-tests
@@ -23,6 +24,7 @@ enable_testing()
 add_library(tandem_firmware_logic STATIC
   ${FW_SRC}/key_translator.cpp
   ${FW_SRC}/sd_paths.cpp
+  ${FW_SRC}/sd_storage.cpp
 )
 target_include_directories(tandem_firmware_logic PUBLIC ${FW_SRC} ${REPO_ROOT}/engine/include)
 target_compile_options(tandem_firmware_logic PRIVATE
@@ -34,6 +36,7 @@ add_executable(tandem_firmware_host_tests
   test_main.cpp
   test_key_translator.cpp
   test_sd_paths.cpp
+  test_sd_storage.cpp
 )
 target_link_libraries(tandem_firmware_host_tests PRIVATE tandem_firmware_logic)
 target_include_directories(tandem_firmware_host_tests SYSTEM PRIVATE ${REPO_ROOT}/third_party/doctest)
