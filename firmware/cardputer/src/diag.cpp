@@ -21,13 +21,13 @@ std::string runSdSelfTest(Storage& saves) {
     for (std::size_t i = 0; i < kBytes; ++i) {
       data[i] = static_cast<char>('a' + (i * 7 + static_cast<std::size_t>(round)) % 26);
     }
-    const std::string path = "saves/diag/selftest." + std::to_string(round % 2) + ".sav";
+    const std::string path = "slot" + std::to_string(round % 2) + "/selftest.sav";
     const std::uint32_t t0 = millis();
     const bool written = saves.write(path, data);
     const std::uint32_t t1 = millis();
-    const auto back = saves.read(path);
+    const ReadResult back = saves.read(path, kBytes);
     const std::uint32_t t2 = millis();
-    if (written && back && *back == data) ++ok;
+    if (written && back.ok() && back.data == data) ++ok;
     if (t1 - t0 > worstWriteMs) worstWriteMs = t1 - t0;
     if (t2 - t1 > worstReadMs) worstReadMs = t2 - t1;
   }
