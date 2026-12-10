@@ -13,6 +13,7 @@
 #include "key_mapping.hpp"
 #include "present_pacer.hpp"
 #include "sim_options.hpp"
+#include "sound_output.hpp"
 #include "tandem/framebuffer.hpp"
 #include "tandem/game.hpp"
 #include "view_layout.hpp"
@@ -67,6 +68,10 @@ class Simulator {
   // How many times the window was presented; tests use it to check that
   // unchanged frames are not presented again.
   std::uint64_t presentCount() const { return presents_; }
+  // Whether cue sounds play (--sound, toggled by F10), and the bytes of audio
+  // waiting to be played; 0 while sound is off.
+  bool soundOn() const { return sound_ != nullptr; }
+  std::uint32_t queuedAudioBytes() const { return sound_ ? sound_->queuedBytes() : 0; }
 
  private:
   struct View {
@@ -83,6 +88,10 @@ class Simulator {
   bool initialise(std::string& error, int& exitCode);
   void runCommand(SimCommand command);
   void setActive(std::size_t index);
+  // Opens audio for the views (sound on), logging why if it can't.
+  void startSound();
+  // Hands every view's cues to its voice, or drops them while sound is off.
+  void playCues();
   void updateTitle();
   void compose();
   // True when a game or the chrome has something not yet presented.
@@ -104,6 +113,7 @@ class Simulator {
   bool sdlStarted_ = false;
   SDL_Window* window_ = nullptr;
   SDL_Renderer* renderer_ = nullptr;
+  std::unique_ptr<SoundOutput> sound_;  // null while sound is off
 };
 
 }  // namespace tandem::desktop
