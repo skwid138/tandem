@@ -3,7 +3,8 @@ name = "tandem-validate"
 version = "0.1.0"
 description = "Structural validator for tandem-adventure content (TOML adventures)."
 readme = "README.md"
-requires-python = ">=3.12"
+# Python 3.15 added TOML 1.1 to tomllib; the spec says 1.0 only, so stay below it.
+requires-python = ">=3.12,<3.15"
 dependencies = []
 
 [project.scripts]

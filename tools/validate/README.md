@@ -96,6 +96,7 @@ Errors make the adventure invalid. Warnings do not.
 | `file-encoding` | error | A file is not UTF-8 |
 | `file-too-large` | error | `adventure.toml` over 8,192 bytes, a role file over 24,576, or `walkthrough.toml` over 65,536 |
 | `toml-too-deep` | error | TOML nested too deeply to parse safely |
+| `toml-too-many-values` | error | More keys, tables and values than the budget: 512 (`adventure.toml`), 1,536 (role file), 8,192 (`walkthrough.toml`) |
 | `file-unlisted` | warning | A `*.toml` file that no role uses |
 | `format-missing`, `format-unsupported` | error | `format` absent, or an integer other than `1` (`1.0`, `true` and `"1"` give `field-type`) |
 | `field-missing` | error | A required field is absent |
@@ -143,6 +144,20 @@ Errors make the adventure invalid. Warnings do not.
 | `walkthrough-answer-not-typeable` | error | A step's answer is not printable ASCII |
 | `walkthrough-answer-too-long` | error | A step's answer cannot be typed within `max_length` (spaces do not count) or the 32-character line |
 | `walkthrough-end-not-ending` | error | `end_scene` is not an ending |
+
+## Counting and the TOML version
+
+- **Count budgets.** The count is made on the parsed document: every key counts 1, every table
+  counts 1 (the document root, sub-tables and each `[[array-of-tables]]` entry), and every scalar
+  value counts 1, array elements included. An array itself is not counted. So `a = 1` is 2, and
+  `x = [1, 2]` is 3. This is never higher than the engine's count, so the validator never refuses
+  what the engine accepts; on the edge the engine may still refuse a file the validator passes.
+  `content/example` uses under a fifth of each budget.
+- **TOML 1.0 only.** The spec says TOML 1.0. Python 3.15's `tomllib` also accepts TOML 1.1 (for
+  example newlines inside inline tables, `\e` and `\xHH` escapes), which the validator would
+  then wrongly accept. `pyproject.toml` therefore requires Python below 3.15 (`.python-version`
+  is 3.12, whose `tomllib` is 1.0 only), and a test fails if `tomllib` starts accepting 1.1
+  syntax.
 
 ## Decisions where the spec is silent
 

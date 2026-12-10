@@ -20,6 +20,9 @@ EXAMPLE_ID = "example"
 ADVENTURE_MAX_BYTES = 8192
 ROLE_MAX_BYTES = 24576
 WALKTHROUGH_MAX_BYTES = 65536
+ADVENTURE_MAX_COUNT = 512
+ROLE_MAX_COUNT = 1536
+WALKTHROUGH_MAX_COUNT = 8192
 TITLE_LIMIT = 38
 ROLE_NAME_LIMIT = 30
 ROLE_DESCRIPTION_LIMIT = 160
@@ -32,14 +35,18 @@ _RESERVED_FILES = ("adventure.toml", "walkthrough.toml")
 def validate(root: Path) -> list[Finding]:
     """Validate the adventure in `root`. Raises OSError if a file cannot be read."""
     sink = Sink()
-    adventure = load_toml(root / "adventure.toml", "adventure.toml", sink, ADVENTURE_MAX_BYTES)
+    adventure = load_toml(
+        root / "adventure.toml", "adventure.toml", sink, ADVENTURE_MAX_BYTES, ADVENTURE_MAX_COUNT
+    )
     roles: dict[str, Role] = {}
     if adventure is not None:
         roles = _load_roles(root, adventure, sink)
 
     walk_path = root / "walkthrough.toml"
     if walk_path.exists():
-        walk = load_toml(walk_path, "walkthrough.toml", sink, WALKTHROUGH_MAX_BYTES)
+        walk = load_toml(
+            walk_path, "walkthrough.toml", sink, WALKTHROUGH_MAX_BYTES, WALKTHROUGH_MAX_COUNT
+        )
         if walk is not None and roles:
             walkthrough.check_walkthrough(walk, roles, sink)
 
@@ -150,7 +157,7 @@ def _load_role(
             "adventure.toml.",
         )
         return unavailable
-    data = load_toml(root / file, file, reader.sink, ROLE_MAX_BYTES)
+    data = load_toml(root / file, file, reader.sink, ROLE_MAX_BYTES, ROLE_MAX_COUNT)
     if data is None:
         return unavailable
     items, scenes, item_texts = parse_role_file(data, file, Reader(reader.sink, file))
