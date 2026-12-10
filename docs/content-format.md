@@ -168,7 +168,17 @@ The device has little memory: parsing a file needs several times its size in RAM
 | each role file | 24 KB (24,576 bytes), about 4,000 words |
 | `walkthrough.toml` | 64 KB (desktop only) |
 
-Arrays and inline tables can be nested at most 4 deep. The format never needs more than 3, and the limit protects the device's small stack from hostile files. These limits may be raised once they are measured on the device [HW].
+**Nesting and counts.** The engine also refuses a file that nests deeper than the format ever needs. That is 6 levels as the parser counts them, where table headers and each dotted-key part are levels, so `[[scenes.x.actions]]` with `show_if` is already 6. It also refuses a file with more keys, tables and values in total than:
+
+| File | Keys, tables and values |
+|---|---|
+| `adventure.toml` | 512 |
+| each role file | 1,536 |
+| `walkthrough.toml` | 8,192 |
+
+Real content uses about 30 per KB, so a 24 KB role file stays well under its budget. These limits protect the device's small stack and memory from hostile files, which would otherwise need 24–35 times their size in RAM. They may be raised once they are measured on the device [HW].
+
+**TOML version.** Write TOML 1.0. The engine's parser also accepts TOML 1.1 syntax, but the validator reads 1.0 only, so 1.1-only syntax (for example, newlines inside inline tables) fails validation.
 
 **Adventure ids:** saves are kept per adventure `id`. So two adventures with the same `id` share saves and overwrite each other's progress. Give every adventure its own `id`; the validator warns about the example's `id` used anywhere else.
 
