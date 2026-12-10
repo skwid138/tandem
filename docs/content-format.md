@@ -111,7 +111,7 @@ give = ["brass_key"]
 
 **Matching answers.** The engine uppercases the typed text and the accepted answers, and removes all whitespace from both, before comparing them. So `fern`, `FERN` and ` f e r n ` all match `"FERN"`. Punctuation counts. Answers must be printable ASCII, because the player types them on the keyboard. The only whitespace allowed is the ordinary space, and a non-breaking space is an error. The typographic conversions under [Text](#text) don't apply to answers.
 
-**`max_length`** limits the characters other than spaces. The input line always accepts spaces, up to 32 characters in total. So `answers = ["NEW YORK"]` works with `max_length = 7`. The validator reports an answer longer than its `max_length`.
+**`max_length`** limits the characters other than spaces. The input line always accepts spaces, up to 32 characters in total. So `answers = ["NEW YORK"]` works with `max_length = 7`. An answer longer than its `max_length`, or longer than 32 characters including spaces, can never be typed, and the validator reports it as an error.
 
 **Wrong answers** show `wrong_text` and change nothing. Players can try again as often as they like.
 
@@ -206,11 +206,11 @@ The steps run in order, in the scene the player is in at that point:
 | `{ choose = "<label>" }` | An action with this label is visible, and the step chooses it. |
 | `{ choose = "<label>", answer = "<text>" }` | The action is a prompt, and the step types the answer, which the engine must accept. |
 | `{ choose = "<label>", answer = "<text>", wrong = true }` | The engine must reject the answer, and nothing may change. |
-| `{ hidden = "<label>" }` | No visible action has this label. Use it to prove that a lock holds until its puzzle is solved. |
+| `{ hidden = "<label>" }` | No visible action has this label, although some action in the role does (so a typo cannot make the check pass). Use it to prove that a lock holds until its puzzle is solved. |
 
 - `steps` and `end_scene` are required for each role in the walkthrough, and `end_scene` must be an ending. A role without a section is reported as skipped, not as a failure.
 - Labels are compared as displayed, after the character conversions, so a curly apostrophe matches a straight one.
-- An answer has to be typeable: printable ASCII, within the action's `max_length`.
+- An answer has to be typeable: printable ASCII, within the action's `max_length` and 32 characters in total, even with `wrong = true`.
 - `flags` and `items` must name flags that the content sets and items it declares.
 - [`content/example/walkthrough.toml`](../content/example/walkthrough.toml) is the complete, working example.
 
