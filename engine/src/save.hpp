@@ -43,7 +43,8 @@ struct SaveRecord {
 bool decodeSaveRecord(std::string_view data, std::string_view adventureId, std::string_view roleId,
                       SaveRecord& out);
 
-// "saves/<adventure>/<role>.<slot>.sav", relative to the saves storage.
+// "<adventure>/<role>.<slot>.sav", relative to the saves storage root, which
+// the platform chooses (ADR-0004).
 std::string slotPath(std::string_view adventureId, std::string_view roleId, int slot);
 
 // One role's two slots.

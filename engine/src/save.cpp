@@ -201,8 +201,8 @@ bool decodeSaveRecord(std::string_view data, std::string_view adventureId, std::
 }
 
 std::string slotPath(std::string_view adventureId, std::string_view roleId, int slot) {
-  std::string p = "saves/";
-  p.append(adventureId).push_back('/');
+  std::string p(adventureId);
+  p.push_back('/');
   p.append(roleId).push_back('.');
   p += std::to_string(slot);
   p += ".sav";

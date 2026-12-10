@@ -37,8 +37,8 @@ std::string reseal(const std::string& body) {
 
 std::string bodyOf(const std::string& record) { return record.substr(0, record.rfind("crc ")); }
 
-const std::string kSlot0 = "saves/mini/solo.0.sav";
-const std::string kSlot1 = "saves/mini/solo.1.sav";
+const std::string kSlot0 = "mini/solo.0.sav";
+const std::string kSlot1 = "mini/solo.1.sav";
 
 // Opens the role's slots on `storage` as a freshly started game would.
 SaveSlots::Found reopen(MemoryStorage& storage, PortableState& out) {
@@ -47,6 +47,11 @@ SaveSlots::Found reopen(MemoryStorage& storage, PortableState& out) {
 }
 
 }  // namespace
+
+TEST_CASE("slot paths are <adventure>/<role>.<n>.sav under the saves root") {
+  CHECK(slotPath("example", "archivist", 0) == "example/archivist.0.sav");
+  CHECK(slotPath("example", "archivist", 1) == "example/archivist.1.sav");
+}
 
 TEST_CASE("crc32 is the IEEE CRC-32 (zlib's)") {
   CHECK(crc32("") == 0u);
