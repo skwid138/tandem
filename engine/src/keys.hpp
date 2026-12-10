@@ -13,6 +13,8 @@ enum class Command : std::uint8_t {
   None,
   Up,         // move the selection or scroll up
   Down,       // move the selection or scroll down
+  PageUp,     // scroll up a screenful
+  PageDown,   // scroll down a screenful
   Confirm,    // choose, open the actions, submit an answer
   Back,       // leave this screen
   Inventory,  // open or close the inventory
@@ -40,6 +42,8 @@ extern const char* const kMessage;
 extern const char* const kInventory;
 extern const char* const kEnding;
 extern const char* const kError;
+extern const char* const kMenu;
+extern const char* const kConfirm;
 extern const char* const kRevealing;
 extern const char* const kSaveFailed;
 }  // namespace hints

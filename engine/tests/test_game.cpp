@@ -155,7 +155,7 @@ TEST_CASE("the selected role is highlighted") {
 TEST_CASE("the scene screen: title bar, text, footer hints") {
   Play p(miniContent());
   CHECK(p.screen() == "scene");
-  CHECK(p.g().screenText() == "Hall\nA hall.\n\n\n\n\n\n\n\n\n\n\nEnter: actions  i: items  ;/.: scroll");
+  CHECK(p.g().screenText() == "Hall\nA hall.\n\n\n\n\n\n\n\n\n\n\nEnter: act  i: items  Esc: menu  ;/.");
 }
 
 TEST_CASE("details follow the scene text while their conditions hold") {
@@ -166,11 +166,25 @@ TEST_CASE("details follow the scene text while their conditions hold") {
   Play p(miniContent(kMiniAdventure, role));
   CHECK(bodyRow(p.g(), 2) == "Always here.");
   REQUIRE(chooseAction(p.g(), "Take the lamp"));
-  press(p.g(), Key::Enter);  // the message
-  press(p.g(), Key::Escape);  // the actions menu, back to the scene
+  press(p.g(), Key::Enter);  // the message, then back to the scene
   CHECK(p.screen() == "scene");
   CHECK(bodyRow(p.g(), 2) == "Your lamp glows.");
   CHECK(bodyRow(p.g(), 4) == "Always here.");
+}
+
+TEST_CASE("after an action without goto the scene shows again, at once, with its changed details") {
+  const std::string role = replaced(kMiniRole, "[[scenes.hall.actions]]\nlabel = \"Take the lamp\"",
+                                    "[[scenes.hall.details]]\nshow_if = [\"lit\"]\ntext = \"It is lit.\"\n\n"
+                                    "[[scenes.hall.actions]]\nlabel = \"Light it\"\nshow_if = [\"!lit\"]\nset = [\"lit\"]\n\n"
+                                    "[[scenes.hall.actions]]\nlabel = \"Take the lamp\"");
+  Play p(miniContent(withSpeed(10), role));
+  press(p.g(), Key::Enter);  // finish the first reveal
+  press(p.g(), Key::Enter);
+  type(p.g(), "1");  // an action without text or goto
+  CHECK(p.screen() == "scene");
+  CHECK(bodyRow(p.g(), 0) == "A hall.");  // not revealed again
+  CHECK(bodyRow(p.g(), 2) == "It is lit.");
+  CHECK(p.g().screenText().find("Any key") == std::string::npos);
 }
 
 TEST_CASE("the actions menu: numbered visible actions, chosen by number or by moving") {
@@ -184,7 +198,9 @@ TEST_CASE("the actions menu: numbered visible actions, chosen by number or by mo
   CHECK(bodyRow(p.g(), 0) == "You take the lamp.");
   CHECK(p.snap().items == std::vector<std::string>{"lamp"});
   press(p.g(), Key::Enter);
-  // Back on the menu: the lamp action is hidden now.
+  CHECK(p.screen() == "scene");  // back to the scene, then its menu
+  press(p.g(), Key::Enter);
+  // The lamp action is hidden now.
   CHECK(p.screen() == "actions");
   CHECK(bodyRow(p.g(), 0) == "1. Open the door");
   CHECK(bodyRow(p.g(), 1).empty());
@@ -229,7 +245,8 @@ TEST_CASE("the inventory lists names and descriptions and returns where it was o
   press(p.g(), Key::Escape);
   CHECK(p.screen() == "scene");
   REQUIRE(chooseAction(p.g(), "Take the lamp"));
-  press(p.g(), Key::Enter);
+  press(p.g(), Key::Enter);  // the message
+  press(p.g(), Key::Enter);  // the actions
   CHECK(p.screen() == "actions");
   type(p.g(), "I");
   CHECK(p.g().screenText().rfind("Inventory\nLamp\nBright.\n", 0) == 0);
@@ -315,7 +332,7 @@ TEST_CASE("the typewriter reveals text_speed characters per second, driven only 
   CHECK(bodyRow(p.g(), 0) == "A h");
   p.g().tick(400);  // 750 ms: all 7 characters
   CHECK(bodyRow(p.g(), 0) == "A hall.");
-  CHECK(p.g().screenText().find("Enter: actions") != std::string::npos);
+  CHECK(p.g().screenText().find("Enter: act") != std::string::npos);
   Framebuffer frame;
   p.g().render(frame);
   p.g().tick(1000);
@@ -337,7 +354,8 @@ TEST_CASE("any key completes a reveal and does nothing else") {
   CHECK(p.screen() == "message");
   CHECK(bodyRow(p.g(), 0) == "You take the lamp.");
   type(p.g(), "x");
-  CHECK(p.screen() == "actions");
+  CHECK(p.screen() == "scene");
+  CHECK(bodyRow(p.g(), 0) == "A hall.");  // seen already: no second reveal
 }
 
 TEST_CASE("text_speed 0 shows text at once") {
@@ -620,4 +638,123 @@ TEST_CASE("both example roles can be played to their endings with keys") {
     CHECK(p.screen() == "ending");
     CHECK(p.snap().sceneId == "bloom");
   }
+}
+
+// ---- the in-game menu and the Cardputer keys (review round 1) ---------------
+
+TEST_CASE("Escape (or bare `) on a scene opens the menu; Continue and Escape return") {
+  Play p(miniContent());
+  type(p.g(), "`");
+  CHECK(p.screen() == "menu");
+  CHECK(p.g().screenText().rfind("Menu\n1. Continue\n2. Restart this role\n\n", 0) == 0);  // role fixed: no third entry
+  press(p.g(), Key::Escape);
+  CHECK(p.screen() == "scene");
+  press(p.g(), Key::Escape);
+  press(p.g(), Key::Enter);  // Continue is selected first
+  CHECK(p.screen() == "scene");
+}
+
+TEST_CASE("Restart this role takes a confirming key press, then starts over") {
+  Play p(miniContent());
+  REQUIRE(chooseAction(p.g(), "Take the lamp"));
+  press(p.g(), Key::Enter);
+  press(p.g(), Key::Escape);
+  type(p.g(), "2");
+  CHECK(p.screen() == "menu");
+  CHECK(flatText(p.g()).find("Start this role over from the beginning?") != std::string::npos);
+  CHECK(p.g().screenText().find("Enter: start over  Esc: keep playing") != std::string::npos);
+  type(p.g(), "1");  // not a confirmation
+  CHECK(p.snap().items == std::vector<std::string>{"lamp"});
+  press(p.g(), Key::Escape);  // keep playing: back to the menu
+  CHECK(p.g().screenText().find("2. Restart this role") != std::string::npos);
+  type(p.g(), "2");
+  press(p.g(), Key::Enter);
+  CHECK(p.screen() == "scene");
+  CHECK(p.snap().items.empty());
+  p.restart();
+  CHECK(p.snap().items.empty());
+}
+
+TEST_CASE("Choose another role is offered only when the player chose the role") {
+  Play p(exampleContent(), "", "example");
+  type(p.g(), "1");
+  REQUIRE(chooseAction(p.g(), "Walk to the stacks"));
+  press(p.g(), Key::Escape);
+  CHECK(p.g().screenText().find("3. Choose another role") != std::string::npos);
+  type(p.g(), "3");
+  CHECK(p.screen() == "title");
+  CHECK(p.snap().roleId.empty());
+  type(p.g(), "2");
+  CHECK(p.snap().roleId == "gardener");
+  // The archivist's progress was saved in its own slots.
+  p.g().tick(1000000);  // a key during the reveal would only finish it
+  press(p.g(), Key::Escape);
+  type(p.g(), "3");
+  type(p.g(), "1");
+  CHECK(p.snap().sceneId == "stacks");
+}
+
+TEST_CASE("an ending's Escape opens the menu too, so a finished role can start over") {
+  Play p(miniContent());
+  REQUIRE(chooseAction(p.g(), "Open the door"));
+  answerPrompt(p.g(), "open");
+  REQUIRE(p.screen() == "ending");
+  press(p.g(), Key::Escape);
+  CHECK(p.screen() == "menu");
+  type(p.g(), "2");
+  press(p.g(), Key::Enter);
+  CHECK(p.snap().sceneId == "hall");
+}
+
+TEST_CASE("',' and '/' (and Left/Right) page through long text; in text entry they type") {
+  std::string text = "text = \"\"\"\n";
+  for (int i = 1; i <= 15; ++i) {
+    text += "Paragraph " + std::to_string(i) + ".\n\n";
+  }
+  text += "\"\"\"";
+  Play p(miniContent(kMiniAdventure, replaced(kMiniRole, "text = \"A hall.\"", text)));
+  CHECK(bodyRow(p.g(), 0) == "Paragraph 1.");
+  type(p.g(), "/");
+  CHECK(bodyRow(p.g(), 0) == "Paragraph 6.");  // a page is ten rows: one row of overlap
+  press(p.g(), Key::Right);
+  press(p.g(), Key::Right);  // stops at the end
+  CHECK(bodyRow(p.g(), 10) == "Paragraph 15.");
+  type(p.g(), ",");
+  press(p.g(), Key::Left);
+  CHECK(bodyRow(p.g(), 0) == "Paragraph 1.");
+  REQUIRE(chooseAction(p.g(), "Open the door"));
+  type(p.g(), ",/`");
+  CHECK(bodyRow(p.g(), 2) == "> ,/`_");
+}
+
+TEST_CASE("a tall prompt scrolls above an input line that stays on screen") {
+  std::string prompt;
+  for (int i = 1; i <= 15; ++i) {
+    prompt += std::to_string(i % 10) + "\n\n";
+  }
+  Play p(miniContent(kMiniAdventure,
+                     replaced(kMiniRole, "prompt = \"Say the word.\"", "prompt = \"\"\"\n" + prompt + "\"\"\"")));
+  REQUIRE(chooseAction(p.g(), "Open the door"));
+  CHECK(bodyRow(p.g(), 0) == "1");
+  CHECK(bodyRow(p.g(), 9).empty());
+  CHECK(bodyRow(p.g(), 10) == "> _");
+  type(p.g(), "op");
+  press(p.g(), Key::Down);
+  press(p.g(), Key::Down);
+  CHECK(bodyRow(p.g(), 0) == "2");
+  CHECK(bodyRow(p.g(), 10) == "> op_");
+  for (int i = 0; i < 40; ++i) {
+    press(p.g(), Key::Down);
+  }
+  CHECK(bodyRow(p.g(), 8) == "5");  // the prompt's last paragraph (15 % 10)
+  CHECK(bodyRow(p.g(), 10) == "> op_");
+  type(p.g(), "en");
+  press(p.g(), Key::Enter);
+  CHECK(p.screen() == "ending");
+}
+
+TEST_CASE("the error screen's hint doesn't mention reloading") {
+  Play p(miniContent("format = 2\n"));
+  CHECK(p.g().screenText().find("Fix the content files, then restart.") != std::string::npos);
+  CHECK(p.g().screenText().find("reload") == std::string::npos);
 }

@@ -28,7 +28,10 @@ using namespace detail;
 
 namespace {
 
-enum class ScreenId : std::uint8_t { Title, Scene, Actions, Prompt, Message, Inventory, Ending, Error };
+enum class ScreenId : std::uint8_t { Title, Scene, Actions, Prompt, Message, Inventory, Ending, Error, Menu };
+
+// The in-game menu, opened with Escape from a scene or an ending.
+enum class MenuEntry : std::uint8_t { Continue, Restart, ChooseRole };
 
 const char* screenName(ScreenId s) {
   switch (s) {
@@ -48,6 +51,8 @@ const char* screenName(ScreenId s) {
       return "ending";
     case ScreenId::Error:
       return "error";
+    case ScreenId::Menu:
+      return "menu";
   }
   return "error";
 }
@@ -62,6 +67,12 @@ constexpr std::string_view kNothingToDo = "There is nothing to do here.";
 constexpr std::string_view kCarryingNothing = "You aren't carrying anything.";
 constexpr std::string_view kUnreadableSave =
     "Your saved progress could not be read, so this role starts from the beginning.";
+constexpr std::string_view kMenuTitle = "Menu";
+constexpr std::string_view kMenuContinue = "Continue";
+constexpr std::string_view kMenuRestart = "Restart this role";
+constexpr std::string_view kMenuChooseRole = "Choose another role";
+constexpr std::string_view kConfirmRestart =
+    "Start this role over from the beginning? All of its progress will be lost.";
 constexpr std::string_view kResetFailed =
     "Couldn't start over: the saves couldn't be changed. Your progress is as it was.";
 constexpr std::string_view kResetPending = "This role will start over once its content loads.";
@@ -309,6 +320,65 @@ struct Game::Impl {
     }
   }
 
+  void openMenu() {
+    menuReturn = screen;
+    screen = ScreenId::Menu;
+    confirming = false;
+    menuCount = 0;
+    menu[menuCount++] = MenuEntry::Continue;
+    menu[menuCount++] = MenuEntry::Restart;
+    // Another role only when the player chose this one; a platform that
+    // fixed the role (one device, one role) keeps it.
+    if (options.roleId.empty()) {
+      menu[menuCount++] = MenuEntry::ChooseRole;
+    }
+    selected = 0;
+    scroll = 0;
+    rebuild();
+  }
+
+  void onMenu(Command command, std::uint8_t number) {
+    if (confirming) {
+      if (command == Command::Confirm) {
+        confirming = false;
+        resetProgress();  // enters the start scene, or says why it couldn't
+      } else if (command == Command::Back) {
+        confirming = false;
+        rebuild();
+      }
+      return;
+    }
+    if (command == Command::Back) {
+      enterScene(false);
+      return;
+    }
+    onList(command, number, menuCount);
+  }
+
+  void pickMenu(int index) {
+    switch (menu[static_cast<std::size_t>(index)]) {
+      case MenuEntry::Continue:
+        enterScene(false);
+        break;
+      case MenuEntry::Restart:
+        // Losing progress takes a second, deliberate key press.
+        confirming = true;
+        rebuild();
+        break;
+      case MenuEntry::ChooseRole:
+        // This role's progress is already saved; its own slots keep it.
+        roleLoaded = false;
+        roleIndex = -1;
+        role = RoleContent{};
+        chosenRole.clear();
+        carried.reset();
+        saveFailed = false;
+        selected = 0;
+        showTitle();
+        break;
+    }
+  }
+
   void showError() {
     screen = ScreenId::Error;
     errorNotice = {};
@@ -350,12 +420,12 @@ struct Game::Impl {
     if (applyAction(action, state)) {
       persist();
     }
+    // Without a goto the player returns to the scene, which shows any
+    // details the action changed; text already seen isn't revealed again.
     if (!action.text.empty()) {
-      showMessage(action.text, title, moves ? ScreenId::Scene : ScreenId::Actions, moves);
-    } else if (moves) {
-      enterScene(true);
+      showMessage(action.text, title, ScreenId::Scene, moves);
     } else {
-      openActions(true);
+      enterScene(moves);
     }
   }
 
@@ -394,6 +464,8 @@ struct Game::Impl {
           openActions(false);
         } else if (command == Command::Inventory) {
           openInventory();
+        } else if (command == Command::Back) {
+          openMenu();
         } else {
           scrollBy(command);
         }
@@ -411,7 +483,7 @@ struct Game::Impl {
         onPrompt(command, event.ch);
         break;
       case ScreenId::Message:
-        if (command == Command::Up || command == Command::Down) {
+        if (isScroll(command)) {
           scrollBy(command);
         } else {
           continueAfterMessage();
@@ -427,13 +499,23 @@ struct Game::Impl {
       case ScreenId::Ending:
         if (command == Command::Inventory) {
           openInventory();
+        } else if (command == Command::Back) {
+          openMenu();
         } else {
           scrollBy(command);
         }
         break;
+      case ScreenId::Menu:
+        onMenu(command, number);
+        break;
       case ScreenId::Error:
+        scrollBy(command);
         break;
     }
+  }
+
+  static bool isScroll(Command c) {
+    return c == Command::Up || c == Command::Down || c == Command::PageUp || c == Command::PageDown;
   }
 
   // The title's roles and the actions menu: move, pick by number, confirm.
@@ -460,6 +542,8 @@ struct Game::Impl {
     selected = pick;
     if (screen == ScreenId::Title) {
       startRole(pick);
+    } else if (screen == ScreenId::Menu) {
+      pickMenu(pick);
     } else {
       choose(visible[static_cast<std::size_t>(pick)]);
     }
@@ -501,6 +585,10 @@ struct Game::Impl {
       next = std::max(0, scroll - 1);
     } else if (command == Command::Down) {
       next = std::min(maxScroll, scroll + 1);
+    } else if (command == Command::PageUp) {
+      next = std::max(0, scroll - (kBodyRows - 1));
+    } else if (command == Command::PageDown) {
+      next = std::min(maxScroll, scroll + (kBodyRows - 1));
     }
     if (next != scroll) {
       scroll = next;
@@ -674,6 +762,23 @@ struct Game::Impl {
         }
         break;
       }
+      case ScreenId::Menu:
+        if (confirming) {
+          appendText(kConfirmRestart, text, lines);
+          break;
+        }
+        for (int k = 0; k < menuCount; ++k) {
+          Line entry;
+          entry.indent = kNumberColumns;
+          entry.entry = static_cast<std::int16_t>(k);
+          entry.number = static_cast<std::uint8_t>(k + 1);
+          const MenuEntry e = menu[static_cast<std::size_t>(k)];
+          appendText(e == MenuEntry::Continue  ? kMenuContinue
+                     : e == MenuEntry::Restart ? kMenuRestart
+                                               : kMenuChooseRole,
+                     entry, lines);
+        }
+        break;
       case ScreenId::Error:
         appendText(errorDisplay, text, lines);
         if (!errorNotice.empty()) {
@@ -682,7 +787,7 @@ struct Game::Impl {
         }
         break;
     }
-    if (screen == ScreenId::Title || screen == ScreenId::Actions) {
+    if (screen == ScreenId::Title || screen == ScreenId::Actions || screen == ScreenId::Menu) {
       keepSelectionVisible();
     } else if (screen != ScreenId::Scene && screen != ScreenId::Ending && screen != ScreenId::Prompt) {
       scroll = 0;
@@ -703,6 +808,8 @@ struct Game::Impl {
         return kInventoryTitle;
       case ScreenId::Error:
         return kErrorTitle;
+      case ScreenId::Menu:
+        return kMenuTitle;
       default:
         return scene().title;
     }
@@ -734,16 +841,28 @@ struct Game::Impl {
         return hints::kEnding;
       case ScreenId::Error:
         return hints::kError;
+      case ScreenId::Menu:
+        return confirming ? hints::kConfirm : hints::kMenu;
     }
     return "";
   }
 
   bool isSelected(const Line& line) const {
-    return line.entry >= 0 && line.entry == selected && (screen == ScreenId::Title || screen == ScreenId::Actions);
+    return line.entry >= 0 && line.entry == selected &&
+           (screen == ScreenId::Title || screen == ScreenId::Actions || (screen == ScreenId::Menu && !confirming));
   }
 
   // Calls fn(row, line, shownLength) for each body row on screen, with the
   // typewriter applied.
+  // On the prompt screen the last two rows (a gap and the input line) stay
+  // at the bottom while a long prompt scrolls above them: the player must
+  // always see what they type. The prompt's 120-character limit usually
+  // makes this moot, but paragraph breaks can still make it tall.
+  int pinnedRows() const {
+    const int pinned = screen == ScreenId::Prompt ? 2 : 0;
+    return static_cast<int>(lines.size()) > kBodyRows ? pinned : 0;
+  }
+
   template <typename Fn>
   void forEachVisibleRow(Fn&& fn) const {
     std::uint64_t budget = revealing ? revealShown : UINT64_MAX;
@@ -751,15 +870,21 @@ struct Game::Impl {
       const std::uint16_t len = lines[static_cast<std::size_t>(i)].length;
       budget = budget > len ? budget - len : 0;
     }
-    for (int row = 0; row < kBodyRows; ++row) {
+    const int pinned = pinnedRows();
+    const std::size_t scrollable = lines.size() - static_cast<std::size_t>(pinned);
+    for (int row = 0; row < kBodyRows - pinned; ++row) {
       const std::size_t i = static_cast<std::size_t>(scroll + row);
-      if (i >= lines.size()) {
+      if (i >= scrollable) {
         break;
       }
       const Line& line = lines[i];
       const auto len = static_cast<std::uint16_t>(std::min<std::uint64_t>(line.length, budget));
       budget -= len;
       fn(row, line, len);
+    }
+    for (int p = 0; p < pinned; ++p) {
+      const Line& line = lines[scrollable + static_cast<std::size_t>(p)];
+      fn(kBodyRows - pinned + p, line, line.length);
     }
   }
 
@@ -883,6 +1008,10 @@ struct Game::Impl {
 
   ScreenId screen = ScreenId::Error;
   ScreenId inventoryReturn = ScreenId::Scene;
+  ScreenId menuReturn = ScreenId::Scene;
+  MenuEntry menu[3] = {};
+  int menuCount = 0;
+  bool confirming = false;  // the menu asks to confirm a restart
   int selected = 0;
   std::vector<std::uint16_t> visible;
 
