@@ -69,12 +69,18 @@ def _check_header(adventure: dict[str, Any], reader: Reader) -> None:
             "format",
             f"'format' is required. Add format = {SUPPORTED_FORMAT} at the top of the file.",
         )
-    elif isinstance(fmt, bool) or fmt != SUPPORTED_FORMAT:
+    elif isinstance(fmt, bool) or not isinstance(fmt, int):
+        reader.error(
+            "field-type",
+            "format",
+            f"'format' must be the whole number {SUPPORTED_FORMAT} (no quotes, no decimal point).",
+        )
+    elif fmt != SUPPORTED_FORMAT:
         reader.error(
             "format-unsupported",
             "format",
             f"This validator and engine understand format = {SUPPORTED_FORMAT}, "
-            f"but the file says {fmt!r}.",
+            f"but the file says {fmt}.",
         )
     ident = reader.string(adventure, "id", "", required=True, displayed=False)
     if ident is not None:
