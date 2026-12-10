@@ -74,7 +74,7 @@ void play(Game& g, const FaultyStorage* storage) {
   }
 }
 
-std::string slot(int n) { return "example/archivist." + std::to_string(n) + ".sav"; }
+std::string slot(int n) { return "example/slot" + std::to_string(n) + "/archivist.sav"; }
 
 // A clean run: the state after each save, and each save's record.
 struct History {
@@ -251,7 +251,7 @@ TEST_CASE("another role's, another adventure's or a newer format's record is not
   const std::string archivistRecord = card.files[slot(0)];
 
   SUBCASE("copied to the other role's slot") {
-    card.files["example/gardener.0.sav"] = archivistRecord;
+    card.files["example/slot0/gardener.sav"] = archivistRecord;
     Game gardener(content, card, Game::Options{"example", "gardener"});
     CHECK(gardener.snapshot().sceneId == "potting_shed");
     CHECK(gardener.snapshot().screen == "message");  // a file existed: say so
@@ -259,7 +259,7 @@ TEST_CASE("another role's, another adventure's or a newer format's record is not
   SUBCASE("the adventure was renamed") {
     content.files["example/adventure.toml"] =
         replaced(content.files["example/adventure.toml"], "id = \"example\"", "id = \"renamed\"");
-    card.files["renamed/archivist.0.sav"] = archivistRecord;
+    card.files["renamed/slot0/archivist.sav"] = archivistRecord;
     Game g(content, card, kOptions);
     CHECK(g.snapshot().sceneId == "reading_room");
   }

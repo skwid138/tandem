@@ -48,8 +48,10 @@ struct SaveRecord {
 bool decodeSaveRecord(std::string_view data, std::string_view adventureId, std::string_view roleId,
                       SaveRecord& out);
 
-// "<adventure>/<role>.<slot>.sav", relative to the saves storage root, which
-// the platform chooses (ADR-0004).
+// "<adventure>/slot<n>/<role>.sav", relative to the saves storage root, which
+// the platform chooses (ADR-0004). The two slots live in separate
+// directories, so their FAT directory entries never share a sector: a torn
+// write of one directory sector can't take both slots.
 std::string slotPath(std::string_view adventureId, std::string_view roleId, int slot);
 
 // One role's two slots.

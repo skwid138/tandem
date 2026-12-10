@@ -518,14 +518,14 @@ TEST_CASE("progress is saved after each state-changing action and resumed on res
   CHECK(p.saves.writes == 0);
   REQUIRE(chooseAction(p.g(), "Take the lamp"));
   CHECK(p.saves.writes == 1);
-  CHECK(p.saves.files.count("mini/solo.0.sav") == 1);
+  CHECK(p.saves.files.count("mini/slot0/solo.sav") == 1);
   p.restart();
   CHECK(p.screen() == "scene");
   CHECK(p.snap().items == std::vector<std::string>{"lamp"});
   REQUIRE(chooseAction(p.g(), "Open the door"));
   answerPrompt(p.g(), "open");
   CHECK(p.saves.writes == 2);
-  CHECK(p.saves.files.count("mini/solo.1.sav") == 1);
+  CHECK(p.saves.files.count("mini/slot1/solo.sav") == 1);
   p.restart();
   CHECK(p.screen() == "ending");
   CHECK(p.snap().flags == std::vector<std::string>{"door_open"});
@@ -544,7 +544,7 @@ TEST_CASE("looking around saves nothing") {
 TEST_CASE("an unreadable save starts fresh and says so") {
   MemoryStorage content = miniContent();
   Play p(content);
-  p.saves.files["mini/solo.0.sav"] = "tandem-save 1\nseq 4\ngarbage";
+  p.saves.files["mini/slot0/solo.sav"] = "tandem-save 1\nseq 4\ngarbage";
   p.restart();
   CHECK(p.screen() == "message");
   CHECK(p.g().screenText().find("could not be read") != std::string::npos);
@@ -580,8 +580,8 @@ TEST_CASE("each role keeps its own slots") {
     Game gardener(content, saves, Game::Options{"example", "gardener"});
     REQUIRE(chooseAction(gardener, "Take the watering can"));
   }
-  CHECK(saves.files.count("example/archivist.0.sav") == 1);
-  CHECK(saves.files.count("example/gardener.0.sav") == 1);
+  CHECK(saves.files.count("example/slot0/archivist.sav") == 1);
+  CHECK(saves.files.count("example/slot0/gardener.sav") == 1);
   Game archivist(content, saves, Game::Options{"example", "archivist"});
   CHECK(archivist.snapshot().sceneId == "stacks");
   CHECK(archivist.snapshot().items.empty());
