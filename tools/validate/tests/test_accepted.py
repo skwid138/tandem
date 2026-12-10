@@ -66,6 +66,23 @@ def test_clue_needs_only_one_accepted_answer_to_appear(tmp_path: Path) -> None:
     assert findings_for(tmp_path, alpha=('answers = ["42"]', 'answers = ["42", "ZZ"]')) == []
 
 
+def test_clue_is_not_checked_on_a_prompt_without_valid_answers(tmp_path: Path) -> None:
+    # The prompt's own error is enough; no answer can be looked for. (Found by the clue
+    # mutation check, engine/tests/clue_mutation_check.py.)
+    findings = findings_for(tmp_path, alpha=('answers = ["42"]', "answers = []"))
+    assert [f.code for f in findings] == ["prompt-answers-missing"]
+
+
+def test_answer_without_letters_or_digits_is_never_found(tmp_path: Path) -> None:
+    # The check compares letters and digits only, so "?!" folds to nothing and can't be shown.
+    findings = findings_for(
+        tmp_path,
+        alpha=('answers = ["42"]', 'answers = ["?!"]'),
+        beta=("A panel reads 4, 2.", "A panel reads ?!"),
+    )
+    assert [f.code for f in findings] == ["clue-answer-not-found"]
+
+
 def test_clue_is_optional(tmp_path: Path) -> None:
     assert findings_for(tmp_path, alpha=('clue = "beta:lab"\n', "")) == []
 

@@ -7,6 +7,9 @@ from dataclasses import dataclass, field
 from . import rules
 from .reader import Condition
 
+# A parsed `clue` or `derived_from` entry: (role id, "scene" or "item", scene or item id).
+Reference = tuple[str, str, str]
+
 
 @dataclass
 class Detail:
@@ -30,6 +33,8 @@ class Action:
     clear_flags: list[tuple[int, str]]
     take: list[tuple[int, str]]
     give: list[tuple[int, str]]
+    # The well-formed `derived_from` references, parsed, with their index in the list.
+    derived_from: list[tuple[int, Reference]]
 
 
 @dataclass
@@ -66,8 +71,11 @@ class Role:
     item_texts: dict[str, list[str]] = field(default_factory=dict)
 
 
-def parse_clue(clue: str) -> tuple[str, str, str] | None:
-    """Split a clue into (role, kind, id) with kind "scene" or "item"; None if malformed."""
+def parse_clue(clue: str) -> Reference | None:
+    """Split a reference into (role, kind, id) with kind "scene" or "item"; None if malformed.
+
+    `clue` and each `derived_from` entry share this form.
+    """
     parts = clue.split(":")
     if len(parts) == 2:
         role, kind, target = parts[0], "scene", parts[1]

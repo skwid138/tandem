@@ -1,0 +1,23 @@
+# A second reference adventure: neutral placeholder content. Neither of its
+# two answers is written anywhere: the players work each one out from what
+# both of them see, so its prompts name their sources with derived_from
+# instead of clue. See docs/content-format.md, "Derived answers".
+
+format = 1
+id = "lighthouse"
+title = "The Dark Lighthouse"
+text_speed = 60
+
+[[roles]]
+id = "keeper"
+name = "The Keeper"
+description = "Tends a lighthouse whose lamp has gone dark behind a locked door."
+start = "stairs"
+file = "keeper.toml"
+
+[[roles]]
+id = "pilot"
+name = "The Pilot"
+description = "Steers a small boat through the fog, waiting for the light."
+start = "deck"
+file = "pilot.toml"
