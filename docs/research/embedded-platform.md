@@ -277,7 +277,7 @@ Limits: the other-path build reused the same downloaded packages; a fresh downlo
 - Desktop suite (`ctest`, the root CMake project at this branch): 17 of 17 passed.
 - Targeted mutation checks (scratch copies, 2026-12-10, each mutant rebuilt from clean):
   - SD storage, review 2: 9 of 9 killed (directories from the root instead of the mount point, both root and path guards, EEXIST, `fsync`, `close`, Missing/Failed, both size limits).
-  - TCA8418 reader: 15 of 17 killed. Equivalent survivors: dropping the key-number upper bound (the row check rejects the same keys) and dropping the early stop on a zero event (the next reads return zero and are skipped).
+  - TCA8418 reader: 14 of 17 killed. Equivalent survivors: dropping the key-number upper bound (the row check rejects the same keys), dropping the early stop on a zero event (the next reads return zero and are skipped), and setting `watching_` again just before the threshold check (it is already true there).
   - Tick delta: 2 of 2 killed.
   - SD path guards (unchanged): 5 of 6 killed, 1 equivalent (as before).
   - Image check and audit: 29 of 30 killed, including every review-2 gate (AA 50, short image, cross-reference rule and its allow-list, the `flash_guard` definer, ROM, `SPI*` and setter names, `f_mkfs` guarded and forbidden, EEPROM, secure and partition NVS init). Survivor: the symbol-type filter in `audit_elf`, equivalent for `nm` output.
