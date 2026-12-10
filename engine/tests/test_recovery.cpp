@@ -219,24 +219,49 @@ TEST_CASE("saves that can't be read hold the role on the error screen instead of
 }
 
 TEST_CASE("progress held in memory survives failed retries and comes back once the content loads") {
-  MemoryStorage content = miniContent();
-  MemoryStorage card;
-  FaultyStorage saves(card);
-  Game g(content, saves, kMini);
-  saves.failAllWrites = true;
-  REQUIRE(chooseAction(g, "Take the lamp"));  // in memory only: the save failed
-  const std::string good = content.files["mini/solo.toml"];
-  content.files["mini/solo.toml"] = "x = [";
-  g.reloadContent();
-  REQUIRE(onError(g));
-  press(g, Key::Enter);
-  press(g, Key::Enter);
-  CHECK(onError(g));
-  content.files["mini/solo.toml"] = good;
-  press(g, Key::Enter);
-  CHECK(g.snapshot().screen == "scene");
-  CHECK(g.snapshot().items == kLamp);
-  CHECK(card.files.empty());
+  // The card refuses every save, so the lamp is held in memory only: a role
+  // resumed from the card would come back without it.
+  struct Breakage {
+    const char* name;
+    const char* file;    // replaced by `broken`; nullptr: pull the card
+    const char* broken;
+  };
+  const Breakage breakages[] = {
+      {"the role file broken", "mini/solo.toml", "x = ["},
+      {"adventure.toml broken", "mini/adventure.toml", "id = ["},
+      {"the content card out (the refresh fails)", nullptr, nullptr},
+  };
+  for (const Breakage& b : breakages) {
+    CAPTURE(b.name);
+    MemoryStorage files = miniContent();
+    RemovableStorage content(files);
+    MemoryStorage card;
+    FaultyStorage saves(card);
+    Game g(content, saves, kMini);
+    saves.failAllWrites = true;
+    REQUIRE(chooseAction(g, "Take the lamp"));  // in memory only: the save failed
+    std::string good;
+    if (b.file == nullptr) {
+      content.pull();
+    } else {
+      good = files.files[b.file];
+      files.files[b.file] = b.broken;
+    }
+    g.reloadContent();
+    REQUIRE(onError(g));
+    press(g, Key::Enter);
+    press(g, Key::Enter);
+    CHECK(onError(g));
+    if (b.file == nullptr) {
+      content.insert();
+    } else {
+      files.files[b.file] = good;
+    }
+    press(g, Key::Enter);
+    CHECK(g.snapshot().screen == "scene");
+    CHECK(g.snapshot().items == kLamp);
+    CHECK(card.files.empty());
+  }
 }
 
 TEST_CASE("new slots that can't be read after a reload hold the role until they can, then saves follow them") {
