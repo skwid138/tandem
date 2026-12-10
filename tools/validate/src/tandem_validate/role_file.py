@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from . import rules
-from .model import Action, Detail, Scene, parse_clue
+from .model import Action, Detail, Reference, Scene, parse_clue
 from .reader import Reader, join
 
 DEFAULT_MAX_LENGTH = 24
@@ -36,9 +36,15 @@ _ACTION_KEYS = (
     "max_length",
     "wrong_text",
     "clue",
+    "derived_from",
 )
 # Keys that only make sense on a prompt action.
-_PROMPT_ONLY = ("answers", "max_length", "wrong_text", "clue")
+_PROMPT_ONLY = ("answers", "max_length", "wrong_text", "clue", "derived_from")
+# Said wherever derived_from is reported, so no message suggests more than is checked.
+DERIVED_NOTE = (
+    "For derived_from the validator checks only that each place exists, not that the answer "
+    "can be worked out from them: a playtest shows that."
+)
 
 
 def parse_role_file(
@@ -141,6 +147,7 @@ def _parse_action(action: dict[str, Any], where: str, reader: Reader) -> Action:
     answers: list[str] = []
     max_length = DEFAULT_MAX_LENGTH
     clue: str | None = None
+    derived_from: list[tuple[int, Reference]] = []
     if is_prompt:
         reader.string(action, "prompt", where, required=True, max_len=PROMPT_LIMIT)
         reader.string(action, "wrong_text", where)
@@ -148,8 +155,18 @@ def _parse_action(action: dict[str, Any], where: str, reader: Reader) -> Action:
         given = reader.integer(action, "max_length", where, minimum=1, maximum=MAX_MAX_LENGTH)
         max_length = given if given is not None else DEFAULT_MAX_LENGTH
         clue = reader.string(action, "clue", where, displayed=False)
-        if clue is not None:
-            _check_clue_format(clue, join(where, "clue"), reader)
+        if clue is not None and parse_clue(clue) is None:
+            _report_clue_format(clue, join(where, "clue"), reader, "The clue")
+        derived_from = _parse_derived_from(action, where, reader)
+        # By key, not by parsed value: the engine refuses both keys together whatever they hold.
+        if "clue" in action and "derived_from" in action:
+            reader.error(
+                "clue-conflict",
+                join(where, "derived_from"),
+                "Use either 'clue' (the answer is written in that place, and the validator checks "
+                "that it is) or 'derived_from' (the players work the answer out from those "
+                "places), not both.",
+            )
         _check_answer_lengths(answers, max_length, where, reader)
     else:
         for key in _PROMPT_ONLY:
@@ -178,7 +195,7 @@ def _parse_action(action: dict[str, Any], where: str, reader: Reader) -> Action:
         )
     return Action(
         where, label, conditions, text, is_prompt, answers, max_length, clue, goto,
-        set_flags, clear_flags, take, give,
+        set_flags, clear_flags, take, give, derived_from,
     )  # fmt: skip
 
 
@@ -238,15 +255,52 @@ def _check_answer_lengths(answers: list[str], max_length: int, where: str, reade
             )
 
 
-def _check_clue_format(clue: str, where: str, reader: Reader) -> None:
-    if parse_clue(clue) is None:
+def _parse_derived_from(
+    action: dict[str, Any], where: str, reader: Reader
+) -> list[tuple[int, Reference]]:
+    """The well-formed references of a prompt's `derived_from`, with their list index."""
+    if "derived_from" not in action:
+        return []
+    key_where = join(where, "derived_from")
+    value = action["derived_from"]
+    if not isinstance(value, list):
         reader.error(
-            "clue-format",
-            where,
-            f"The clue '{clue}' must look like \"role_id:scene_id\" (for example "
-            '"gardener:greenhouse") or "role_id:item:item_id" (for example '
-            '"archivist:item:note").',
+            "field-type",
+            key_where,
+            "'derived_from' must be a list of places, like "
+            '["archivist:stacks", "gardener:item:card"].',
         )
+        return []
+    if not value:
+        reader.error(
+            "field-empty",
+            key_where,
+            "'derived_from' is empty. List the places the players combine to work out the "
+            "answer, or remove it.",
+        )
+        return []
+    out: list[tuple[int, Reference]] = []
+    for i, ref in enumerate(value):
+        slot = join(key_where, i)
+        if not isinstance(ref, str):
+            reader.error("field-type", slot, "Entries of 'derived_from' must be text in quotes.")
+            continue
+        parsed = parse_clue(ref)
+        if parsed is None:
+            _report_clue_format(ref, slot, reader, "The derived_from entry")
+        else:
+            out.append((i, parsed))
+    return out
+
+
+def _report_clue_format(ref: str, where: str, reader: Reader, what: str) -> None:
+    reader.error(
+        "clue-format",
+        where,
+        f"{what} '{ref}' must look like \"role_id:scene_id\" (for example "
+        '"gardener:greenhouse") or "role_id:item:item_id" (for example '
+        '"archivist:item:note").',
+    )
 
 
 def _check_duplicate_labels(scene: Scene, reader: Reader) -> None:

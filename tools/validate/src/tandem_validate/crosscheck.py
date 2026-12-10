@@ -6,8 +6,9 @@ from collections import deque
 
 from . import rules
 from .findings import Sink
-from .model import Role, parse_clue
+from .model import Action, Reference, Role, parse_clue
 from .reader import join
+from .role_file import DERIVED_NOTE
 
 
 def check_roles(roles: dict[str, Role], sink: Sink) -> None:
@@ -179,68 +180,105 @@ def _check_reachability(role: Role, sink: Sink) -> None:
 def _check_clues(role: Role, roles: dict[str, Role], sink: Sink) -> None:
     for scene in role.scenes.values():
         for action in scene.actions:
-            if action.clue is None or not action.answers:
-                continue
-            parsed = parse_clue(action.clue)
-            if parsed is None:
-                continue  # clue-format was already reported
-            role_id, kind, target_id = parsed
-            where = join(action.location, "clue")
-            target_role = roles.get(role_id)
-            if target_role is None:
-                sink.error(
-                    role.file,
-                    "ref-missing-role",
-                    where,
-                    f"The clue names role '{role_id}', which is not listed in adventure.toml.",
-                )
-                continue
-            if not target_role.loaded:
-                continue  # its file problem is reported on its own
-            if kind == "scene":
-                scene_target = target_role.scenes.get(target_id)
-                if scene_target is None:
-                    sink.error(
-                        role.file,
-                        "ref-missing-scene",
-                        where,
-                        f"The clue names scene '{target_id}', which does not exist in "
-                        f"{target_role.file}.",
-                    )
-                    continue
-                texts = scene_target.clue_texts()
-                place = f"scene '{target_id}'"
-                hint = "that scene's text, details or action texts"
-            else:
-                item_texts = target_role.item_texts.get(target_id)
-                if item_texts is None:
-                    sink.error(
-                        role.file,
-                        "ref-missing-item",
-                        where,
-                        f"The clue names item '{target_id}', which is not declared in "
-                        f"{target_role.file}.",
-                    )
-                    continue
-                texts = item_texts
-                place = f"item '{target_id}'"
-                hint = "that item's name or description"
-            if role_id == role.id:
-                sink.warn(
-                    role.file,
-                    "clue-same-role",
-                    where,
-                    "The clue points into the same role. A clue should be found by the "
-                    "other player.",
-                )
-            haystack = rules.clue_fold(" ".join(texts))
-            needles = [rules.clue_fold(a) for a in action.answers]
-            if not any(n and n in haystack for n in needles):
-                sink.error(
-                    role.file,
-                    "clue-answer-not-found",
-                    where,
-                    f"None of the answers appears in {place} of role '{role_id}' "
-                    f"({target_role.file}). Checked with letters and digits only, ignoring case. "
-                    f"Either put the answer in {hint}, or fix the clue.",
-                )
+            if action.clue is not None and action.answers:
+                _check_literal_clue(role, roles, action, action.clue, sink)
+            if action.derived_from:
+                _check_derived_from(role, roles, action, sink)
+
+
+def _check_literal_clue(
+    role: Role, roles: dict[str, Role], action: Action, clue: str, sink: Sink
+) -> None:
+    """`clue`: the place must exist and show one of the accepted answers."""
+    parsed = parse_clue(clue)
+    if parsed is None:
+        return  # clue-format was already reported
+    where = join(action.location, "clue")
+    found = _resolve(role, roles, parsed, where, "The clue", "", sink)
+    if found is None:
+        return
+    target_role, texts, place, hint = found
+    if target_role.id == role.id:
+        sink.warn(
+            role.file,
+            "clue-same-role",
+            where,
+            "The clue points into the same role. A clue should be found by the other player.",
+        )
+    haystack = rules.clue_fold(" ".join(texts))
+    needles = [rules.clue_fold(a) for a in action.answers]
+    if not any(n and n in haystack for n in needles):
+        sink.error(
+            role.file,
+            "clue-answer-not-found",
+            where,
+            f"None of the answers appears in {place} of role '{target_role.id}' "
+            f"({target_role.file}). Checked with letters and digits only, ignoring case. "
+            f"Either put the answer in {hint}, or fix the clue. If the players work the answer "
+            "out (arithmetic, a cipher, combining what both of them see) rather than read it, "
+            "list the places in derived_from instead of clue.",
+        )
+
+
+def _check_derived_from(role: Role, roles: dict[str, Role], action: Action, sink: Sink) -> None:
+    """`derived_from`: each place must exist. The answer is not looked for, and the human
+    deduction cannot be checked, so nothing here claims to."""
+    key_where = join(action.location, "derived_from")
+    note = f" {DERIVED_NOTE}"
+    for i, ref in action.derived_from:
+        _resolve(role, roles, ref, join(key_where, i), "derived_from", note, sink)
+    # The caller passes a non-empty list, so all() is never vacuously true here.
+    if all(ref[0] == role.id for _, ref in action.derived_from):
+        sink.warn(
+            role.file,
+            "clue-same-role",
+            key_where,
+            "Every place in derived_from is in this player's own role, so the answer needs "
+            f"nothing from the other player. Add the place the other player reads.{note}",
+        )
+
+
+def _resolve(
+    role: Role, roles: dict[str, Role], ref: Reference, where: str, what: str, note: str, sink: Sink
+) -> tuple[Role, list[str], str, str] | None:
+    """The referenced role, the texts a player can read there, the place and a hint for
+    messages; None (with the error reported) if the place does not exist."""
+    role_id, kind, target_id = ref
+    target_role = roles.get(role_id)
+    if target_role is None:
+        sink.error(
+            role.file,
+            "ref-missing-role",
+            where,
+            f"{what} names role '{role_id}', which is not listed in adventure.toml.{note}",
+        )
+        return None
+    if not target_role.loaded:
+        return None  # its file problem is reported on its own
+    if kind == "scene":
+        scene_target = target_role.scenes.get(target_id)
+        if scene_target is None:
+            sink.error(
+                role.file,
+                "ref-missing-scene",
+                where,
+                f"{what} names scene '{target_id}', which does not exist in "
+                f"{target_role.file}.{note}",
+            )
+            return None
+        return (
+            target_role,
+            scene_target.clue_texts(),
+            f"scene '{target_id}'",
+            "that scene's text, details or action texts",
+        )
+    item_texts = target_role.item_texts.get(target_id)
+    if item_texts is None:
+        sink.error(
+            role.file,
+            "ref-missing-item",
+            where,
+            f"{what} names item '{target_id}', which is not declared in {target_role.file}.{note}",
+        )
+        return None
+    return target_role, item_texts, f"item '{target_id}'", "that item's name or description"
