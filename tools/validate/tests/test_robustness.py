@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import shutil
 from pathlib import Path
 
@@ -62,6 +63,43 @@ def test_role_file_name_too_long_is_a_finding(tmp_path: Path) -> None:
     long_name = "a" * 300 + ".toml"
     findings = findings_for(tmp_path, adventure=('file = "alpha.toml"', f'file = "{long_name}"'))
     assert has(findings, "error", "role-file-path", "roles[0].file")
+
+
+def test_role_file_name_length_limit_is_255(tmp_path: Path) -> None:
+    # Checked by length, not by the OS: Python 3.14's Path.is_file() returns False for an
+    # over-long name where 3.12 and 3.13 raised ENAMETOOLONG.
+    longest = "a" * 250 + ".toml"
+    root = build(_mk(tmp_path, "ok"), adventure=('file = "alpha.toml"', f'file = "{longest}"'))
+    (root / "alpha.toml").rename(root / longest)
+    assert validate(root) == []
+    over = "a" * 251 + ".toml"
+    findings = findings_for(
+        _mk(tmp_path, "over"), adventure=('file = "alpha.toml"', f'file = "{over}"')
+    )
+    assert [(f.code, f.location) for f in findings if f.severity == "error"] == [
+        ("role-file-path", "roles[0].file")
+    ]
+
+
+def test_path_too_long_for_the_os_is_still_a_finding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A short enough name can still make a path the OS refuses; where is_file() raises
+    # ENAMETOOLONG (Python 3.12, 3.13), that is reported as a file-name problem too.
+    is_file = Path.is_file
+
+    def too_long(self: Path) -> bool:
+        if self.name in ("alpha.toml", "beta.toml"):
+            raise OSError(errno.ENAMETOOLONG, "File name too long", str(self))
+        return is_file(self)
+
+    root = build(tmp_path)
+    monkeypatch.setattr(Path, "is_file", too_long)
+    findings = validate(root)
+    assert [(f.code, f.location) for f in findings if f.severity == "error"] == [
+        ("role-file-path", "roles[0].file"),
+        ("role-file-path", "roles[1].file"),
+    ]
 
 
 def test_example_id_elsewhere_warns(tmp_path: Path) -> None:
