@@ -34,6 +34,13 @@
 #define TANDEM_ADVENTURE_DIR "example"
 #endif
 
+// The game runs in Arduino's loop task, whose stack is 8,192 bytes by default
+// (CONFIG_ARDUINO_LOOP_STACK_SIZE). Loading content needs about 6.3 KB plus
+// about 1 KB per TOML nesting level (xtensa GCC 14.2 -fstack-usage, engine
+// review), and FatFs keeps its long-name buffer on the caller's stack. 16 KB
+// leaves room; the diagnostics build reports the high-water mark [HW].
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+
 namespace {
 
 using namespace tandem::cardputer;
@@ -63,6 +70,9 @@ constexpr int kKeyRows = 4;
 // Idle between loop passes. The keyboard controller queues up to 10 events,
 // so a pass every few ms cannot lose a key.
 constexpr std::uint32_t kLoopDelayMs = 5;
+// At most about 30 pushes per second. The typewriter can ask for a redraw on
+// nearly every tick, and each full push takes about 13 ms of SPI time.
+constexpr std::uint32_t kMinFrameIntervalMs = 33;
 
 enum class Mode { Error, Playing, Diag };
 
@@ -77,6 +87,8 @@ struct App {
   std::vector<Point2D_t> held;  // keys down at the previous poll
   std::vector<Point2D_t> down;  // keys down now
   std::uint32_t lastTickMs = 0;
+  std::uint32_t lastPresentMs = 0;
+  bool presentedOnce = false;
 #if defined(TANDEM_DIAG)
   std::string diagReport;
   unsigned keyCount = 0;
@@ -303,9 +315,13 @@ void loop() {
   if (app.mode == Mode::Playing) {
     app.game->tick(now - app.lastTickMs);
     app.lastTickMs = now;
-    if (app.game->needsRender()) {
+    // render() only when the frame is pushed, so a skipped frame costs
+    // nothing and the next push shows the latest state.
+    if (app.game->needsRender() && (!app.presentedOnce || now - app.lastPresentMs >= kMinFrameIntervalMs)) {
       app.game->render(*app.frame);
       presentFrame(*app.frame);
+      app.lastPresentMs = now;
+      app.presentedOnce = true;
     }
   }
   delay(kLoopDelayMs);
