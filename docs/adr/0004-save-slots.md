@@ -1,0 +1,25 @@
+# ADR-0004: Saves use two alternating slots with a checksum, not rename
+
+- Status: Proposed. To be confirmed by the SD-card filesystem research (`docs/research/`), and never by desktop tests alone.
+- Date: 2026-12-10
+
+## Context
+
+Each device saves one role's progress on the SD card. Power can be lost at any moment: a flat battery, the power switch, the card pulled out. A save must never leave the player with nothing when a previous good save existed.
+
+The usual desktop pattern, writing a temporary file and renaming it over the old one, relies on rename atomically replacing an existing file (POSIX). FAT on the ESP32 goes through FatFs. FatFs's `f_rename` is believed to fail when the destination exists [S/I, to verify against the ESP-IDF VFS and FatFs sources]. If so, the pattern becomes "delete, then rename", and that leaves a window with no save at all.
+
+## Decision
+
+- Each role has two slot files, `saves/<adventure>/<role>.0.sav` and `.1.sav`.
+- A save record is text: a format line, a sequence number, the adventure and role, the scene, the flags and the items, then a CRC-32 over everything before it.
+- **Saving** overwrites the slot that does *not* hold the newest valid record, with the sequence number one higher.
+- **Loading** reads both slots, keeps those that parse, have a matching CRC, a known format and the right adventure and role, and uses the one with the higher sequence. If neither is valid, the role starts fresh, and the screen says so if a save file existed.
+- **Content that changed since the save** (an updated game on the card): unknown items are dropped, flags are kept, and if the saved scene no longer exists the role goes back to its start scene.
+
+## Consequences
+
+- Correctness relies only on "a write may tear", not on rename semantics. A torn or corrupt slot fails its CRC, and the other slot still holds the previous save.
+- Host tests inject torn writes, failed writes, corrupt and truncated reads, and missing slots through a `Storage` wrapper.
+- **Residual risk [?]:** a power cut during a FAT metadata update (directory entry, FAT table) can damage more than the file being written, and SD cards don't promise that a sector write is atomic. Two slots don't fully protect against that. For a short game the worst case, losing progress, is acceptable. It is documented here, not engineered away.
+- Desktop test results are evidence about the logic, not about SD-card durability. That needs physical validation [HW].
