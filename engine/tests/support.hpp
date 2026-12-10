@@ -206,6 +206,9 @@ inline bool chooseAction(Game& g, const std::string& label) {
     press(g, Key::Enter);
     g.tick(1000000);
   }
+  if (g.snapshot().screen == "prompt") {
+    press(g, Key::Escape);  // back from a prompt after a wrong answer
+  }
   if (g.snapshot().screen == "scene") {
     press(g, Key::Enter);
   }
