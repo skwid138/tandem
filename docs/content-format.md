@@ -67,7 +67,9 @@ text = "The cabinet stands open."
 
 The engine shows a scene's `text`, then each `details` paragraph whose conditions hold, in file order.
 
-An ending scene has no actions. Reaching it finishes that role's story.
+An ending scene has no actions. Reaching it finishes that role's story. Scenes themselves have no `show_if`. To make something conditional, use `details` and actions.
+
+Keys the format doesn't define are reported by the validator as warnings (often a typo, such as `show-if`), and the engine ignores them.
 
 ### Actions
 
@@ -105,11 +107,11 @@ set = ["cabinet_open"]
 give = ["brass_key"]
 ```
 
-**Matching answers.** The engine uppercases the typed text and the accepted answers, and removes all whitespace from both, before comparing them. So `fern`, `FERN` and ` f e r n ` all match `"FERN"`. Punctuation counts.
+**Matching answers.** The engine uppercases the typed text and the accepted answers, and removes all whitespace from both, before comparing them. So `fern`, `FERN` and ` f e r n ` all match `"FERN"`. Punctuation counts. Answers must be printable ASCII, because the player types them on the keyboard. The typographic conversions under [Text](#text) don't apply to answers. `max_length` is compared with the answer after whitespace is removed.
 
 **Wrong answers** show `wrong_text` and change nothing. Players can try again as often as they like.
 
-**`clue`** names a role and scene, `"<role>:<scene>"`, and documents the co-op link: the answer is found in that scene of the other role. The validator checks that the answer actually appears there. It removes everything except letters and digits from that scene's texts (its `text`, its `details` and its actions' `text`) and from the answer, ignores case, and looks for the answer as a substring. So a greenhouse that says "4, 1, 2, 7" satisfies the answer `4127`.
+**`clue`** names a role and scene, `"<role>:<scene>"`, and documents the co-op link: the answer is found in that scene of another role (pointing at the same role is reported as a warning). The validator checks that the answer actually appears there; with several accepted answers, one appearing is enough. It removes everything except letters and digits from that scene's texts (its `text`, its `details` and its actions' `text`) and from the answer, ignores case, and looks for the answer as a substring. So a greenhouse that says "4, 1, 2, 7" satisfies the answer `4127`.
 
 ## Conditions
 
@@ -145,7 +147,7 @@ These rules apply to every displayed string (`title`, `text`, `label`, `prompt`,
   | non-breaking space | space |
 
   Any other non-ASCII character is shown as `?`, and the validator reports it.
-- **Lengths:** the screen shows about 40 characters per line. The length limits above keep titles and menu entries on one line.
+- **Lengths:** the screen shows about 40 characters per line. The length limits above keep titles and menu entries on one line. They are measured after the character conversions.
 
 ## `walkthrough.toml`: the automated solution
 
@@ -163,6 +165,7 @@ flags = ["cabinet_open"]        # optional: flags that must be set at the end
 items = ["brass_key"]           # optional: items that must be carried at the end
 ```
 
+- `steps` and `end_scene` are required for each role in the walkthrough.
 - `choose` names a currently visible action by its exact label. The walkthrough fails if no visible action has that label.
 - `answer` is required for a prompt action, and not allowed otherwise.
 
