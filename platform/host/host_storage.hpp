@@ -21,6 +21,8 @@ class HostStorage final : public Storage {
 
   ReadResult read(const std::string& path, std::size_t maxBytes) override;
   bool write(const std::string& path, const std::string& data) override;
+  // Symlinks are never listed, and a path through one is refused.
+  ListResult listDirectories(const std::string& path, std::size_t maxEntries) override;
 
   const std::filesystem::path& root() const { return root_; }
 
