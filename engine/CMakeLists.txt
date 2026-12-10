@@ -2,6 +2,8 @@ add_library(tandem_engine
   src/framebuffer.cpp
   src/game.cpp
   src/text.cpp
+  src/loader.cpp
+  src/toml_impl.cpp
 )
 target_include_directories(tandem_engine PUBLIC include PRIVATE src)
 # toml++ is an implementation detail: no public header includes it, and the
@@ -20,6 +22,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_main.cpp
     tests/test_framebuffer.cpp
     tests/test_text.cpp
+    tests/test_loader.cpp
   )
   # The tests exercise the facade and, for the pure modules (text rules,
   # layout, save records), their internal headers in src/.

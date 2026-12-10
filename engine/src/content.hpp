@@ -1,0 +1,101 @@
+#pragma once
+
+// The engine's compact, parsed form of an adventure (docs/content-format.md).
+// The loader copies what it needs out of the toml++ tree and drops the tree;
+// all display strings are stored already normalized (text.hpp).
+
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace tandem::detail {
+
+inline constexpr std::uint32_t kDefaultTextSpeed = 60;
+// Anything faster reveals a whole screen within a millisecond; the cap keeps
+// the typewriter arithmetic far from overflow.
+inline constexpr std::uint32_t kMaxTextSpeed = 100000;
+inline constexpr std::uint8_t kDefaultMaxLength = 24;
+inline constexpr std::uint8_t kMaxMaxLength = 32;
+inline constexpr const char* kDefaultWrongText = "Nothing happens.";
+inline constexpr int kSupportedFormat = 1;
+
+struct Condition {
+  enum class Kind : std::uint8_t { Flag, Item };
+  Kind kind = Kind::Flag;
+  bool negated = false;
+  // Into RoleContent::flags or RoleContent::items.
+  std::uint16_t index = 0;
+};
+
+struct Detail {
+  std::vector<Condition> showIf;
+  std::string text;
+};
+
+struct Action {
+  std::string label;
+  std::vector<Condition> showIf;
+  std::string text;  // empty: nothing to show
+  std::vector<std::uint16_t> clear;
+  std::vector<std::uint16_t> set;
+  std::vector<std::uint16_t> take;
+  std::vector<std::uint16_t> give;
+  int gotoScene = -1;  // index into RoleContent::scenes, or -1
+
+  bool isPrompt = false;
+  std::string prompt;
+  std::vector<std::string> answers;  // normalizeAnswer() form
+  std::uint8_t maxLength = kDefaultMaxLength;
+  std::string wrongText;
+};
+
+struct Scene {
+  std::string id;
+  std::string title;
+  std::string text;
+  bool ending = false;
+  std::vector<Detail> details;
+  std::vector<Action> actions;
+};
+
+struct Item {
+  std::string id;
+  std::string name;
+  std::string description;
+};
+
+// One role's file. Indices are stable for the lifetime of the content.
+struct RoleContent {
+  std::vector<Item> items;    // in file order: the inventory shows them so
+  std::vector<Scene> scenes;  // in file order
+  // Every flag the file mentions (conditions, set, clear), in first-use order.
+  // Flags need no declaration; a flag that only a save mentions is kept
+  // separately (RoleState::extraFlags).
+  std::vector<std::string> flags;
+  std::uint16_t start = 0;
+
+  int findScene(std::string_view id) const;
+  int findItem(std::string_view id) const;
+  int findFlag(std::string_view name) const;
+};
+
+struct RoleInfo {
+  std::string id;
+  std::string name;
+  std::string description;
+  std::string start;  // a scene id in the role's file
+  std::string file;   // a plain file name next to adventure.toml
+};
+
+struct Adventure {
+  std::string dir;  // the adventure's directory inside the content storage
+  std::string id;
+  std::string title;
+  std::uint32_t textSpeed = kDefaultTextSpeed;
+  std::vector<RoleInfo> roles;
+
+  int findRole(std::string_view id) const;
+};
+
+}  // namespace tandem::detail
