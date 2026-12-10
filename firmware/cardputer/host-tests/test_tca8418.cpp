@@ -1,0 +1,193 @@
+#include <doctest.h>
+
+#include <deque>
+#include <map>
+#include <vector>
+
+#include "tca8418.hpp"
+
+using namespace tandem::cardputer;
+namespace reg = tandem::cardputer::tca8418;
+
+namespace {
+
+// The raw event byte for a key at printed grid position (x, y), as the chip
+// numbers it: M5Cardputer 1.2.0 maps chip (row, col) to x = 2*row + (col > 3),
+// y = col % 4, and the chip numbers keys row*10 + col + 1 (bit 7: pressed).
+std::uint8_t rawFor(int x, int y, bool pressed) {
+  const int row = x / 2;
+  const int col = y + 4 * (x % 2);
+  return static_cast<std::uint8_t>((pressed ? 0x80 : 0) | (row * 10 + col + 1));
+}
+
+// A TCA8418 with a key-event FIFO, an interrupt status register and the
+// event counter, enough for the drain logic.
+class FakeChip final : public Tca8418Bus {
+ public:
+  std::deque<std::uint8_t> fifo;
+  std::uint8_t intStat = 0;
+  bool failReads = false;
+  std::map<std::uint8_t, std::vector<std::uint8_t>> writes;
+  int reads = 0;
+
+  void push(std::uint8_t raw) {
+    if (fifo.size() >= 10) {
+      intStat |= reg::kIntOverflow;  // overflow: the event is lost
+    } else {
+      fifo.push_back(raw);
+    }
+    intStat |= reg::kIntKey;
+  }
+
+  bool read(std::uint8_t r, std::uint8_t& value) override {
+    ++reads;
+    if (failReads) return false;
+    switch (r) {
+      case reg::kKeyLockEventCount: value = static_cast<std::uint8_t>(fifo.size()); return true;
+      case reg::kIntStat: value = intStat; return true;
+      case reg::kKeyEventA:
+        if (fifo.empty()) {
+          value = 0;
+        } else {
+          value = fifo.front();
+          fifo.pop_front();
+        }
+        return true;
+      default: value = 0; return true;
+    }
+  }
+  bool write(std::uint8_t r, std::uint8_t value) override {
+    writes[r].push_back(value);
+    if (r == reg::kIntStat) intStat &= static_cast<std::uint8_t>(~value);  // write 1 to clear
+    return true;
+  }
+};
+
+}  // namespace
+
+TEST_CASE("decoding matches the library's grid for every key") {
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 14; ++x) {
+      for (bool pressed : {true, false}) {
+        const auto t = decodeKeyEvent(rawFor(x, y, pressed));
+        REQUIRE(t);
+        CHECK(t->x == x);
+        CHECK(t->y == y);
+        CHECK(t->pressed == pressed);
+      }
+    }
+  }
+}
+
+TEST_CASE("no event, GPIO events and keys outside the 7 x 8 matrix decode to nothing") {
+  CHECK_FALSE(decodeKeyEvent(0x00));
+  CHECK_FALSE(decodeKeyEvent(0x80));
+  CHECK_FALSE(decodeKeyEvent(0x5B));  // GPIO event range 0x5B..0x72
+  CHECK_FALSE(decodeKeyEvent(0xDB));
+  CHECK_FALSE(decodeKeyEvent(0x80 | 9));   // row 0, column 8: not wired
+  CHECK_FALSE(decodeKeyEvent(0x80 | 71));  // row 7: not wired
+}
+
+TEST_CASE("one poll drains the whole FIFO in order and clears the interrupt") {
+  FakeChip chip;
+  chip.push(rawFor(2, 2, true));   // a down
+  chip.push(rawFor(2, 1, true));   // Shift down
+  chip.push(rawFor(2, 2, false));  // a up
+  const Drained d = drainKeyEvents(chip);
+  REQUIRE(d.ok);
+  CHECK_FALSE(d.overflow);
+  REQUIRE(d.count == 3);
+  CHECK((d.events[0].x == 2 && d.events[0].y == 2 && d.events[0].pressed));
+  CHECK((d.events[1].x == 2 && d.events[1].y == 1 && d.events[1].pressed));
+  CHECK((d.events[2].x == 2 && d.events[2].y == 2 && !d.events[2].pressed));
+  CHECK(chip.fifo.empty());
+  CHECK(chip.intStat == 0);
+}
+
+TEST_CASE("a full FIFO of ten events is drained in one poll") {
+  FakeChip chip;
+  for (int i = 0; i < 10; ++i) chip.push(rawFor(i, 0, i % 2 == 0));
+  const Drained d = drainKeyEvents(chip);
+  CHECK(d.count == 10);
+  CHECK(chip.fifo.empty());
+  CHECK_FALSE(d.overflow);
+}
+
+TEST_CASE("an overflow is reported so the caller can release every key") {
+  FakeChip chip;
+  for (int i = 0; i < 12; ++i) chip.push(rawFor(i % 14, 1, true));
+  const Drained d = drainKeyEvents(chip);
+  CHECK(d.overflow);
+  CHECK(d.count == 10);
+  CHECK(chip.intStat == 0);  // cleared, so the next overflow is seen too
+}
+
+TEST_CASE("a stuck interrupt with an empty FIFO is cleared") {
+  // The library's reader cleared its flag only on an edge, so an event that
+  // arrived in between left INT low for good (review 2, C2). Polling the
+  // count and clearing whatever status is set cannot get stuck.
+  FakeChip chip;
+  chip.intStat = reg::kIntKey;
+  const Drained d = drainKeyEvents(chip);
+  CHECK(d.ok);
+  CHECK(d.count == 0);
+  CHECK(chip.intStat == 0);
+}
+
+TEST_CASE("an event that arrives between polls is picked up by the next poll") {
+  FakeChip chip;
+  chip.push(rawFor(0, 0, true));
+  CHECK(drainKeyEvents(chip).count == 1);
+  chip.push(rawFor(0, 0, false));
+  const Drained d = drainKeyEvents(chip);
+  REQUIRE(d.count == 1);
+  CHECK_FALSE(d.events[0].pressed);
+}
+
+TEST_CASE("undecodable bytes in the FIFO are skipped, not counted") {
+  FakeChip chip;
+  chip.push(0x5B);  // a GPIO event
+  chip.push(rawFor(3, 3, true));
+  const Drained d = drainKeyEvents(chip);
+  REQUIRE(d.count == 1);
+  CHECK(d.events[0].x == 3);
+}
+
+TEST_CASE("an I2C failure is reported and nothing is invented") {
+  FakeChip chip;
+  chip.push(rawFor(1, 1, true));
+  chip.failReads = true;
+  const Drained d = drainKeyEvents(chip);
+  CHECK_FALSE(d.ok);
+  CHECK(d.count == 0);
+}
+
+TEST_CASE("configure sets up the 7 x 8 matrix and empties the FIFO") {
+  FakeChip chip;
+  chip.push(rawFor(5, 2, true));
+  chip.intStat |= reg::kIntOverflow;
+  REQUIRE(configureKeypad(chip));
+  CHECK(chip.writes[reg::kKeypadGpio1].back() == 0x7F);  // rows 0-6
+  CHECK(chip.writes[reg::kKeypadGpio2].back() == 0xFF);  // columns 0-7
+  CHECK(chip.writes[reg::kKeypadGpio3].back() == 0x00);  // columns 8-9 unused
+  CHECK(chip.fifo.empty());
+  CHECK(chip.intStat == 0);
+}
+
+TEST_CASE("a stuck interrupt line triggers a reconfiguration once, after the delay") {
+  StuckInterruptWatch w;
+  CHECK_FALSE(w.update(true, false, 1000));                         // starts watching
+  CHECK_FALSE(w.update(true, false, 1000 + kStuckInterruptMs - 1));
+  CHECK(w.update(true, false, 1000 + kStuckInterruptMs));           // stuck: reconfigure
+  CHECK_FALSE(w.update(true, false, 1000 + kStuckInterruptMs + 1)); // starts over
+}
+
+TEST_CASE("activity or a released line resets the stuck-interrupt watch") {
+  StuckInterruptWatch w;
+  w.update(true, false, 0);
+  CHECK_FALSE(w.update(true, true, kStuckInterruptMs));   // events arrived: fine
+  CHECK_FALSE(w.update(true, false, kStuckInterruptMs + 1));
+  CHECK_FALSE(w.update(false, false, 2 * kStuckInterruptMs + 2));  // line high: fine
+  CHECK_FALSE(w.update(true, false, 3 * kStuckInterruptMs));
+  CHECK_FALSE(w.update(true, false, 4 * kStuckInterruptMs - 1));
+}

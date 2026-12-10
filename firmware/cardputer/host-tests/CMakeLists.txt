@@ -25,6 +25,7 @@ add_library(tandem_firmware_logic STATIC
   ${FW_SRC}/key_translator.cpp
   ${FW_SRC}/sd_paths.cpp
   ${FW_SRC}/sd_storage.cpp
+  ${FW_SRC}/tca8418.cpp
 )
 target_include_directories(tandem_firmware_logic PUBLIC ${FW_SRC} ${REPO_ROOT}/engine/include)
 target_compile_options(tandem_firmware_logic PRIVATE
@@ -37,6 +38,8 @@ add_executable(tandem_firmware_host_tests
   test_key_translator.cpp
   test_sd_paths.cpp
   test_sd_storage.cpp
+  test_tca8418.cpp
+  test_loop_timing.cpp
 )
 target_link_libraries(tandem_firmware_host_tests PRIVATE tandem_firmware_logic)
 target_include_directories(tandem_firmware_host_tests SYSTEM PRIVATE ${REPO_ROOT}/third_party/doctest)
