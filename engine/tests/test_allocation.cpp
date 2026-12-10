@@ -12,6 +12,7 @@
 #include "support.hpp"
 #include "tandem/framebuffer.hpp"
 #include "tandem/game.hpp"
+#include "tandem/sound.hpp"
 
 namespace {
 std::atomic<long> gAllocations{0};
@@ -139,4 +140,21 @@ TEST_CASE("queueing and draining cues allocates nothing") {
               }
             },
             g, frame) == 0);
+}
+
+TEST_CASE("rendering cue sounds allocates nothing") {
+  const long before = gAllocations.load();
+  {
+    CueVoice voice;
+    std::int16_t samples[256];
+    for (std::size_t i = 0; i < kCueCount; ++i) {
+      voice.start(static_cast<Cue>(i));
+      for (int chunk = 0; chunk < 100; ++chunk) {
+        voice.render(samples, 256);
+      }
+    }
+    voice.setLevel(SoundLevel::Off);
+    voice.render(samples, 256);
+  }
+  CHECK(gAllocations.load() - before == 0);
 }
