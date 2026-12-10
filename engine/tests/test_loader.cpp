@@ -275,6 +275,43 @@ TEST_CASE("prompts are checked: answers, max_length and clue") {
             .find("'answers' needs a 'prompt'") != std::string::npos);
 }
 
+// The validator's tests (tools/validate/tests/test_derived.py) use the same
+// reference shapes: both sides must accept and reject the same forms and
+// roles. The engine reads only one role's file, so whether another role's
+// scene or item exists is the validator's check alone, as for `clue`.
+TEST_CASE("derived_from references: form and role, as for clue") {
+  const std::string prompt = "answers = [\"open\"]";
+  const auto derived = [&](const std::string& refs) {
+    return roleError(replaced(kMiniRole, prompt, prompt + "\nderived_from = " + refs));
+  };
+  for (const char* refs : {R"(["solo:hall"])", R"(["solo:item:lamp", "solo:out"])", R"(["solo:item"])"}) {
+    CAPTURE(refs);
+    CHECK(derived(refs) == "");
+  }
+  for (const char* bad : {"solo", "solo/hall", "solo:", ":hall", "solo:item:", "solo::hall", "solo:thing:lamp",
+                          "solo:item:lamp:x", "a:b:c", "Solo:hall", "solo:Hall", ""}) {
+    CAPTURE(bad);
+    // Second in the list, so every entry is checked, not only the first.
+    CHECK(derived(std::string(R"(["solo:hall", ")") + bad + "\"]")
+              .find(std::string("'derived_from' '") + bad +
+                    "' must look like \"<role>:<scene>\" or \"<role>:item:<item>\"") != std::string::npos);
+  }
+  CHECK(derived(R"(["solo:hall", "ghost:hall"])").find("'derived_from' 'ghost:hall' names an unknown role") !=
+        std::string::npos);
+  CHECK(derived(R"(["ghost:item:lamp"])").find("names an unknown role") != std::string::npos);
+  for (const char* refs : {"[]", R"("solo:hall")", "[1]", R"(["solo:hall", 2])"}) {
+    CAPTURE(refs);
+    CHECK(derived(refs).find("'derived_from' must be a non-empty array of strings") != std::string::npos);
+  }
+  CHECK(derived(R"(["solo:out"])" "\nclue = \"solo:hall\"").find("use either 'clue' or 'derived_from', not both") !=
+        std::string::npos);
+  // Without a prompt it means nothing, like clue: the validator warns, the
+  // engine ignores it.
+  CHECK(roleError(replaced(kMiniRole, "give = [\"lamp\"]", "give = [\"lamp\"]\nderived_from = [\"ghost:x\"]")).empty());
+  CHECK(roleError(replaced(kMiniRole, prompt, prompt + "\nderived-from = [\"solo:hall\"]"))
+            .find("unknown key 'derived-from' (did you mean 'derived_from'?)") != std::string::npos);
+}
+
 TEST_CASE("an ending scene can't have actions") {
   const std::string role = std::string(kMiniRole) + "\n[[scenes.out.actions]]\nlabel = \"Back\"\ngoto = \"hall\"\n";
   CHECK(roleError(role).find("scene 'out': an ending scene can't have actions") != std::string::npos);
