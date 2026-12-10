@@ -65,6 +65,12 @@ class Game {
 
   GameSnapshot snapshot() const;
 
+  // The text the next render() draws, one line per screen row: the title
+  // bar, the body rows, then the footer, with trailing spaces removed and
+  // rows joined by '\n'. Typewriter progress and scrolling are applied, so
+  // it matches the pixels. For tests, the headless runner and debugging.
+  std::string screenText() const;
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;

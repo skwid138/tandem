@@ -8,6 +8,9 @@
 #include <optional>
 #include <string>
 
+#include "host_storage.hpp"
+#include "tandem/game.hpp"
+#include "tandem/input.hpp"
 #include "tandem/storage.hpp"
 
 namespace tandem::test {
@@ -153,6 +156,75 @@ inline std::string replaced(std::string text, const std::string& from, const std
   }
   text.replace(pos, from.size(), to);
   return text;
+}
+
+// content/example, copied into memory so tests can edit and fault it.
+inline MemoryStorage exampleContent() {
+  host::HostStorage disk(TANDEM_CONTENT_DIR);
+  MemoryStorage s;
+  for (const char* f : {"adventure.toml", "archivist.toml", "gardener.toml", "walkthrough.toml"}) {
+    const std::string path = std::string("example/") + f;
+    s.files[path] = disk.read(path).value_or("");
+  }
+  return s;
+}
+
+inline void press(Game& g, Key k) { g.handleKey(namedKey(k)); }
+inline void type(Game& g, const std::string& text) {
+  for (char c : text) {
+    g.handleKey(characterKey(c));
+  }
+}
+
+// Body row `row` (0-based, below the title bar) of the screen text.
+inline std::string bodyRow(const Game& g, int row) {
+  const std::string text = g.screenText();
+  std::size_t start = 0;
+  for (int i = 0; i < row + 1; ++i) {
+    start = text.find('\n', start) + 1;
+  }
+  const std::size_t end = text.find('\n', start);
+  return text.substr(start, end - start);
+}
+
+// The menu number of an action on the actions screen, or 0.
+inline int menuNumber(const Game& g, const std::string& label) {
+  for (int row = 0; row < 11; ++row) {
+    const std::string r = bodyRow(g, row);
+    if (r.size() > 3 && r.substr(3) == label) {
+      return r[0] - '0';
+    }
+  }
+  return 0;
+}
+
+// Plays like a person: finishes reveals, clears messages, opens the actions
+// and presses the action's number. Returns false if it isn't on the menu.
+inline bool chooseAction(Game& g, const std::string& label) {
+  g.tick(1000000);
+  for (int guard = 0; guard < 10 && g.snapshot().screen == "message"; ++guard) {
+    press(g, Key::Enter);
+    g.tick(1000000);
+  }
+  if (g.snapshot().screen == "scene") {
+    press(g, Key::Enter);
+  }
+  if (g.snapshot().screen != "actions") {
+    return false;
+  }
+  const int n = menuNumber(g, label);
+  if (n < 1 || n > 9) {
+    return false;
+  }
+  g.handleKey(characterKey(static_cast<char>('0' + n)));
+  g.tick(1000000);
+  return true;
+}
+
+inline void answerPrompt(Game& g, const std::string& answer) {
+  type(g, answer);
+  press(g, Key::Enter);
+  g.tick(1000000);
 }
 
 }  // namespace tandem::test
