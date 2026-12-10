@@ -5,6 +5,7 @@ add_library(tandem_host
   host_storage.cpp
   key_script.cpp
   png_writer.cpp
+  terminal_text.cpp
 )
 target_include_directories(tandem_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(tandem_host PUBLIC tandem_engine)
@@ -16,6 +17,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_host_storage.cpp
     tests/test_key_script.cpp
     tests/test_png_writer.cpp
+    tests/test_terminal_text.cpp
   )
   target_link_libraries(tandem_host_tests PRIVATE tandem_host doctest)
   target_compile_options(tandem_host_tests PRIVATE -Wall -Wextra -Wpedantic -Werror)
