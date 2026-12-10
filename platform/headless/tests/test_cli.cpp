@@ -120,6 +120,13 @@ TEST_CASE("usage errors exit 2 with a message on stderr and nothing on stdout") 
   }
 }
 
+TEST_CASE("an option followed by another option has forgotten its value") {
+  // Without that rule "--adventure=example" would become the content root.
+  const Run r = run({"walkthrough", "--content", "--adventure=example"});
+  CHECK(r.code == 2);
+  CHECK(contains(r.err, "option --content needs a value"));
+}
+
 TEST_CASE("a malformed key script is a usage error that names the position") {
   const Run r = run({"play", "--content", kExampleContent.string(), "--adventure", "example", "--role", "archivist",
                      "--keys", "enter \"type:oops"});
