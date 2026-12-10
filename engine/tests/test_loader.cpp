@@ -1,0 +1,290 @@
+#include <doctest.h>
+
+#include <string>
+
+#include "host_storage.hpp"
+#include "loader.hpp"
+#include "support.hpp"
+
+using namespace tandem::detail;
+using tandem::test::kMiniAdventure;
+using tandem::test::kMiniRole;
+using tandem::test::miniContent;
+using tandem::test::replaced;
+
+namespace {
+
+// Loads the adventure and its role; returns "" on success or the error.
+std::string loadError(const std::string& adventureToml, const std::string& roleToml = kMiniRole) {
+  auto storage = miniContent(adventureToml, roleToml);
+  Adventure adventure;
+  RoleContent role;
+  std::string error;
+  if (!loadAdventure(storage, "mini", adventure, error)) {
+    return error;
+  }
+  if (!loadRole(storage, adventure, adventure.roles[0], role, error)) {
+    return error;
+  }
+  return "";
+}
+
+std::string roleError(const std::string& roleToml) { return loadError(kMiniAdventure, roleToml); }
+
+}  // namespace
+
+TEST_CASE("the mini adventure loads into the content model") {
+  auto storage = miniContent();
+  Adventure adventure;
+  RoleContent role;
+  std::string error;
+  REQUIRE(loadAdventure(storage, "mini", adventure, error));
+  CHECK(adventure.id == "mini");
+  CHECK(adventure.title == "Mini");
+  CHECK(adventure.textSpeed == 0);
+  REQUIRE(adventure.roles.size() == 1);
+  CHECK(adventure.roles[0].file == "solo.toml");
+  REQUIRE(loadRole(storage, adventure, adventure.roles[0], role, error));
+  REQUIRE(role.scenes.size() == 2);
+  CHECK(role.scenes[role.start].id == "hall");
+  const Scene& hall = role.scenes[role.start];
+  REQUIRE(hall.actions.size() == 2);
+  CHECK(hall.actions[1].isPrompt);
+  CHECK(hall.actions[1].answers.at(0) == "OPEN");
+  CHECK(hall.actions[1].maxLength == 24);
+  CHECK(hall.actions[1].wrongText == "Nothing happens.");
+  CHECK(role.scenes[static_cast<std::size_t>(hall.actions[1].gotoScene)].id == "out");
+  CHECK(role.scenes[1].ending);
+  CHECK(role.findFlag("door_open") >= 0);
+}
+
+TEST_CASE("the reference adventure in content/example loads, both roles") {
+  tandem::host::HostStorage storage(TANDEM_CONTENT_DIR);
+  Adventure adventure;
+  std::string error;
+  REQUIRE_MESSAGE(loadAdventure(storage, "example", adventure, error), error);
+  CHECK(adventure.id == "example");
+  REQUIRE(adventure.roles.size() == 2);
+  for (const RoleInfo& info : adventure.roles) {
+    RoleContent role;
+    CHECK_MESSAGE(loadRole(storage, adventure, info, role, error), error);
+  }
+}
+
+TEST_CASE("text_speed defaults to 60 and is capped") {
+  auto storage = miniContent(replaced(kMiniAdventure, "text_speed = 0\n", ""));
+  Adventure adventure;
+  std::string error;
+  REQUIRE(loadAdventure(storage, "mini", adventure, error));
+  CHECK(adventure.textSpeed == 60);
+  storage = miniContent(replaced(kMiniAdventure, "text_speed = 0", "text_speed = 99999999999"));
+  REQUIRE(loadAdventure(storage, "mini", adventure, error));
+  CHECK(adventure.textSpeed == kMaxTextSpeed);
+}
+
+TEST_CASE("items and scenes keep file order, not key order") {
+  const std::string role = replaced(kMiniRole, "[items.lamp]", R"([items.zebra]
+name = "Zebra"
+description = "Striped."
+
+[items.lamp])");
+  auto storage = miniContent(kMiniAdventure, role);
+  Adventure adventure;
+  RoleContent content;
+  std::string error;
+  REQUIRE(loadAdventure(storage, "mini", adventure, error));
+  REQUIRE(loadRole(storage, adventure, adventure.roles[0], content, error));
+  REQUIRE(content.items.size() == 2);
+  CHECK(content.items[0].id == "zebra");
+  CHECK(content.items[1].id == "lamp");
+}
+
+TEST_CASE("a missing or unparsable file names the file") {
+  tandem::test::MemoryStorage empty;
+  Adventure adventure;
+  std::string error;
+  CHECK_FALSE(loadAdventure(empty, "mini", adventure, error));
+  CHECK(error == "mini/adventure.toml: file not found or unreadable");
+
+  const std::string bad = loadError("format = 1\ntitle = \"x\nid = \"y\"\n");
+  CHECK(bad.rfind("mini/adventure.toml, line 2: not valid TOML", 0) == 0);
+
+  auto storage = miniContent();
+  storage.files.erase("mini/solo.toml");
+  REQUIRE(loadAdventure(storage, "mini", adventure, error));
+  RoleContent role;
+  CHECK_FALSE(loadRole(storage, adventure, adventure.roles[0], role, error));
+  CHECK(error == "mini/solo.toml: file not found or unreadable");
+}
+
+TEST_CASE("an unknown or missing format is refused before anything else") {
+  CHECK(loadError("format = 2\n") == "mini/adventure.toml, line 1: unsupported format 2 (this engine reads format 1)");
+  CHECK(loadError("id = \"x\"\n") == "mini/adventure.toml: missing 'format'");
+  CHECK(loadError("format = \"1\"\n") == "mini/adventure.toml, line 1: 'format' must be an integer");
+}
+
+TEST_CASE("each required field of adventure.toml is reported by name") {
+  struct Case {
+    const char* line;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {"id = \"mini\"\n", "missing 'id'"},
+      {"title = \"Mini\"\n", "missing 'title'"},
+      {"id = \"solo\"\n", "role 1: missing 'id'"},
+      {"name = \"Solo\"\n", "role 'solo': missing 'name'"},
+      {"description = \"Plays alone.\"\n", "role 'solo': missing 'description'"},
+      {"start = \"hall\"\n", "role 'solo': missing 'start'"},
+      {"file = \"solo.toml\"\n", "role 'solo': missing 'file'"},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(c.line);
+    const std::string error = loadError(replaced(kMiniAdventure, c.line, ""));
+    CHECK(error.find("mini/adventure.toml") == 0);
+    CHECK(error.find(c.expected) != std::string::npos);
+  }
+  CHECK(loadError("format = 1\nid = \"mini\"\ntitle = \"Mini\"\n") == "mini/adventure.toml: missing 'roles'");
+}
+
+TEST_CASE("adventure.toml values are checked") {
+  CHECK(loadError(replaced(kMiniAdventure, "id = \"mini\"", "id = \"Mini Game\"")).find("'id' 'Mini Game' must match") !=
+        std::string::npos);
+  CHECK(loadError(replaced(kMiniAdventure, "title = \"Mini\"", "title = 5")).find("'title' must be a string") !=
+        std::string::npos);
+  CHECK(loadError(replaced(kMiniAdventure, "title = \"Mini\"", "title = \"  \"")).find("'title' is empty") !=
+        std::string::npos);
+  CHECK(loadError(replaced(kMiniAdventure, "text_speed = 0", "text_speed = -1")).find("'text_speed' must be") !=
+        std::string::npos);
+  CHECK(loadError(replaced(kMiniAdventure, "file = \"solo.toml\"", "file = \"../solo.toml\""))
+            .find("must be a file name next to adventure.toml") != std::string::npos);
+  CHECK(loadError(replaced(kMiniAdventure, "file = \"solo.toml\"", "file = \"sub/solo.toml\""))
+            .find("must be a file name next to adventure.toml") != std::string::npos);
+  const std::string twice = std::string(kMiniAdventure) + R"(
+[[roles]]
+id = "solo"
+name = "Again"
+description = "A duplicate."
+start = "hall"
+file = "solo.toml"
+)";
+  CHECK(loadError(twice).find("role 'solo': another role has the same id") != std::string::npos);
+}
+
+TEST_CASE("each required field of a role file is reported by name") {
+  struct Case {
+    const char* from;
+    const char* to;
+    const char* expected;
+  };
+  const Case cases[] = {
+      {"name = \"Lamp\"\n", "", "item 'lamp': missing 'name'"},
+      {"description = \"Bright.\"\n", "", "item 'lamp': missing 'description'"},
+      {"title = \"Hall\"\n", "", "scene 'hall': missing 'title'"},
+      {"text = \"A hall.\"\n", "", "scene 'hall': missing 'text'"},
+      {"label = \"Take the lamp\"\n", "", "scene 'hall', action 1: missing 'label'"},
+      {"answers = [\"open\"]\n", "", "scene 'hall', action 2: a prompt needs 'answers'"},
+  };
+  for (const Case& c : cases) {
+    CAPTURE(c.from);
+    const std::string error = roleError(replaced(kMiniRole, c.from, c.to));
+    CHECK(error.find("mini/solo.toml") == 0);
+    CHECK(error.find(c.expected) != std::string::npos);
+  }
+  CHECK(roleError("[items.lamp]\nname = \"L\"\ndescription = \"D\"\n") == "mini/solo.toml: missing 'scenes'");
+  const std::string detail = replaced(kMiniRole, "[[scenes.hall.actions]]", "[[scenes.hall.details]]\nshow_if = [\"x\"]\n\n[[scenes.hall.actions]]");
+  CHECK(roleError(detail).find("scene 'hall', details 1: missing 'text'") != std::string::npos);
+}
+
+TEST_CASE("bad references in a role file are reported with their line") {
+  CHECK(roleError(replaced(kMiniRole, "goto = \"out\"", "goto = \"nowhere\"")) ==
+        "mini/solo.toml, line 21: scene 'hall', action 2: 'goto' 'nowhere' is not a scene in this file");
+  CHECK(roleError(replaced(kMiniRole, "give = [\"lamp\"]", "give = [\"torch\"]"))
+            .find("'give': there is no item 'torch' in this file") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, "give = [\"lamp\"]", "take = [\"torch\"]"))
+            .find("'take': there is no item 'torch' in this file") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, "\"!has:lamp\"", "\"has:torch\""))
+            .find("show_if 'has:torch': there is no item 'torch' in this file") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, "\"!has:lamp\"", "\"lamp or door\""))
+            .find("is not a condition") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, "set = [\"door_open\"]", "set = [\"Door\"]"))
+            .find("'set': flag 'Door' must match") != std::string::npos);
+  CHECK(loadError(replaced(kMiniAdventure, "start = \"hall\"", "start = \"lobby\"")) ==
+        "mini/solo.toml: role 'solo' starts in scene 'lobby' (adventure.toml), which is not in this file");
+  CHECK(roleError(replaced(kMiniRole, "[scenes.out]", "[scenes.Out]")).find("scene ids must match") !=
+        std::string::npos);
+}
+
+TEST_CASE("prompts are checked: answers, max_length and clue") {
+  const std::string prompt = "answers = [\"open\"]";
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = []")).find("'answers' must be a non-empty array") !=
+        std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"caf\xC3\xA9\"]")).find("must be printable ASCII") !=
+        std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"   \"]")).find("an answer is empty") !=
+        std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"opens\"]\nmax_length = 4"))
+            .find("answer 'opens' is longer than max_length 4") != std::string::npos);
+  // Whitespace doesn't count towards max_length.
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\" o p e n \"]\nmax_length = 4")).empty());
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nmax_length = 0"))
+            .find("'max_length' must be between 1 and 32") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nmax_length = 33"))
+            .find("'max_length' must be between 1 and 32") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nclue = \"solo\""))
+            .find("must look like \"role:scene\"") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nclue = \"ghost:hall\""))
+            .find("names an unknown role") != std::string::npos);
+  CHECK(roleError(replaced(kMiniRole, prompt, "answers = [\"open\"]\nclue = \"solo:hall\"")).empty());
+  CHECK(roleError(replaced(kMiniRole, "give = [\"lamp\"]", "give = [\"lamp\"]\nanswers = [\"x\"]"))
+            .find("'answers' needs a 'prompt'") != std::string::npos);
+}
+
+TEST_CASE("an ending scene can't have actions") {
+  const std::string role = std::string(kMiniRole) + "\n[[scenes.out.actions]]\nlabel = \"Back\"\ngoto = \"hall\"\n";
+  CHECK(roleError(role).find("scene 'out': an ending scene can't have actions") != std::string::npos);
+}
+
+TEST_CASE("keys the format doesn't define are ignored") {
+  std::string adventure = std::string(kMiniAdventure) + "author = \"someone\"\n";
+  adventure = replaced(adventure, "title = \"Mini\"", "title = \"Mini\"\nsubtitle = \"x\"");
+  std::string role = replaced(kMiniRole, "show_if = [\"!has:lamp\"]", "show-if = [\"!has:lamp\"]");
+  role = replaced(role, "text = \"Fresh air.\"", "text = \"Fresh air.\"\nimage = \"images/out.bmp\"\nshow_if = [\"x\"]");
+  CHECK(loadError(adventure, role).empty());
+}
+
+TEST_CASE("display strings are normalized at load time") {
+  const std::string role = replaced(kMiniRole, "text = \"A hall.\"", "text = \"\"\"\nA \xE2\x80\x9Cgrand\xE2\x80\x9D\nhall.\n\nIt echoes\xE2\x80\xA6\n\"\"\"");
+  auto storage = miniContent(kMiniAdventure, role);
+  Adventure adventure;
+  RoleContent content;
+  std::string error;
+  REQUIRE(loadAdventure(storage, "mini", adventure, error));
+  REQUIRE(loadRole(storage, adventure, adventure.roles[0], content, error));
+  CHECK(content.scenes[0].text == "A \"grand\" hall.\nIt echoes...");
+}
+
+TEST_CASE("walkthrough files are read per role") {
+  auto storage = miniContent();
+  storage.files["mini/walkthrough.toml"] = R"(
+[roles.solo]
+steps = [ { choose = "Take the lamp" }, { choose = "Open the door", answer = "open" } ]
+end_scene = "out"
+flags = ["door_open"]
+items = ["lamp"]
+)";
+  WalkthroughSpec spec;
+  std::string error;
+  REQUIRE(loadWalkthrough(storage, "mini", "solo", spec, error));
+  REQUIRE(spec.steps.size() == 2);
+  CHECK(spec.steps[1].hasAnswer);
+  CHECK(spec.steps[1].answer == "open");
+  CHECK(spec.endScene == "out");
+  CHECK_FALSE(loadWalkthrough(storage, "mini", "other", spec, error));
+  CHECK(error == "mini/walkthrough.toml: no walkthrough for role 'other'");
+  storage.files["mini/walkthrough.toml"] = "[roles.solo]\nend_scene = \"out\"\n";
+  CHECK_FALSE(loadWalkthrough(storage, "mini", "solo", spec, error));
+  CHECK(error.find("role 'solo': missing 'steps'") != std::string::npos);
+  storage.files["mini/walkthrough.toml"] = "[roles.solo]\nsteps = []\n";
+  CHECK_FALSE(loadWalkthrough(storage, "mini", "solo", spec, error));
+  CHECK(error.find("role 'solo': missing 'end_scene'") != std::string::npos);
+}

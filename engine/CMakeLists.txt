@@ -1,9 +1,22 @@
 add_library(tandem_engine
   src/framebuffer.cpp
   src/game.cpp
+  src/text.cpp
+  src/loader.cpp
+  src/toml_impl.cpp
+  src/rules.cpp
+  src/walkthrough.cpp
+  src/font_6x10.cpp
+  src/save.cpp
+  src/layout.cpp
+  src/draw.cpp
+  src/keys.cpp
 )
-target_include_directories(tandem_engine PUBLIC include)
-target_link_libraries(tandem_engine PUBLIC tomlplusplus)
+target_include_directories(tandem_engine PUBLIC include PRIVATE src)
+# toml++ is an implementation detail: no public header includes it, and the
+# engine compiles it in its own configuration (src/toml_config.hpp). Linking it
+# privately keeps a consumer from mixing that with a header-only build.
+target_link_libraries(tandem_engine PRIVATE tomlplusplus)
 target_compile_features(tandem_engine PUBLIC cxx_std_17)
 # The engine must build for the ESP32 too: no exceptions, strict warnings.
 target_compile_options(tandem_engine PRIVATE
@@ -15,7 +28,37 @@ if(TANDEM_BUILD_TESTS)
   add_executable(tandem_engine_tests
     tests/test_main.cpp
     tests/test_framebuffer.cpp
+    tests/test_text.cpp
+    tests/test_loader.cpp
+    tests/test_rules.cpp
+    tests/test_walkthrough.cpp
+    tests/test_save.cpp
+    tests/test_layout.cpp
+    tests/test_game.cpp
+    tests/test_persistence.cpp
+    tests/test_allocation.cpp
   )
-  target_link_libraries(tandem_engine_tests PRIVATE tandem_engine doctest)
+  # The tests exercise the facade and, for the pure modules (text rules,
+  # layout, save records), their internal headers in src/.
+  target_include_directories(tandem_engine_tests PRIVATE src)
+  # HostStorage reads the reference adventure in content/example from disk;
+  # tandem_host links the engine itself.
+  target_link_libraries(tandem_engine_tests PRIVATE tandem_host doctest)
+  target_compile_definitions(tandem_engine_tests PRIVATE
+    TANDEM_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../content"
+  )
+  target_compile_options(tandem_engine_tests PRIVATE
+    -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
+  )
   add_test(NAME tandem_engine_tests COMMAND tandem_engine_tests)
+
+  # The committed glyph table must match what the generator makes from the
+  # vendored BDF (engine/font/PROVENANCE.md).
+  find_package(Python3 COMPONENTS Interpreter QUIET)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME tandem_font_table_up_to_date
+      COMMAND ${Python3_EXECUTABLE} -I ${CMAKE_CURRENT_SOURCE_DIR}/font/generate_font.py --check)
+  else()
+    message(STATUS "Python 3 not found: the font table check is not registered")
+  endif()
 endif()

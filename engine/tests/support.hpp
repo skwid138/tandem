@@ -1,0 +1,233 @@
+#pragma once
+
+// Test doubles shared by the engine tests.
+
+#include <cstddef>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+
+#include "host_storage.hpp"
+#include "tandem/game.hpp"
+#include "tandem/input.hpp"
+#include "tandem/storage.hpp"
+
+namespace tandem::test {
+
+// Storage in a map: path -> bytes.
+class MemoryStorage : public Storage {
+ public:
+  std::optional<std::string> read(const std::string& path) override {
+    ++reads;
+    const auto it = files.find(path);
+    if (it == files.end()) {
+      return std::nullopt;
+    }
+    return it->second;
+  }
+
+  bool write(const std::string& path, const std::string& data) override {
+    ++writes;
+    files[path] = data;
+    return true;
+  }
+
+  std::map<std::string, std::string> files;
+  int reads = 0;
+  int writes = 0;
+};
+
+// Wraps a MemoryStorage and injects the failures ADR-0004 has to survive.
+// The backing storage is what "the card" holds after the fault; a test that
+// simulates power loss builds a new Game or SaveSlots on the backing storage.
+class FaultyStorage : public Storage {
+ public:
+  explicit FaultyStorage(MemoryStorage& backing) : backing_(backing) {}
+
+  // A fault for one write call, by its 1-based number among this wrapper's
+  // writes.
+  struct WriteFault {
+    int onWrite = -1;            // which write; -1: none
+    std::size_t keepBytes = 0;   // bytes of the new data that reach the card
+    bool overOld = false;        // the old file's bytes beyond keepBytes stay (in-place overwrite)
+    bool reportSuccess = false;  // write() returns true anyway (a lying card)
+    bool powerOff = false;       // everything fails afterwards
+  };
+
+  std::optional<std::string> read(const std::string& path) override {
+    if (poweredOff) {
+      return std::nullopt;
+    }
+    std::optional<std::string> data = backing_.read(path);
+    if (readFilter) {
+      data = readFilter(path, data);
+    }
+    return data;
+  }
+
+  bool write(const std::string& path, const std::string& data) override {
+    ++writes;
+    if (poweredOff || failAllWrites) {
+      return false;
+    }
+    if (writes != fault.onWrite) {
+      return backing_.write(path, data);
+    }
+    std::string torn = data.substr(0, fault.keepBytes);
+    const auto old = backing_.files.find(path);
+    if (fault.overOld && old != backing_.files.end() && old->second.size() > fault.keepBytes) {
+      torn += old->second.substr(fault.keepBytes);
+    }
+    backing_.files[path] = torn;
+    if (fault.powerOff) {
+      poweredOff = true;
+    }
+    return fault.reportSuccess;
+  }
+
+  WriteFault fault;
+  bool failAllWrites = false;
+  bool poweredOff = false;
+  int writes = 0;
+  // Changes what a read returns (a flaky card), without changing the file.
+  std::function<std::optional<std::string>(const std::string&, const std::optional<std::string>&)> readFilter;
+
+ private:
+  MemoryStorage& backing_;
+};
+
+// A tiny valid adventure in directory "mini": one role, "solo", with a hall,
+// a prompt, an item and an ending. Tests edit copies of these strings.
+inline const char* const kMiniAdventure = R"(format = 1
+id = "mini"
+title = "Mini"
+text_speed = 0
+
+[[roles]]
+id = "solo"
+name = "Solo"
+description = "Plays alone."
+start = "hall"
+file = "solo.toml"
+)";
+
+inline const char* const kMiniRole = R"(
+[items.lamp]
+name = "Lamp"
+description = "Bright."
+
+[scenes.hall]
+title = "Hall"
+text = "A hall."
+
+[[scenes.hall.actions]]
+label = "Take the lamp"
+show_if = ["!has:lamp"]
+text = "You take the lamp."
+give = ["lamp"]
+
+[[scenes.hall.actions]]
+label = "Open the door"
+prompt = "Say the word."
+answers = ["open"]
+set = ["door_open"]
+goto = "out"
+
+[scenes.out]
+title = "Outside"
+text = "Fresh air."
+ending = true
+)";
+
+inline MemoryStorage miniContent(const std::string& adventure = kMiniAdventure,
+                                 const std::string& role = kMiniRole) {
+  MemoryStorage s;
+  s.files["mini/adventure.toml"] = adventure;
+  s.files["mini/solo.toml"] = role;
+  return s;
+}
+
+// Replaces the first occurrence of `from` (which must exist) with `to`.
+inline std::string replaced(std::string text, const std::string& from, const std::string& to) {
+  const auto pos = text.find(from);
+  if (pos == std::string::npos) {
+    return "<replaced: '" + from + "' not found>";
+  }
+  text.replace(pos, from.size(), to);
+  return text;
+}
+
+// content/example, copied into memory so tests can edit and fault it.
+inline MemoryStorage exampleContent() {
+  host::HostStorage disk(TANDEM_CONTENT_DIR);
+  MemoryStorage s;
+  for (const char* f : {"adventure.toml", "archivist.toml", "gardener.toml", "walkthrough.toml"}) {
+    const std::string path = std::string("example/") + f;
+    s.files[path] = disk.read(path).value_or("");
+  }
+  return s;
+}
+
+inline void press(Game& g, Key k) { g.handleKey(namedKey(k)); }
+inline void type(Game& g, const std::string& text) {
+  for (char c : text) {
+    g.handleKey(characterKey(c));
+  }
+}
+
+// Body row `row` (0-based, below the title bar) of the screen text.
+inline std::string bodyRow(const Game& g, int row) {
+  const std::string text = g.screenText();
+  std::size_t start = 0;
+  for (int i = 0; i < row + 1; ++i) {
+    start = text.find('\n', start) + 1;
+  }
+  const std::size_t end = text.find('\n', start);
+  return text.substr(start, end - start);
+}
+
+// The menu number of an action on the actions screen, or 0.
+inline int menuNumber(const Game& g, const std::string& label) {
+  for (int row = 0; row < 11; ++row) {
+    const std::string r = bodyRow(g, row);
+    if (r.size() > 3 && r.substr(3) == label) {
+      return r[0] - '0';
+    }
+  }
+  return 0;
+}
+
+// Plays like a person: finishes reveals, clears messages, opens the actions
+// and presses the action's number. Returns false if it isn't on the menu.
+inline bool chooseAction(Game& g, const std::string& label) {
+  g.tick(1000000);
+  for (int guard = 0; guard < 10 && g.snapshot().screen == "message"; ++guard) {
+    press(g, Key::Enter);
+    g.tick(1000000);
+  }
+  if (g.snapshot().screen == "prompt") {
+    press(g, Key::Escape);  // back from a prompt after a wrong answer
+  }
+  if (g.snapshot().screen == "scene") {
+    press(g, Key::Enter);
+  }
+  if (g.snapshot().screen != "actions") {
+    return false;
+  }
+  const int n = menuNumber(g, label);
+  if (n < 1 || n > 9) {
+    return false;
+  }
+  g.handleKey(characterKey(static_cast<char>('0' + n)));
+  g.tick(1000000);
+  return true;
+}
+
+inline void answerPrompt(Game& g, const std::string& answer) {
+  type(g, answer);
+  press(g, Key::Enter);
+  g.tick(1000000);
+}
+
+}  // namespace tandem::test
