@@ -94,7 +94,7 @@ build/platform/desktop/tandem-sim --library --content private/adventures --saves
 ```
 
 - `--library` starts every view on a list of the adventures in `--content`, by directory name. Choose one with its number (or `;` `.` and Enter), then a role. Escape on the role selection goes back to the list, and the in-game menu (Escape on a scene) has **Choose another adventure**. Progress is kept: each adventure and each role resumes where it was.
-- Saves are kept under the adventure's `id`, not its directory. **Give every adventure its own `id`**, of at most 32 characters (role ids too). If two directories share one, the library shows both as unplayable ("same id as …") until one is changed, so their saves never mix. Changing an `id` starts that adventure's saves afresh, under the new id.
+- Saves are kept under the adventure's `id`, not its directory. **Give every adventure its own `id`**, of at most 32 characters (role ids too). If two directories share one, the library shows both as unplayable ("same id as …") until one is changed, so their saves never mix. Changing an `id` moves the adventure to new saves under the new id; the old id's saves stay on the card, unused. Opened afresh, the adventure then starts from the beginning. But if the id changes while the adventure is being played and its files are read again (F5 in the simulator, or Enter on an error screen), the progress being played carries over and is saved under the new id.
 - A directory whose `adventure.toml` doesn't load is listed as "(can't be loaded)". Choosing it shows the error; fix the file and press Enter.
 - Hidden directories (names starting with `.`) are ignored. More than 16 directories in the content folder is an error.
 
