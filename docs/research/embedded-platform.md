@@ -8,8 +8,8 @@ Labels: **[V]** verified against a cited primary source or measured here · **[S
 
 | State | What |
 |---|---|
-| Implemented | `firmware/cardputer`: PlatformIO project running the real engine; adapter (display, a polled keyboard reader, SD storage on the reviewed `Storage` contract, tick loop, error and notice screens); flash and SD-format guards; post-build image check and audit; a diagnostics build for hardware validation |
-| Automatically validated | Builds of both environments; host tests of key translation, the keyboard reader, SD paths and storage with fault injection, and tick timing (55 cases); unit tests of the image check and audit (18 cases); targeted mutation checks of the storage, the reader, the timing and every gate; 12 gate-mutant builds; byte-identical builds (twice in one checkout, once from another checkout and core path); a static worst-case stack bound; the desktop suite (17 of 17) |
+| Implemented | `firmware/cardputer`: PlatformIO project running the real engine; adapter (display, a polled keyboard reader, SD storage on the reviewed `Storage` contract, tick loop, error and notice screens); flash and SD-format guards; post-build image check and audit; a diagnostics build for hardware validation; status lines (heap, stack, frame timing) on the USB console; for hardware sessions, a read-only wrong-device gate and a status-line summary ([hardware-session-1.md](../hardware-session-1.md)) |
+| Automatically validated | Builds of both environments; host tests of key translation, the keyboard reader, SD paths and storage with fault injection, tick timing and the status reporter (72 cases); unit tests of the image check and audit (18 cases), the device gate against a fake esptool (36) and the status summary (7); targeted mutation checks of the storage, the reader, the timing, every gate, the status reporter, the device gate and the summary; 12 gate-mutant builds; byte-identical builds (twice in one checkout, once from another checkout and core path); a static worst-case stack bound; a dry run of the session-1 runbook against a fake device; the desktop suite (17 of 17, at `b65cf38`) |
 | Hardware-validated | **Nothing.** No device was touched. A successful build is not evidence that the firmware runs. See [docs/hardware-validation-plan.md](../hardware-validation-plan.md) |
 
 ## Chosen stack
@@ -86,19 +86,27 @@ Two independent reviews of the firmware at `3ac50f8`; branch `fix/firmware-revie
 
 ## Sizes
 
-Commit `b65cf38`, version `0.1.0+gb65cf38`. "Image" is `firmware.bin`, what Launcher installs. "Slot" is the image rounded up to 64 KiB. "Static RAM" is `.dram0.data + .dram0.bss`. IRAM code is 67,072 B [V, measured].
+Commit `31cba23`, version `0.1.0+g31cba23`. "Image" is `firmware.bin`, what Launcher installs. "Slot" is the image rounded up to 64 KiB. "Static RAM" is `.dram0.data + .dram0.bss`. IRAM code is 67,072 B [V, measured].
 
 | Environment | Image (B) | Slot | Static RAM (B) | `.flash.text` / `.flash.rodata` (B) |
 |---|---|---|---|---|
-| `cardputer` (the game) | 706,784 | 0xB0000 (704 KiB) | 28,412 | 457,568 / 141,748 |
-| `cardputer-diag` | 712,928 | 0xB0000 (704 KiB) | 28,468 | 463,108 / 142,324 |
+| `cardputer` (the game) | 708,208 | 0xB0000 (704 KiB) | 29,116 | 458,752 / 141,940 |
+| `cardputer-diag` | 714,256 | 0xB0000 (704 KiB) | 29,164 | 464,216 / 142,532 |
 
 SHA-256 (`firmware.bin`, then `firmware.elf`):
 
-- `cardputer`: `fb4f84343285ff932f6123b86b544c6ceacb41f17bc110aa6ab74a39d198618c`, `8ec94d7a4dfb530cedaf31feb12575360c69ee54fbb3a1ef922f5d8a9d9ff6b3`
-- `cardputer-diag`: `6f178dd49b361c93d3165127955a7ca80c950b80dee9293b6d3af71c907e6167`, `46ad81042813bec5b99dc5d4bc6616f4de3de07a951d1818dcb7803d8eb98c3c`
+- `cardputer`: `d8f7ee7913507f7c51ab5a96f87bef7ed3fc674bd454dfc3cb7daade4afe08b5`, `4e9a84801935055a001527e1079ae28993ff1f7b6a7cd939cbb77a6ef6bc685c`
+- `cardputer-diag`: `90dd3065982d37ea87dd57395f029dbcdf52e027835fb38f00cb3d1df0578bb1`, `7e8d7e99050a27f7f79f57f1eefa0f814e44817e32be06d526ed3af7527c6400`
+
+For a standalone install (the [session-1 runbook](../hardware-session-1.md), stage 2), the merged images made with `merge-bin --flash-mode keep --flash-freq keep --flash-size keep` at the same commit [V]:
+
+- `cardputer`: 773,744 B, `a1663f4ec1c1f8ab3a2ba3cc280bd58fd805b52fccb13f698787a99a0981244e`
+- `cardputer-diag`: 779,792 B, `8652f834399eaa4980683a7616950fe539fe2ab8748a995b741b8a8ead69654f`
+- their parts: `bootloader.bin` `883bb1e4765f12902e56b4bb901d0504df2ea2396bba8d79a7b29ae87d4b3658` (the framework's `bootloader_qio_80m.elf` in a DIO, 80 MHz, 8 MB header), `partitions.bin` `1d9cca96de0fe07ad7fc0648b9878ddecd9ce565e38b589ad20fea698ed4c80c` (`default_8MB.csv`), `boot_app0.bin` `f94c5d786a7a8fab06ac5d10e33bf37711a6697636dc037559ea19cc410a17f0`
 
 Every commit has its own digests, because the version string is in the image.
+
+- **The status lines cost** 1,424 B of image and 704 B of static RAM against `b65cf38` (the reporter's 448-byte line buffer and the two kept samples), plus 1,792 B of heap for the 2 KB USB transmit buffer. IRAM is unchanged [V].
 
 - **Slot budget:** both fit 0x200000 with 1.31 MiB to spare; the image check and the hazard audit pass with no failures [V].
 - **The engine costs 93 KB of flash** in the link map: toml++'s implementation 48 KB, the loader 24 KB, the game 9 KB, saves 5 KB, the rest under 4 KB each [V].
@@ -217,8 +225,8 @@ Each review build was reconstructed in a scratch clone at `e9ddf5c` (the reviewe
 
 ## Resource budget
 
-- **Static RAM:** 28,412 B (`.dram0.data` 15,372 + `.dram0.bss` 13,040) [V]. IRAM code 67,072 B, which takes the same amount out of the shared SRAM [V].
-- **Heap [I from V].** The 8-bit heap regions run from `_heap_start` (0x3FC9B500) to 0x3FCF0000 (about 347 KB), plus 0x3FCF0000–0x3FCF8000 (32 KB, usable because the data cache is 32 KB): about 380 KB before any task or driver allocates (ESP-IDF v5.5.5 `heap/port/esp32s3/memory_layout.c`, the libs' `sdkconfig.h`). Known deductions: the 16 KB loop-task stack, the esp_timer task (8 KB), the SD mount (one FatFs volume with a 4 KB window plus two file objects with 4 KB buffers each, about 13 KB, because `FF_MAX_SS` is 4096 in these libraries [V, `ffconf.h`, `vfs_fat.c`]) and the 64,800-byte frame. Wi-Fi and Bluetooth are never started. **Estimate: about 230–280 KB free after the frame is allocated** [I], against the reviewer's estimate of about 120 KB peak while loading a 20 KB role file [I]. The `ev=boot` status line is sampled right after the frame is allocated, `ev=play` lines report the heap and stack during play, and the diagnostics build measures a real load (heap kept, heap peak) [HW].
+- **Static RAM:** 29,116 B (`.dram0.data` 15,388 + `.dram0.bss` 13,728) at `31cba23` [V]. IRAM code 67,072 B, which takes the same amount out of the shared SRAM [V].
+- **Heap [I from V].** The 8-bit heap regions run from `_heap_start` (0x3FC9B7C0 at `31cba23`) to 0x3FCF0000 (346,176 B), plus 0x3FCF0000–0x3FCF8000 (32 KiB, usable because the data cache is 32 KB) and the 8 KiB of RTC FAST memory: about 387 KB (`heap_total` ≈ 387,064 B) before any task or driver allocates (ESP-IDF v5.5.5 `heap/port/esp32s3/memory_layout.c`, the libs' `sdkconfig.h`). How this relates to the chip's 512 KiB of SRAM: [hardware-session-1.md, "Reading the status lines"](../hardware-session-1.md#reading-the-status-lines). Known deductions: the 16 KB loop-task stack, the esp_timer task (8 KB), the SD mount (one FatFs volume with a 4 KB window plus two file objects with 4 KB buffers each, about 13 KB, because `FF_MAX_SS` is 4096 in these libraries [V, `ffconf.h`, `vfs_fat.c`]) and the 64,800-byte frame. Wi-Fi and Bluetooth are never started. **Estimate: about 230–280 KB free after the frame is allocated** [I], against the reviewer's estimate of about 120 KB peak while loading a 20 KB role file [I]. The `ev=boot` status line is sampled right after the frame is allocated, `ev=play` lines report the heap and stack during play, and the diagnostics build measures a real load (heap kept, heap peak) [HW].
 - **Flash:** 8 MB chip; the image is 0.71 MB. Standalone builds use `default_8MB.csv` (two 3.25 MB app slots); under Launcher only the app slot size matters.
 - **Content:** each file is read whole into RAM after a size check (the engine's limits: 8 KB for `adventure.toml`, 24 KB for a role file; the adapter's backstop: 64 KiB), then parsed; the engine copies what it needs and drops the tree.
 
@@ -226,7 +234,7 @@ Each review build was reconstructed in a scratch clone at `e9ddf5c` (the reviewe
 
 The game runs in Arduino's loop task. Its default is 8,192 B (`CONFIG_ARDUINO_LOOP_STACK_SIZE`); the firmware sets **16,384 B** with `SET_LOOP_TASK_STACK_SIZE(16 * 1024)`, and the linked `getArduinoLoopTaskStackSize()` returns `1 << 14` [V, disassembly]. That takes 8 KB more heap.
 
-**Static worst case [V for the frames; I for the bound] at `b65cf38`: 13,040 B from the top of the loop task in the game build (margin 3,344 B, 20 %), 13,584 B in the diagnostics build (margin 2,800 B), 12,400 B from `Game::Game`.**
+**Static worst case [V for the frames; I for the bound] at `b65cf38`, and unchanged at `31cba23`: 13,040 B from the top of the loop task in the game build (margin 3,344 B, 20 %), 13,584 B in the diagnostics build (margin 2,800 B), 12,400 B from `Game::Game`.** The status lines add no frame to the worst path: `loop()` stays at 32 B because play moved into a non-inlined `playStep()`. Their own path, `StatusReporter::poll` → `emit` → `snprintf`, is 1,488 B below `loop()`. The tool doesn't follow the reporter's two indirect calls (the `LineSink` to `HWCDC`, the reader to `heap_caps_*` and `uxTaskGetStackHighWaterMark`); they run at loop depth, far above the load path [I].
 
 - **Method.** Every function's frame is the operand of its `entry a1, N` (windowed ABI) in the disassembled `firmware.elf`, which includes the register-spill areas. Direct calls come from `call0/4/8/12`. Indirect calls are added by hand where they matter: the keyboard's handler pointer, the engine's `Storage` calls to `SdStorage`, `SdStorage`'s `FileIo` pointers, newlib's syscalls to the FAT VFS, and FatFs's disk I/O to Arduino's SD driver. objdump leaves 241 precompiled functions undecoded; the VFS syscalls and the FatFs disk dispatch among them take their frames from the library objects (32 B each). Recursion is bounded per cycle, and the longest path through the graph is the bound. Exception paths (`__cxa_throw`, `_Unwind_*`) are left out: nothing in the firmware catches, so a throw ends in `abort`. The frames agree with `-fstack-usage` (a separate build with `-fstack-usage -fcallgraph-info=su`) for every load-path function checked: `loadRole` 816, `readAndParse` 272, `do_parse` 544, `parse_value` 640, `parse_array` 80, `parse_float` 464.
 - **Reproduce:** `python3 -I firmware/cardputer/scripts/stack_bound.py firmware/cardputer/.pio/build/cardputer/firmware.elf --toolchain .cache/platformio/packages/toolchain-xtensa-esp-elf/bin` (its docstring has the method; EDGES, OVERRIDES and DEPTH hold every assumption).
@@ -257,7 +265,7 @@ What makes the bytes repeatable [V]:
 - It maps the normalised repository root and the PlatformIO core directory to fixed names with `-ffile-prefix-map`. A first attempt with `$PROJECT_DIR/../..` never matched (GCC compares prefixes as text) and two absolute paths reached the image through asserts.
 - The version string depends only on the commit (and gets `.dirty` if the tree has any change, tracked or not).
 
-Results at commit `b65cf38`, both environments [V]. The same three-way comparison passed earlier at `9d68db1`, `5ceeb45`, `568b858` (also reproduced by the coordinator) and `14b795d` plus a scratch engine fix:
+Results at commit `31cba23`, both environments [V]: `firmware.bin`, `firmware.elf`, `bootloader.bin` and `partitions.bin` byte-identical across the three builds below. The same three-way comparison passed earlier at `b65cf38`, `9d68db1`, `5ceeb45`, `568b858` (also reproduced by the coordinator) and `14b795d` plus a scratch engine fix:
 
 | Build | Where | firmware.bin and firmware.elf |
 |---|---|---|
@@ -267,14 +275,18 @@ Results at commit `b65cf38`, both environments [V]. The same three-way compariso
 
 Clean clones were used, so the version has no `.dirty`.
 
+**Pitfall (found 2026-12-10):** a core directory whose packages are *symlinks* into another checkout's packages is not a valid other-path build. The compiler resolves the links, so that checkout's real paths reach the ELF's debug info (491 strings), and the ELF digest that the image embeds at offset 0xB0 changes. Only that digest and the image's own hash differed; code and data were identical. Use real copies (an APFS `cp -c -R` costs no space) for the core directory, as above.
+
 Limits: the other-path build reused the same downloaded packages; a fresh download and a Linux host were not tried. The lab found that toolchain packages for other hosts embed different paths in newlib's assert strings, so a Linux build is expected to differ [S] (cardputer-lab `research/meshcore-builds/README.md`). The PlatformIO venv's Python packages: `platformio==6.2.0` with `click 8.5.1`, `requests 2.34.2`, `pyelftools 0.33`, `pyserial 3.5` and others (`uv pip freeze`, 23 packages). Library trees (`.pio/libdeps/cardputer`, SHA-256 over sorted per-file digests, excluding `.piopm` and `.git`): IRremote `bf339a0f…`, M5Cardputer `1cdf8e71…`, M5GFX `52d9b838…`, M5Unified `78049ed6…`.
 
 ## Verification performed
 
-- Host tests (`firmware/cardputer/host-tests`, Apple clang, doctest 2.4.11): 55 cases, 852 assertions, all passing: key translation; the TCA8418 reader against a fake chip (decoding all 56 keys against the library's grid, full drains, overflow, a stuck interrupt, I2C failure, configuration, the stuck-line watch); SD paths; `SdStorage` on a temporary directory (missing roots and an empty card, limits, error mapping, injected failed and short writes, failed `fsync` and `close`, failed and short reads); tick deltas.
+- Host tests (`firmware/cardputer/host-tests`, Apple clang, doctest 2.4.11): 72 cases, 935 assertions, all passing at `31cba23`: key translation; the TCA8418 reader against a fake chip (decoding all 56 keys against the library's grid, full drains, overflow, a stuck interrupt, I2C failure, configuration, the stuck-line watch); SD paths; `SdStorage` on a temporary directory (missing roots and an empty card, limits, error mapping, injected failed and short writes, failed `fsync` and `close`, failed and short reads); tick deltas; the status reporter (the exact line format, the longest possible line fitting its buffer, windows, the 10 s period across the `millis()` wrap, slow keys, replay on request, all-or-nothing writes with dropped lines counted).
 - Image-check and audit tests (`python3 -I firmware/cardputer/scripts/test_image_check.py`): 18 cases passing.
+- Device gate (`test_device_gate.py`, 36 tests against a fake esptool printing esptool v5.4.0's output) and status summary (`test_status_summary.py`, 7 tests; its sample line is the one the host test checks byte for byte): all passing.
+- Runbook dry run: every command block of [hardware-session-1.md](../hardware-session-1.md) pasted in order into an interactive `zsh -f` in a fresh clone, against a fake device, a stubbed `diskutil` and a scratch card folder. It found one error, fixed in `4f8ef13`. All 21 blocks also parse in zsh and bash.
 - The reviewer's `aa50.py` reproducer now fails the image check.
-- Desktop suite (`ctest`, the root CMake project at this branch): 17 of 17 passed.
+- Desktop suite (`ctest`, the root CMake project, at `b65cf38`): 17 of 17 passed. Not re-run for #5, which changed nothing outside `firmware/` and `docs/`.
 - Targeted mutation checks (scratch copies, 2026-12-10, each mutant rebuilt from clean):
   - SD storage, review 2: 9 of 9 killed (directories from the root instead of the mount point, both root and path guards, EEXIST, `fsync`, `close`, Missing/Failed, both size limits).
   - TCA8418 reader: 14 of 17 killed. Equivalent survivors: dropping the key-number upper bound (the row check rejects the same keys), dropping the early stop on a zero event (the next reads return zero and are skipped), and setting `watching_` again just before the threshold check (it is already true there).
@@ -282,13 +294,18 @@ Limits: the other-path build reused the same downloaded packages; a fresh downlo
   - SD path guards (unchanged): 5 of 6 killed, 1 equivalent (as before).
   - Image check and audit: 29 of 30 killed, including every review-2 gate (AA 50, short image, cross-reference rule and its allow-list, the `flash_guard` definer, ROM, `SPI*` and setter names, `f_mkfs` guarded and forbidden, EEPROM, secure and partition NVS init). Survivor: the symbol-type filter in `audit_elf`, equivalent for `nm` output.
   - Build gates: the 12 gate-mutant builds above.
+  - Status reporter (`31cba23`): 14 of 14 killed (the room check and its off-by-one, the truncation check, the signed period test, the slow-key threshold, play only while playing, the new window, the 64-bit sum, replay before start, drop counting, the period restarting at start, a failed format counted as a drop, the ask path, the kept boot line).
+  - Device gate: 24 of 25 killed (chip, MAC count, the MAC's format, deny list, flash size, secure boot and flash encryption including an unreported state, the target-MAC match, a denied target, the filesystem-partition test, unknown table entries, a missing end marker, the type check, no record on refusal, never overwrite a record, `--before no-reset`, the record's own validation, the deny-file format, esptool's exit status, the anchored MAC pattern, the LittleFS subtype, the exit code, a missing port). Equivalent: dropping the empty-port test, because a missing path is refused too.
+  - Status summary: 8 of 8 killed.
 - Byte-identical builds (above).
 
 ## Limitations and open questions
 
 - The keyboard reader is new code; the lock-up and lost releases it fixes are inferred from the library's source, and it is tested against a fake chip only [HW: Stage 3 soak].
-- The boot-time QE write (G4) can't be blocked by the firmware; whether it ever happens depends on the resident firmware's flash mode [HW].
-- **Nothing has run on a device.** Every [HW] item above is open, starting with: boot to the title screen, keyboard events, SD read and write (including the first save on a card without `/tandem/saves`), frame time, free heap, the heap and stack of a real content load, flash writes refused = 0, behaviour with and without the Cap, behaviour under Launcher.
+- The boot-time QE write (G4) can't be blocked by the firmware. Under Launcher, Launcher's QIO bootloader has already set QE, so nothing is written; standalone, the merged image's QIO bootloader sets it once if it is clear ([plan, flash-mode note](../hardware-validation-plan.md#flash-mode-note)). Session 1 reads the status register before the first write and after the first boot [HW].
+- **Nothing has run on a device.** Every [HW] item above is open, starting with: boot to the title screen, keyboard events, SD read and write (including the first save on a card without `/tandem/saves`), frame time, free heap, the heap and stack of a real content load, flash writes refused = 0, behaviour with and without the Cap, behaviour under Launcher. The first session's runbook is [hardware-session-1.md](../hardware-session-1.md).
+- The status lines are tested on the host only. That a write which fits the USB transmit buffer never waits, whether or not a host reads, is read from Arduino-ESP32 3.3.12's `HWCDC.cpp` [V source; HW]. Whether `availableForWrite()` and the buffer behave that way on the device is [HW].
+- The device gate parses esptool v5.4.0's output as its source prints it; a change in a later esptool's wording would make it refuse, not pass (every check requires a positive match) [V tests; HW].
 - The stack bound is static and assumes the hand-resolved indirect calls are complete for the load path; the diagnostics build's high-water mark is the check [HW].
 - On the device, a content error shows the engine's error screen ("Fix the content files, then restart."): restarting means switching off and on, and under Launcher that returns to Launcher first. An adapter key to reload content on that screen would need the coordinator's decision.
 - Exit to Launcher and Launcher's boot behaviour [?][HW].
