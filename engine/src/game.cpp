@@ -79,7 +79,7 @@ constexpr std::string_view kMenuContinue = "Continue";
 constexpr std::string_view kMenuBack = "Back";
 constexpr std::string_view kMenuRestart = "Restart this role";
 // On the unreadable-saves error, when the other slot can be read.
-constexpr std::string_view kMenuPlayReadable = "Play from the last readable save";
+constexpr std::string_view kMenuPlayReadable = "Use the save that can still be read";
 constexpr std::string_view kMenuChooseRole = "Choose another role";
 constexpr std::string_view kMenuChooseAdventure = "Choose another adventure";
 constexpr std::string_view kLibraryTitle = "Adventures";
@@ -95,7 +95,7 @@ constexpr std::string_view kLibraryUnreadable = "The content folder can't be lis
 constexpr std::string_view kUnsavedStorage = "Your latest progress isn't saved: the saves can't be written right now.";
 constexpr std::string_view kUnsavedClosed = "Your latest progress isn't saved: the saves can't be read right now.";
 constexpr std::string_view kUnsavedChanged =
-    "Your latest progress isn't saved: its save files have changed since this role loaded them.";
+    "Your latest progress isn't saved: this role's save files are no longer the ones this game loaded or saved.";
 constexpr std::string_view kUnsavedTooLarge =
     "Your latest progress can't be saved: this adventure records more than a save can hold.";
 constexpr std::string_view kUnsavedExhausted =
@@ -104,7 +104,9 @@ constexpr std::string_view kLeaveWithout = " Leave without it? It will be lost."
 constexpr std::string_view kConfirmRestart =
     "Start this role over from the beginning? All of its progress will be lost.";
 // Then the file that can't be read, then the end.
-constexpr std::string_view kConfirmPlayReadable = "Play on from the last save that can be read? ";
+// It may go back: the save that can't be read may be the newer one.
+constexpr std::string_view kConfirmPlayReadable =
+    "Play on from the save that can still be read? It may be from an earlier point than the one that can't. ";
 constexpr std::string_view kConfirmPlayReadableEnd =
     " can't be read: it will be replaced, and any progress it holds will be lost.";
 // A reload dropped progress that couldn't be saved (review round 5, U3, U9):
@@ -626,7 +628,7 @@ struct Game::Impl {
     return r.freshLeft ? kRestartFreshLeft : std::string_view();
   }
 
-  // The saves error's "Play from the last readable save", confirmed: the
+  // The saves error's "Use the save that can still be read", confirmed: the
   // role loads from the slot that can be read, and its next save replaces
   // the one that can't. Like a restart from that error, it remounts the card
   // first, so a card put back since is read afresh.
@@ -1553,7 +1555,7 @@ struct Game::Impl {
   bool confirming = false;  // the menu asks to confirm a restart or a leave
   MenuEntry confirmEntry = MenuEntry::Restart;  // what is being confirmed
   std::string confirmText;  // a leave's question, with the reason the save failed
-  // What the player is asked to agree to by "Play from the last readable save".
+  // What the player is asked to agree to by "Use the save that can still be read".
   SaveSlots::Consent consent;
   int selected = 0;
   std::vector<std::uint16_t> visible;

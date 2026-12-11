@@ -769,7 +769,7 @@ TEST_CASE("a newest save that can't be read holds the role; the older one doesn'
   CHECK(card.files == before);
 }
 
-TEST_CASE("Play from the last readable save asks, names the file, then plays on and replaces it") {
+TEST_CASE("Use the save that can still be read asks, names the file, then plays on and replaces it") {
   MemoryStorage content = miniContent();
   MemoryStorage card = endingSaved(content);
   const std::map<std::string, std::string> before = card.files;
@@ -797,11 +797,12 @@ TEST_CASE("Play from the last readable save asks, names the file, then plays on 
   Game g(content, saves, kMini);
   REQUIRE(onError(g));
   press(g, Key::Escape);
-  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Play from the last readable save\n3. Restart this role\n\n", 0) == 0);
+  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Use the save that can still be read\n3. Restart this role\n\n", 0) == 0);
   type(g, "2");
-  CHECK(shows(g, "Play on from the last save that can be read? mini/slot1/solo.sav can't be read: it will be "
+  CHECK(shows(g, "Play on from the save that can still be read? It may be from an earlier point than the one that "
+                 "can't. mini/slot1/solo.sav can't be read: it will be "
                  "replaced, and any progress it holds will be lost."));
-  CHECK(g.screenText().find("Enter: play from it  Esc: back") != std::string::npos);
+  CHECK(g.screenText().find("Enter: use that save  Esc: back") != std::string::npos);
   press(g, Key::Escape);  // not confirmed
   CHECK(g.snapshot().screen == "menu");
   CHECK(saves.writes == 0);
@@ -822,7 +823,7 @@ TEST_CASE("Play from the last readable save asks, names the file, then plays on 
   CHECK(later.snapshot().screen == "ending");
 }
 
-TEST_CASE("Play from the last readable save replaces only what its confirmation named") {
+TEST_CASE("Use the save that can still be read replaces only what its confirmation named") {
   // Review round 5, P1 (the reviewer's PROBE C and C2): the confirmation
   // named one slot; by the time it was confirmed the card had changed, and
   // the slot that was then failing, never named, was replaced.
@@ -919,9 +920,9 @@ TEST_CASE("a restart that fails on the unreadable save leaves the readable one u
         "but what this file holds now is unknown.");
   CHECK(card.files[kSlot0] == lamp);
   press(g, Key::Escape);
-  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Play from the last readable save\n3. Restart this role\n\n", 0) == 0);
+  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Use the save that can still be read\n3. Restart this role\n\n", 0) == 0);
   type(g, "2");
-  press(g, Key::Enter);  // Play from the last readable save: the lamp, not the fresh state
+  press(g, Key::Enter);  // Use the save that can still be read: the lamp, not the fresh state
   CHECK(g.snapshot().screen == "scene");
   CHECK(g.snapshot().items == kLamp);
 }
@@ -983,7 +984,8 @@ TEST_CASE("another card put in mid-game is never saved over; leaving says why, a
   REQUIRE(menuNumber(g, "Choose another role") > 0);
   g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another role"))));
   CHECK(g.snapshot().screen == "menu");
-  CHECK(shows(g, "Your latest progress isn't saved: its save files have changed since this role loaded them. "
+  CHECK(shows(g, "Your latest progress isn't saved: this role's save files are no longer the ones this game "
+                 "loaded or saved. "
                  "Leave without it? It will be lost."));
   CHECK(card.files == cardB);
   press(g, Key::Enter);  // leave anyway

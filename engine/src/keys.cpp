@@ -96,7 +96,7 @@ const char* const kConfirmFromError = "Enter: start over  Esc: back";
 // Leaving a role whose latest progress couldn't be saved.
 const char* const kConfirmLeave = "Enter: leave anyway  Esc: stay";
 // Playing on from the save that can be read, replacing the one that can't.
-const char* const kConfirmReadable = "Enter: play from it  Esc: back";
+const char* const kConfirmReadable = "Enter: use that save  Esc: back";
 const char* const kRevealing = "Any key: show all";
 const char* const kSaveFailed = "Saving failed! Progress may be lost.";
 }  // namespace hints

@@ -1388,7 +1388,7 @@ TEST_CASE("a slot that can't be read before a save is written only if the player
   CHECK_FALSE(none.save(stepState(1)));
   CHECK(none.lastFailure() == SaveSlots::Failure::Storage);
   CHECK(fresh.writes == 0);
-  // The player agreed to replace slot 1 (Play from the last readable save):
+  // The player agreed to replace slot 1 (Use the save that can still be read):
   // it is written while it can't be read, until a save replaces it.
   // Slot 1 can't be read until it holds stepState(5).
   const std::string five = encodeSaveRecord(2, "mini", "solo", stepState(5));

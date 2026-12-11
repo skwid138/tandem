@@ -1,7 +1,7 @@
 // A seeded, stateful check of the save slots against a small model (review
 // rounds 4 and 5). Each run plays a random sequence of saves; refused, torn,
 // lying and unconfirmed writes; read failures; a card pulled and remounted;
-// device restarts; confirmed restarts; "play from the last readable save",
+// device restarts; confirmed restarts; "use the save that can still be read",
 // with the card changing between the confirmation and the consent; card
 // swaps; another copy of the game saving; and switching between two
 // adventures, on two cards. After every step it checks these invariants:
@@ -283,7 +283,7 @@ class Model {
     learnOpen(found, loaded);
   }
 
-  // "Play from the last readable save": the confirmation names the slot that
+  // "Use the save that can still be read": the confirmation names the slot that
   // can't be read and the record that can; sometimes the card changes
   // before the player confirms.
   void playReadable() {
