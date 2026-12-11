@@ -866,6 +866,78 @@ TEST_CASE("Use the save that can still be read replaces only what its confirmati
   CHECK(saves.writes == 0);
 }
 
+TEST_CASE("Use the save that can still be read remounts the card once, even after a save had failed") {
+  // Review round 5, P6 (the reviewer's N10): after a failed save the slots
+  // are stale, and playFromReadable's own refresh must count for the role
+  // it starts, not be followed by a second one.
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  struct Card : Storage {
+    MemoryStorage& files;
+    bool writesFail = false;
+    bool slot1Fails = false;
+    int refreshes = 0;
+    explicit Card(MemoryStorage& f) : files(f) {}
+    ReadResult read(const std::string& p, std::size_t n) override {
+      return slot1Fails && p == kSlot1 ? statusRead(ReadResult::Status::Failed) : files.read(p, n);
+    }
+    bool write(const std::string& p, const std::string& d) override { return !writesFail && files.write(p, d); }
+    bool refresh() override {
+      ++refreshes;
+      return true;
+    }
+  } saves(card);
+  Game g(content, saves, Game::Options{"mini", ""});
+  type(g, "1");
+  REQUIRE(chooseAction(g, "Take the lamp"));  // slot 0
+  saves.writesFail = true;
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");  // fails: the slots are stale now
+  press(g, Key::Escape);
+  g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another role"))));
+  press(g, Key::Enter);  // leave without it
+  REQUIRE(g.snapshot().screen == "title");
+  saves.writesFail = false;
+  detail::PortableState out;
+  out.scene = "out";
+  card.files[kSlot1] = detail::encodeSaveRecord(2, "mini", "solo", out);
+  saves.slot1Fails = true;
+  type(g, "1");  // stale: remounted once, then the slots read; slot 1 can't be
+  REQUIRE(onError(g));
+  const int refreshes = saves.refreshes;
+  press(g, Key::Escape);
+  type(g, "2");
+  press(g, Key::Enter);  // confirmed
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(saves.refreshes == refreshes + 1);
+}
+
+TEST_CASE("the save that can still be read is offered only on a saves error, not a content error after it") {
+  // Review round 5, P6 (N19): a retry that fails on the content shows a
+  // content error, whose menu must not offer the readable save.
+  MemoryStorage content;
+  addAdventure(content, "mini", "mini", "Mini");
+  MemoryStorage card = endingSaved(miniContent());
+  FaultyStorage saves(card);
+  saves.readFilter = [](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  Game g(content, saves, Game::Options{"", "", true});
+  type(g, "1");
+  type(g, "1");
+  REQUIRE(onError(g));
+  press(g, Key::Escape);
+  REQUIRE(menuNumber(g, "Use the save that can still be read") == 2);
+  press(g, Key::Escape);
+  content.files["mini/solo.toml"] = "[";
+  press(g, Key::Enter);  // a retry: now the role file is broken
+  REQUIRE(onError(g));
+  REQUIRE(g.snapshot().error.find("mini/solo.toml") == 0);
+  press(g, Key::Escape);
+  CHECK(menuNumber(g, "Use the save that can still be read") == 0);
+  CHECK(menuNumber(g, "Choose another adventure") > 0);
+}
+
 TEST_CASE("the readable save is offered only when there is one") {
   MemoryStorage content = miniContent();
   MemoryStorage card = endingSaved(content);

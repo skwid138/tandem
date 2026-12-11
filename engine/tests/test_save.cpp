@@ -1595,3 +1595,41 @@ TEST_CASE("equal sequences in both slots don't block saving: the one open() didn
   REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
   CHECK(sameState(loaded, stepState(3)));
 }
+
+TEST_CASE("an oversized file in the slot a save replaces holds nothing to keep: the save goes ahead") {
+  // Oversized files stay overwritable (review round 4, R1); the check
+  // before a save must treat them so too (round 5, P6).
+  MemoryStorage card = twoSaves();  // slot 1 newest: the next save replaces slot 0
+  SaveSlots slots(card);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
+  card.files[kSlot0] = std::string(kMaxSaveRecordBytes + 1, 'x');
+  CHECK(slots.save(stepState(3)));
+  REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(3)));
+}
+
+TEST_CASE("after a restart, the slot the player had agreed to replace is checked like any other") {
+  MemoryStorage card = twoSaves();  // slot 1 newest
+  const std::string old1 = card.files[kSlot1];
+  FaultyStorage storage(card);
+  storage.readFilter = [&card, old1](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 && card.files[kSlot1] == old1 ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  SaveSlots slots(storage);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  const SaveSlots::Consent agreed = slots.consent();
+  REQUIRE(slots.open("mini", "solo", loaded, &agreed) == SaveSlots::Found::Record);
+  // The restart writes slot 1 first; the write to slot 0, the readable
+  // newest, is refused: done, with the fresh state in slot 1 the newest.
+  storage.fault = {storage.writes + 2, 0, true, false, false};
+  REQUIRE(slots.restart(stepState(0)).done);
+  // Another card goes in: slot 1, now the newest, must match again.
+  card.files[kSlot1] = encodeSaveRecord(9, "mini", "solo", stepState(70));
+  const auto other = card.files;
+  CHECK_FALSE(slots.save(stepState(3)));
+  CHECK(slots.lastFailure() == SaveSlots::Failure::Changed);
+  CHECK(card.files == other);
+}
+
