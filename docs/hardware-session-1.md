@@ -459,7 +459,7 @@ The ROM's own data area near the top of SRAM1 is handed back to the heap once th
 
 ## Later stage: error recovery with Enter (#1)
 
-Not one of session 1's stages above. Run it after stage 9, or in a later session, with a build that includes #1: the engine's error screen then says `Fix it, then Enter: try again  ;/.`. Expectations, failure signs and recovery are in [plan stage 5c](hardware-validation-plan.md#stage-5c-error-recovery-with-enter-cardputer-1).
+Not one of session 1's stages above. Run it after stage 9, or in a later session, with a build that includes #1: Enter on the engine's error screen then tries again. With the library (#2), the footer is `Enter: try again  Esc: menu  ;/.`. Expectations, failure signs and recovery are in [plan stage 5c](hardware-validation-plan.md#stage-5c-error-recovery-with-enter-cardputer-1).
 
 **Approval:** this stage writes the card on the Mac (it breaks a content file and restores it) and runs the device. It also pulls and reinserts the card **while the device runs, on purpose**: the one exception to "cables and card only with USB unplugged".
 
@@ -476,7 +476,7 @@ Not one of session 1's stages above. Run it after stage 9, or in a later session
 
    **Expect:** at least one digest per slot file, and `5:format = 2`. `/usr/bin/sed` is macOS's own: GNU sed's `-i` takes its argument differently.
 
-2. Card into the device, connect USB, start the monitor (stage 5). **Expect** the engine's error screen naming `adventure.toml` and `format`. Press Enter: **expect** "Still failing after 1 retry." Pull the card and press Enter: **expect** "Can't reach the adventure's files: the card or folder that holds them isn't available."
+2. Card into the device, connect USB, start the monitor (stage 5). With the library, the adventure is listed as "example (can't be loaded)": choose it. **Expect** the engine's error screen naming `adventure.toml` and `format`. Press Enter: **expect** "Still failing after 1 retry." Pull the card and press Enter: **expect** "Can't reach the adventure's files: the card or folder that holds them isn't available."
 
 3. Fix the file on the Mac:
 
@@ -487,7 +487,7 @@ Not one of session 1's stages above. Run it after stage 9, or in a later session
    diskutil eject "$CARD"
    ```
 
-   Put the card back into the running device and press Enter. **Expect** the role at its saved scene, with its items. Don't act: unplug USB.
+   Put the card back into the running device and press Enter. **Expect** the role selection; choose the role you played: it resumes at its saved scene, with its items. Don't act: unplug USB.
 
 4. Back on the Mac, the saves must be exactly as before:
 
@@ -502,6 +502,58 @@ Not one of session 1's stages above. Run it after stage 9, or in a later session
 5. A card pulled mid-game: card in, connect USB, continue the role. Pull the card and make a state change. **Expect** "Saving failed! Progress may be lost." Put the card back and make another state change. **Expect** no "Saving failed" this time.
 
 6. Quit the monitor and summarise the logs as in stage 9. Each Enter gives an `ev=slow` line: `key_us` is the remount plus the reload. Record them.
+
+## Later stage: the adventure library (#2)
+
+Also not one of session 1's stages. With a build that includes #2, the game opens on a library of every adventure in `/tandem/adventures`. Session 1's single example is a one-entry library: choose it (`1` or Enter) to reach the role selection that stage 6 expects. Expectations, failure signs and the scan measurements are in [plan stage 5d](hardware-validation-plan.md#stage-5d-the-adventure-library-cardputer-2).
+
+**Approval:** this stage writes the card on the Mac (it adds three folders and later removes one) and runs the device.
+
+1. Unplug USB and put the card into the Mac. Add adventure B, a copy of A with the same `id`, and a folder whose `adventure.toml` doesn't load:
+
+   ```sh
+   CARD=/Volumes/TANDEM
+   A="$CARD/tandem/adventures"
+   /bin/cp -R -X "$REPO/content/example" "$A/second"
+   /usr/bin/sed -i '' -e 's/^id = "example"$/id = "second"/' -e 's/^title = "The Two Keys"$/title = "The Second Copy"/' "$A/second/adventure.toml"
+   /bin/cp -R -X "$REPO/content/example" "$A/third"
+   mkdir "$A/zbroken"
+   printf 'format = 1\nid =\n' > "$A/zbroken/adventure.toml"
+   dot_clean -m "$CARD/tandem"
+   grep -H -E '^(id|title) ' "$A"/*/adventure.toml
+   diskutil eject "$CARD"
+   ```
+
+   **Expect:** `example` and `third` with `id = "example"` and `title = "The Two Keys"`; `second` with `id = "second"` and `title = "The Second Copy"`. Each is followed by its roles' `id` lines (`archivist`, `gardener`). `zbroken` shows `id =` with no value.
+
+2. Card into the device, connect USB, start the monitor. Check the library against plan stage 5d, step 1. Choose each dimmed entry once, then Escape → Choose another adventure.
+
+3. To play A, take the copy off the card on the Mac:
+
+   ```sh
+   CARD=/Volumes/TANDEM
+   rm -rf "$CARD/tandem/adventures/third"
+   ls -A "$CARD/tandem/adventures"
+   diskutil eject "$CARD"
+   ```
+
+   **Expect:** `example`, `second` and `zbroken` (plus any `._*` file macOS may have left; the game skips hidden names).
+
+4. Play A and B, switch between them and power cycle as in plan stage 5d, steps 3 to 5.
+
+5. On the Mac, only the two adventures have saves:
+
+   ```sh
+   CARD=/Volumes/TANDEM
+   ls -A "$CARD/tandem/saves"
+   find "$CARD/tandem/saves" -type f -exec ls -l {} + > "$EV/library-saves.txt"
+   cat "$EV/library-saves.txt"
+   diskutil eject "$CARD"
+   ```
+
+   **Expect:** `example` and `second` (and `_diag` if the diagnostics build ran), each with `slot0/` and `slot1/` files for the roles played.
+
+6. Restore the card for other stages: remove `second` and `zbroken` the same way, or prepare it again from stage 4.
 
 ## Sources
 

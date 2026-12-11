@@ -54,10 +54,11 @@ Each stage lists what to do, what should happen, what counts as a failure, and h
 
 ### Stage 2: SD, content load and frame (`cardputer-diag`, SD card in)
 
-- **Do:** insert the card (with only `content/example/` copied to `/tandem/adventures/example/`; no `saves` folder), press any key (retries the mount).
+- **Do:** insert the card (with only `content/example/` copied to `/tandem/adventures/example/`; no `saves` folder), press Enter (retries the mount).
 - **Expect:** a test pattern: dark blue with a 1-pixel white border exactly on all four screen edges. Serial:
   - `SD self-test 6/6 ok` with write and read times (files under `/tandem/saves/_diag/`, which the firmware creates);
-  - `roles ...` and `archivist ...` lines: load time, heap kept by the loaded game, heap peak;
+  - a `library ...` line: the library scan's time, heap kept and heap peak, then `screen library`;
+  - `roles ...` and `archivist ...` lines for the first adventure listed: load time, heap kept by the loaded game, heap peak;
   - `screen scene` (the archivist's first scene loaded), `after load stack min free ... B`;
   - `frame push avg ... us`.
 - **Record:** the load's heap peak and the stack's minimum free bytes. In the diagnostics build the static bound for this load is 13,584 B of the 16 KB stack, so expect at least about 2.8 KB free (the game build's bound is 13,040 B). The example content needs far less than the bound.
@@ -83,15 +84,15 @@ Edit files **on the test card only**, never in the repository:
   ```
 
   `k1` nests to the cap with a long float (the deepest parse path); `k2` goes one level past it. With `cardputer-diag`: **expect** `screen error` naming the nesting depth, no reboot, and `after load stack min free` of at least about 3 KB. Record the figure.
-- **Size limits:** pad `adventure.toml` with comment lines past 8,192 bytes, and separately a role file past 24,576 bytes. With `cardputer`: **expect** the engine's error screen naming the file and the limit, and the footer `Fix it, then Enter: try again  ;/.`. No reboot.
-- **Missing content:** remove `adventure.toml`: **expect** the adapter's "Adventure missing" screen; any key retries. Remove the card: "No SD card".
+- **Size limits:** pad `adventure.toml` with comment lines past 8,192 bytes, and separately a role file past 24,576 bytes. With `cardputer`: **expect** the oversized `adventure.toml` to make the library list the adventure as "(can't be loaded)". Choosing it, or the role with the oversized file, shows the engine's error screen naming the file and the limit, with the footer `Enter: try again  Esc: menu  ;/.`. No reboot.
+- **Missing content:** remove `adventure.toml`: **expect** the library entry "example (can't be loaded)". Remove the whole `example` folder: "No adventures: the content folder holds no adventure folders." Remove `/tandem/adventures`: "The content folder is missing." Enter lists again in each case. Remove the card: "No SD card"; Enter tries again.
 - **Restore** the card from `content/example/` afterwards.
 - **Note:** after a content error, Enter on the error screen tries again: the firmware remounts the card, then the engine reads it again. A file fixed on a computer needs no restart (stage 5c).
 
 ### Stage 5: play (`cardputer`)
 
-- **Do:** write `cardputer`, switch on with the example on the card. Choose a role (`1`, `2`, or `;` `.` and Enter). Play a few actions, a prompt and the inventory (`i`).
-- **In-game menu:** from a scene press bare `` ` `` (or Fn + `` ` ``). **Expect** a menu with Restart this role and Choose another role.
+- **Do:** write `cardputer`, switch on with the example on the card. **Expect** the library with one entry, "The Two Keys"; choose it (`1` or Enter). Choose a role (`1`, `2`, or `;` `.` and Enter). Play a few actions, a prompt and the inventory (`i`).
+- **In-game menu:** from a scene press bare `` ` `` (or Fn + `` ` ``). **Expect** a menu with Restart this role, Choose another role and Choose another adventure.
   - **Restart:** choose it; **expect** "Enter: start over  Esc: keep playing"; Enter starts the role over, Escape keeps the progress.
   - **Choose another role:** **expect** the role selection; the other role starts from its own save or fresh.
 - **Saves:** switch off mid-role and on again; **expect** the role to resume where it was. On a computer, the card holds `/tandem/saves/example/slot0/<role>.sav` and `slot1/`, created by the firmware on a card that had only the content.
@@ -113,11 +114,11 @@ The engine's error screen tries again on Enter, after the firmware remounts the 
   1. Play a few actions in a role, then switch off.
   2. On a computer, record the SHA-256 of `/tandem/saves/example/slot*/<role>.sav`.
   3. Break the content: set `format = 2` in `adventure.toml`, or break a line of the role's file.
-  4. Card in, switch on.
-  5. **Expect** the engine's error screen naming the file (and the line) with the footer `Fix it, then Enter: try again  ;/.`.
+  4. Card in, switch on. With the library (#2) the broken adventure is listed as "(can't be loaded)": choose it.
+  5. **Expect** the engine's error screen naming the file (and the line), with the footer `Enter: try again  Esc: menu  ;/.` (`Fix it, then Enter: try again  ;/.` in a build without the library).
   6. Press Enter without fixing anything. **Expect** "Still failing after 1 retry."
   7. Pull the card and press Enter. **Expect** "Can't reach the adventure's files: the card or folder that holds them isn't available."
-  8. Fix the file on the computer, put the card back, press Enter. **Expect** the role to resume at its saved scene, with its items.
+  8. Fix the file on the computer, put the card back, press Enter. **Expect** the adventure's role selection. Choose the role: it resumes at its saved scene, with its items.
   9. Switch off without acting, and check on the computer that the save files' SHA-256 values are unchanged.
 - **Do, a card pulled mid-game:**
   1. Pull the card and make a state change. **Expect** "Saving failed! Progress may be lost."
@@ -132,6 +133,31 @@ The engine's error screen tries again on Enter, after the firmware remounts the 
   - changed save hashes;
   - "Saving failed!" after the card is back.
 - **Recovery:** switch off and on. Restore the content from `content/example/`, and the saves from the copies taken on the computer.
+
+### Stage 5d: the adventure library (`cardputer`, #2)
+
+The game opens on a library of every adventure in `/tandem/adventures`; each keeps its saves under its own `id` (firmware README, "SD card"). Needs a build that includes #2. The commands to prepare the card are in [docs/hardware-session-1.md](hardware-session-1.md#later-stage-the-adventure-library-2).
+
+- **Card:** four folders in `/tandem/adventures`:
+  - `example`: adventure A, `id = "example"`;
+  - `second`: adventure B, a copy of the example with `id = "second"` and another title;
+  - `third`: a copy of A that keeps `id = "example"`;
+  - `zbroken`: an `adventure.toml` that doesn't load.
+- **Do and expect:**
+  1. Switch on. **Expect** the library in folder-name order: "The Two Keys (same id as third)", "The Second Copy", "The Two Keys (same id as example)", "zbroken (can't be loaded)". The two `example` copies and `zbroken` are dimmed. Choosing a dimmed entry shows its error; Escape opens the menu, where Choose another adventure goes back.
+  2. Neither copy of `example` can be played. Take `third` off the card (or give it its own `id`) to play A, then switch on again.
+  3. Choose A, choose a role and play a few actions. Menu → Choose another adventure. **Expect** the library, with A selected.
+  4. Choose B, choose a role and play a few actions. Menu → Choose another adventure, then A again. **Expect** A's role to resume where it was.
+  5. Switch off and on. **Expect** A and B each to resume their roles.
+  6. On a computer, `/tandem/saves/` holds `example/` and `second/` only (and `_diag/` if the diagnostics build ran): no folder for `third` or `zbroken`.
+- **Measure:** the library scan's time and heap. The diagnostics build's `library ...` line gives the scan time, heap kept and peak. In the game build, `ev=start` follows the first scan, and an `ev=slow` line follows each rescan (Choose another adventure, Enter on a library error). Record `key_us`, `heap_free` and `heap_min`.
+- **Failure:**
+  - a wrong order;
+  - a duplicate that plays;
+  - lost progress when returning to an adventure, or after the power cycle;
+  - saves under the wrong `id`, or a save folder for `third` or `zbroken`;
+  - a dimmed entry that can't be left without a power cycle.
+- **Recovery:** switch off and on. Restore the card from `content/example/` and the saves copied on a computer.
 
 ### Stage 6: with the Cap fitted (repeat stages 1–3 and 5)
 
