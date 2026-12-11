@@ -233,19 +233,20 @@ std::string slotPath(std::string_view adventureId, std::string_view roleId, int 
 }
 
 SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::string& roleId, PortableState& out,
-                                 bool replaceUnreadable) {
+                                 const Consent* agreed) {
   adventureId_ = adventureId;
   roleId_ = roleId;
   newestSlot_ = -1;
   newestSequence_ = 0;
   usable_ = false;
-  readable_ = false;
+  consent_ = Consent{};
   replaceable_ = -1;
   unreadablePath_.clear();
   newestRecord_.clear();
   writtenCount_ = 0;
   bool anyFile = false;
-  int failed = -1;
+  int failed = -1;  // the first slot that couldn't be read
+  int failures = 0;
   SaveRecord newest;
   std::string newestBytes;
   for (int slot = 0; slot < 2; ++slot) {
@@ -258,9 +259,12 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
     anyFile = true;
     // A read that failed says nothing about the bytes: the slot may hold
     // good progress (a card pulled or not yet remounted).
-    if (data.status == ReadResult::Status::Failed && unreadablePath_.empty()) {
-      unreadablePath_ = path;
-      failed = slot;
+    if (data.status == ReadResult::Status::Failed) {
+      ++failures;
+      if (unreadablePath_.empty()) {
+        unreadablePath_ = path;
+        failed = slot;
+      }
     }
     SaveRecord record;
     if (!data.ok() || !decodeSaveRecord(data.data, adventureId, roleId, record)) {
@@ -278,16 +282,24 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
   // alternate, so it may be the newer of the two. Starting fresh would save
   // over both slots within two moves; playing on from the other slot would
   // go back silently, and its next save would overwrite that slot (review
-  // round 4, R1). So wait until it can be read, unless the player chose to
-  // replace it.
-  if (!unreadablePath_.empty() && !(replaceUnreadable && newestSlot_ >= 0)) {
-    readable_ = newestSlot_ >= 0;
+  // round 4, R1). So wait until it can be read, unless the player agreed to
+  // replace it, and the slots are still as that agreement named them: the
+  // same slot fails, and the other holds the same bytes. Otherwise the
+  // agreement would cover something the player never saw, such as the
+  // newer slot on a flaky card, or another card (review round 5, P1).
+  const bool readableBeside = failures == 1 && newestSlot_ >= 0;
+  const bool asAgreed = agreed != nullptr && readableBeside && failed == agreed->slot && newestBytes == agreed->readable;
+  if (failures > 0 && !asAgreed) {
+    if (readableBeside) {
+      consent_.slot = failed;
+      consent_.readable = std::move(newestBytes);
+    }
     newestSlot_ = -1;
     newestSequence_ = 0;
     return Found::Unavailable;
   }
   usable_ = true;
-  replaceable_ = failed;  // with replaceUnreadable: the slot the player agreed to replace
+  replaceable_ = failed;  // as agreed: the slot the player agreed to replace
   if (newestSlot_ >= 0) {
     newestRecord_ = std::move(newestBytes);
     out = std::move(newest.state);
@@ -361,19 +373,23 @@ bool SaveSlots::save(const PortableState& state) {
 // Two reads per save, and saves come one per state change.
 bool SaveSlots::unchanged() {
   for (int slot = 0; slot < 2; ++slot) {
+    // The slot the player agreed to replace, whatever it holds or reads as
+    // by now: a flaky slot that reads again must not undo the agreement
+    // (review round 5, U4). The newest record, checked in its own turn,
+    // still tells this card from another.
+    if (slot == replaceable_) {
+      continue;
+    }
     const ReadResult data = storage_.read(slotPath(adventureId_, roleId_, slot), kMaxSaveRecordBytes);
     if (data.status == ReadResult::Status::Failed) {
-      // Only the slot the player agreed to replace (open() with
-      // replaceUnreadable) may be written unread. Any other may have been
-      // written since it was last read, by another copy of the game, so it
-      // may hold newer progress; that the game read it once is no proof
-      // (found by the model test, test_save_model.cpp). A slot that stays
-      // unreadable couldn't verify a save anyway.
-      if (slot != replaceable_) {
-        lastFailure_ = Failure::Storage;
-        return false;
-      }
-      continue;
+      // Only the slot the player agreed to replace may be written unread
+      // (checked below). Any other may have been written since it was last
+      // read, by another copy of the game, so it may hold newer progress;
+      // that the game read it once is no proof (found by the model test,
+      // test_save_model.cpp). A slot that stays unreadable couldn't verify a
+      // save anyway.
+      lastFailure_ = Failure::Storage;
+      return false;
     }
     if (slot == newestSlot_) {
       if (!data.ok() || data.data != newestRecord_) {
@@ -474,7 +490,7 @@ bool SaveSlots::resetDespiteUnreadable(const PortableState& fresh) {
   replaceable_ = -1;
   if (!clear || newest < 0) {
     // Not started over: the slots stay closed, and a retry opens them again.
-    readable_ = false;
+    consent_ = Consent{};
     newestSlot_ = -1;
     newestSequence_ = 0;
     newestRecord_.clear();

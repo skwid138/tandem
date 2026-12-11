@@ -1033,7 +1033,10 @@ TEST_CASE("with the player's consent the readable record loads, and the next sav
   PortableState loaded;
   REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
   CHECK(slots.hasReadableRecord());
-  REQUIRE(slots.open("mini", "solo", loaded, true) == SaveSlots::Found::Record);
+  const SaveSlots::Consent agreed = slots.consent();
+  CHECK(agreed.slot == 1);
+  CHECK(agreed.readable == card.files[kSlot0]);
+  REQUIRE(slots.open("mini", "solo", loaded, &agreed) == SaveSlots::Found::Record);
   CHECK(sameState(loaded, stepState(1)));
   CHECK(slots.isFor("mini", "solo"));
   CHECK_FALSE(slots.hasReadableRecord());
@@ -1059,14 +1062,16 @@ TEST_CASE("consent without a readable record loads nothing, and with both slots 
   loaded.scene = "untouched";
   REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
   CHECK_FALSE(slots.hasReadableRecord());
-  CHECK(slots.open("mini", "solo", loaded, true) == SaveSlots::Found::Unavailable);
+  SaveSlots::Consent anything;
+  anything.slot = 0;
+  CHECK(slots.open("mini", "solo", loaded, &anything) == SaveSlots::Found::Unavailable);
   CHECK(loaded.scene == "untouched");
   CHECK_FALSE(slots.save(stepState(3)));
   CHECK(storage.writes == 0);
 
   MemoryStorage both = twoSaves();
   SaveSlots readable(both);
-  REQUIRE(readable.open("mini", "solo", loaded, true) == SaveSlots::Found::Record);
+  REQUIRE(readable.open("mini", "solo", loaded, &anything) == SaveSlots::Found::Record);
   CHECK(sameState(loaded, stepState(2)));
   REQUIRE(readable.save(stepState(3)));
   SaveRecord r;
@@ -1241,7 +1246,9 @@ TEST_CASE("a slot that can't be read before a save is written only if the player
     return p == kSlot1 && card.files[kSlot1] != five ? statusRead(ReadResult::Status::Failed) : d;
   };
   SaveSlots consented(agreed);
-  REQUIRE(consented.open("mini", "solo", loaded, true) == SaveSlots::Found::Record);
+  REQUIRE(consented.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  const SaveSlots::Consent toReplace = consented.consent();
+  REQUIRE(consented.open("mini", "solo", loaded, &toReplace) == SaveSlots::Found::Record);
   agreed.fault = {agreed.writes + 1, 10, false, false, false};
   CHECK_FALSE(consented.save(stepState(4)));  // torn: slot 1 is still the one to replace
   CHECK(consented.save(stepState(5)));
@@ -1318,4 +1325,76 @@ TEST_CASE("only so many of its own writes are remembered: beyond that, the check
   CHECK_FALSE(slots.save(stepState(30)));
   CHECK(slots.lastFailure() == SaveSlots::Failure::Changed);
   CHECK(sameStateIn(card, kSlot1, stepState(2)));
+}
+
+TEST_CASE("consent covers the slot and the record it named: any difference by the time it's given, and it's void") {
+  // Review round 5, P1: the agreement was applied to whichever slot failed
+  // at the later open, so a flaky card or another card could have its
+  // newer slot replaced, unnamed.
+  MemoryStorage card = twoSaves();  // slot 1 newest
+  FaultyStorage storage(card);
+  std::string failing = kSlot1;
+  storage.readFilter = [&failing](const std::string& p, const ReadResult& d) {
+    return p == failing ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  SaveSlots slots(storage);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  const SaveSlots::Consent agreed = slots.consent();
+  REQUIRE(agreed.slot == 1);
+  const auto before = card.files;
+
+  SUBCASE("the other slot fails instead") {
+    failing = kSlot0;
+    loaded.scene = "untouched";
+    CHECK(slots.open("mini", "solo", loaded, &agreed) == SaveSlots::Found::Unavailable);
+    CHECK(loaded.scene == "untouched");
+    CHECK(slots.consent().slot == 0);  // what the player would be asked now
+  }
+  SUBCASE("the readable record is another one") {
+    card.files[kSlot0] = encodeSaveRecord(1, "mini", "solo", stepState(70));
+    CHECK(slots.open("mini", "solo", loaded, &agreed) == SaveSlots::Found::Unavailable);
+    CHECK(slots.consent().readable == card.files[kSlot0]);
+  }
+  SUBCASE("both fail") {
+    storage.readFilter = [](const std::string&, const ReadResult&) { return statusRead(ReadResult::Status::Failed); };
+    CHECK(slots.open("mini", "solo", loaded, &agreed) == SaveSlots::Found::Unavailable);
+    CHECK_FALSE(slots.hasReadableRecord());
+  }
+  SUBCASE("nothing fails any more: opened as usual, the newest loads") {
+    failing.clear();
+    REQUIRE(slots.open("mini", "solo", loaded, &agreed) == SaveSlots::Found::Record);
+    CHECK(sameState(loaded, stepState(2)));
+    CHECK(slots.save(stepState(3)));
+    CHECK(sameStateIn(card, kSlot0, stepState(3)));  // over the older slot, as usual
+  }
+  if (!failing.empty()) {
+    CHECK_FALSE(slots.save(stepState(3)));
+    CHECK(card.files.size() == before.size());
+    CHECK(card.files.at(kSlot1) == before.at(kSlot1));
+  }
+}
+
+TEST_CASE("the slot the player agreed to replace is replaced, even if it reads again first") {
+  // Review round 5, U4: a flaky or reseated slot that read again holding
+  // its old, newer record made every save afterwards a "change".
+  MemoryStorage card = twoSaves();  // slot 1 newest, stepState(2)
+  FaultyStorage storage(card);
+  storage.readFilter = [](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  SaveSlots slots(storage);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  const SaveSlots::Consent agreed = slots.consent();
+  REQUIRE(slots.open("mini", "solo", loaded, &agreed) == SaveSlots::Found::Record);
+  REQUIRE(sameState(loaded, stepState(1)));
+  storage.readFilter = nullptr;  // slot 1 reads again, still holding stepState(2)
+  CHECK(slots.save(stepState(3)));
+  CHECK(sameStateIn(card, kSlot1, stepState(3)));
+  // A different card is still caught by the newest record.
+  card.files[kSlot1] = encodeSaveRecord(9, "mini", "solo", stepState(70));
+  card.files[kSlot0] = encodeSaveRecord(8, "mini", "solo", stepState(71));
+  CHECK_FALSE(slots.save(stepState(4)));
+  CHECK(slots.lastFailure() == SaveSlots::Failure::Changed);
 }

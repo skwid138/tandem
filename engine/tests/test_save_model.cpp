@@ -239,7 +239,8 @@ class Model {
 
   void open(bool consent) {
     PortableState loaded;
-    const SaveSlots::Found found = slots_->open(kIds[id_].adventure, kIds[id_].role, loaded, consent);
+    const SaveSlots::Consent agreed = slots_->consent();
+    const SaveSlots::Found found = slots_->open(kIds[id_].adventure, kIds[id_].role, loaded, consent ? &agreed : nullptr);
     trace_ += consent ? " consent-open=" : " open=";
     trace_ += std::to_string(static_cast<int>(found));
     if (!consent) {

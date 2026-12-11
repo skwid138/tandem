@@ -65,7 +65,7 @@ class SaveSlots {
     // it may hold the newest progress. Starting fresh, or playing on from
     // the other slot, would soon save over it, so these slots load nothing
     // and refuse to save until an open() can read them, or the player
-    // agrees to replace it (open() with replaceUnreadable). Torn, corrupt
+    // agrees to replace it (open() with a Consent). Torn, corrupt
     // or oversized files, and records of another adventure or role, are
     // not this: they hold nothing to keep.
     Unavailable,
@@ -73,19 +73,32 @@ class SaveSlots {
 
   explicit SaveSlots(Storage& storage) : storage_(storage) {}
 
+  // What the player agreed to on "Use the save that can still be read":
+  // the slot that couldn't be read, to be replaced, and the bytes of the
+  // record in the other slot, to be played on from.
+  struct Consent {
+    int slot = -1;
+    std::string readable;
+  };
+
   // Reads both slots of this role and loads the valid one with the higher
   // sequence into `out`. Remembers which slot that is: the next save goes to
   // the other one. If a slot can't be read, it returns Found::Unavailable,
-  // even beside a valid one (review round 4, R1), unless `replaceUnreadable`:
-  // the player's confirmed choice to play on from the slot that can be read.
-  // Then the valid record loads, and the next save replaces the slot that
-  // couldn't be read, whatever it holds.
+  // even beside a valid one (review round 4, R1), unless `agreed` is the
+  // player's confirmed Consent and the slots are still exactly as it names
+  // them: that slot still can't be read, and the other still holds those
+  // very bytes (review round 5, P1). Then that record loads, and the next
+  // save replaces the named slot, whatever it holds or reads as by then
+  // (U4). If the slots differ in any way, it returns Found::Unavailable
+  // again; if neither fails any more, it opens them as usual.
   Found open(const std::string& adventureId, const std::string& roleId, PortableState& out,
-             bool replaceUnreadable = false);
+             const Consent* agreed = nullptr);
 
-  // After Found::Unavailable: whether the other slot holds a valid record,
-  // so open() with replaceUnreadable could load it.
-  bool hasReadableRecord() const { return readable_; }
+  // After Found::Unavailable: whether exactly one slot couldn't be read and
+  // the other holds a valid record, and what agreeing to play on from it
+  // would mean (pass it back to open()).
+  bool hasReadableRecord() const { return consent_.slot >= 0; }
+  const Consent& consent() const { return consent_; }
 
   // Writes `state` to the slot that doesn't hold the newest known-good record,
   // with the next sequence number, then reads it back, decodes it and
@@ -105,8 +118,8 @@ class SaveSlots {
   // restored backup or another copy of the game saving to the same folder
   // never loses its progress to this game's, and this game's verified save
   // is never outranked behind its back. A slot that can't be read is
-  // written only if the player agreed to replace it (open() with
-  // replaceUnreadable); otherwise nothing is written (Failure::Storage).
+  // written only if the player agreed to replace it (open() with a
+  // Consent); otherwise nothing is written (Failure::Storage).
   bool save(const PortableState& state);
 
   // Discards progress: writes `fresh` to both slots, one after the other, so
@@ -177,10 +190,12 @@ class SaveSlots {
   // The last open() could read the slots, so saving is allowed. False before
   // any open() and after Found::Unavailable.
   bool usable_ = false;
-  // Found::Unavailable, beside a valid record (hasReadableRecord()).
-  bool readable_ = false;
-  // The slot the player agreed to replace although it couldn't be read
-  // (open() with replaceUnreadable), until a save replaces it; else -1.
+  // After Found::Unavailable beside a valid record: the consent the player
+  // would give (hasReadableRecord()); otherwise its slot is -1.
+  Consent consent_;
+  // The slot the player agreed to replace (open() with a Consent), until a
+  // save replaces it; else -1. Its contents don't matter, whatever it reads
+  // as by then.
   int replaceable_ = -1;
   Failure lastFailure_ = Failure::None;
 };

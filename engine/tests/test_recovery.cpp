@@ -821,6 +821,49 @@ TEST_CASE("Play from the last readable save asks, names the file, then plays on 
   CHECK(later.snapshot().screen == "ending");
 }
 
+TEST_CASE("Play from the last readable save replaces only what its confirmation named") {
+  // Review round 5, P1 (the reviewer's PROBE C and C2): the confirmation
+  // named one slot; by the time it was confirmed the card had changed, and
+  // the slot that was then failing, never named, was replaced.
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  detail::PortableState lamp;
+  lamp.scene = "hall";
+  lamp.items = {"lamp"};
+  card.files[kSlot0] = detail::encodeSaveRecord(2, "mini", "solo", lamp);  // the newer
+  detail::PortableState hall;
+  hall.scene = "hall";
+  card.files[kSlot1] = detail::encodeSaveRecord(1, "mini", "solo", hall);
+  FaultyStorage saves(card);
+  std::string failing = kSlot1;
+  saves.readFilter = [&failing](const std::string& p, const ReadResult& d) {
+    return p == failing ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  Game g(content, saves, kMini);
+  REQUIRE(onError(g));
+  press(g, Key::Escape);
+  type(g, "2");
+  REQUIRE(shows(g, "mini/slot1/solo.sav can't be read"));
+
+  SUBCASE("an intermittent card: the newer slot fails instead") {
+    failing = kSlot0;
+  }
+  SUBCASE("another card goes in, failing on the same slot") {
+    detail::PortableState b;
+    b.scene = "out";
+    b.flags = {"door_open"};
+    card.files[kSlot0] = detail::encodeSaveRecord(5, "mini", "solo", b);
+  }
+  const auto before = card.files;
+  press(g, Key::Enter);  // confirmed: but not what it named
+  CHECK(onError(g));
+  CHECK(g.snapshot().error.find("can't be read. Your saved progress is left untouched until it can be.") !=
+        std::string::npos);
+  CHECK(g.snapshot().sceneId.empty());
+  CHECK(card.files == before);
+  CHECK(saves.writes == 0);
+}
+
 TEST_CASE("the readable save is offered only when there is one") {
   MemoryStorage content = miniContent();
   MemoryStorage card = endingSaved(content);

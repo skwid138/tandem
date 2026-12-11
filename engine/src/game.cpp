@@ -190,9 +190,10 @@ struct Game::Impl {
     startRole(index);
   }
 
-  // `replaceUnreadable`: the player chose to play on from the save that can
-  // be read, replacing the one that can't (SaveSlots::open).
-  void startRole(int index, bool replaceUnreadable = false) {
+  // `agreed`: the player chose to play on from the save that can be read,
+  // replacing the one that can't, as the confirmation named them
+  // (SaveSlots::open).
+  void startRole(int index, const SaveSlots::Consent* agreed = nullptr) {
     roleIndex = index;
     const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
     chosenRole = info.id;
@@ -206,7 +207,7 @@ struct Game::Impl {
       saves.refresh();
     }
     PortableState saved;
-    const SaveSlots::Found found = slots.open(adventure.id, info.id, saved, replaceUnreadable);
+    const SaveSlots::Found found = slots.open(adventure.id, info.id, saved, agreed);
     if (found == SaveSlots::Found::Unavailable) {
       // Not playable, so nothing can be saved over the slot it couldn't
       // read; a retry opens the slots again.
@@ -590,7 +591,7 @@ struct Game::Impl {
       return;
     }
     savesStale = false;  // just remounted
-    startRole(index, true);
+    startRole(index, &consent);
   }
 
   // After a write to the saves failed (a save, or a restart), the card may
@@ -740,6 +741,8 @@ struct Game::Impl {
         // So does giving up a save that can't be read: it names the file.
         confirming = true;
         confirmEntry = MenuEntry::PlayReadable;
+        // What the confirmation names is what the consent covers.
+        consent = slots.consent();
         confirmText = std::string(kConfirmPlayReadable) + slots.unreadablePath() + std::string(kConfirmPlayReadableEnd);
         rebuild();
         break;
@@ -1498,6 +1501,8 @@ struct Game::Impl {
   bool confirming = false;  // the menu asks to confirm a restart or a leave
   MenuEntry confirmEntry = MenuEntry::Restart;  // what is being confirmed
   std::string confirmText;  // a leave's question, with the reason the save failed
+  // What the player is asked to agree to by "Play from the last readable save".
+  SaveSlots::Consent consent;
   int selected = 0;
   std::vector<std::uint16_t> visible;
 
