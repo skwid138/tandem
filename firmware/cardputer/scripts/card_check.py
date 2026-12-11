@@ -253,7 +253,10 @@ def cmd_identify(args):
     result.update({"ok": not reasons, "refusals": reasons, "info": info_record(info),
                    "list": list_record(after[new[0]])})
     if not reasons:
-        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError as e:
+            raise UsageError(f"{out} appeared while diskutil was read; a card record is never replaced") from e
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(result, f, indent=2)
             f.write("\n")

@@ -65,6 +65,9 @@ import json, os, sys
 args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps(args) + "\n")
+if os.environ.get("FAKE_CREATE"):
+    with open(os.environ["FAKE_CREATE"], "w") as f:
+        f.write("{}")
 if os.environ.get("FAKE_FAIL") == args[0]:
     print("Could not find disk", file=sys.stderr); sys.exit(1)
 if args == ["list", "-plist", "external", "physical"]:
@@ -233,6 +236,27 @@ class IdentifyTest(CardTest):
         self.assertIn("never replaced", err)
         self.assertEqual(self.record.read_text(), "{}")
         self.assertEqual(self.calls(), [])
+
+    def test_a_symlinked_record_is_never_followed(self):
+        # Follow-up review, F5: refused before diskutil runs; nothing is written through the link.
+        target = self.dir / "elsewhere.json"
+        self.record.symlink_to(target)
+        code, result, err = self.identify()
+        self.assertEqual(code, 2)
+        self.assertIsNone(result)
+        self.assertIn("never replaced", err)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_record_that_appears_during_the_reads_is_never_replaced(self):
+        # A clean usage refusal, not a traceback after diskutil ran.
+        self.env["FAKE_CREATE"] = str(self.record)
+        code, result, err = self.identify()
+        self.assertEqual(code, 2, err)
+        self.assertIsNone(result)
+        self.assertIn("never replaced", err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(self.record.read_text(), "{}")
 
     def test_bad_listings_are_usage_errors(self):
         bad = self.dir / "bad.plist"

@@ -116,6 +116,15 @@ class CreateTest(ManifestTest):
         self.assertIn("never replaced", err)
         self.assertEqual(self.manifest.read_text(), "{}")
 
+    def test_a_symlinked_manifest_is_never_followed(self):
+        target = self.dir / "elsewhere.json"
+        self.manifest.symlink_to(target)
+        code, result, err = self.create()
+        self.assertEqual(code, 2)
+        self.assertIsNone(result)
+        self.assertIn("never replaced", err)
+        self.assertFalse(target.exists())
+
     def test_the_card_must_be_a_mounted_volume(self):
         # Review 5, F3: an empty CARD gave --card "", which walked the current folder.
         for card in ("", ".", str(self.card), str(self.dir / "missing"), str(self.card / "tandem-sentinel.txt")):
