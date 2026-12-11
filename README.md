@@ -1,8 +1,20 @@
 # Tandem
 
-An asymmetric cooperative adventure engine and game for the M5Stack Cardputer ADV. Two players each play their own role on their own device. Each finds information the other needs, and they solve the game by talking to each other: in person, on a call, or over video. The devices never communicate.
+[![CI](https://github.com/skwid138/tandem/actions/workflows/ci.yml/badge.svg)](https://github.com/skwid138/tandem/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-The engine is portable C++17. Content is plain TOML files, so story and puzzles can be written and revised without touching code. A desktop simulator shows both players side by side.
+An asymmetric cooperative text-adventure engine for the M5Stack Cardputer ADV, with a desktop simulator.
+
+Two players each play their own role on their own device. Each finds information the other needs, and they solve the adventure by talking to each other: in person, on a call or over video. The devices never communicate.
+
+![The example adventure's two roles at their first scenes: the Archivist in the Reading Room, the Gardener in the Potting Shed](docs/images/two-roles.png)
+
+- **Engine:** portable C++17, built without exceptions and without allocation per frame, so the same code runs on the desktop and on the device.
+- **Content:** plain TOML files. Story and puzzles can be written and revised without touching code. A validator explains each mistake, and a walkthrough file proves that each role can be finished.
+- **Simulator:** both players side by side in one window, with live reload of the content files.
+- **Headless runner:** plays walkthroughs and key scripts without a window and writes screenshots, for tests and CI.
+- **Firmware:** a PlatformIO build for the Cardputer ADV whose build refuses to link flash-write, NVS and SD-format code. It has not run on hardware yet.
+
+This repository holds the engine, its tools and one neutral reference adventure, *The Two Keys* ([`content/example/`](content/example/)). Real adventures are written separately and are not part of this repository.
 
 ## Status
 
@@ -15,14 +27,39 @@ Early development (started 2026-12-10). Four states are kept apart: implemented,
 | Engine core: loader, rules, screens, in-game menu, typewriter, 6×10 font, saves | Yes (`engine/`) | 142 test cases. Torn-write, power-loss and verified-save tests. The mutation check (`engine/tests/mutation_check.py`) kills 33 of 34 mutants; one is equivalent. Size, nesting and count limits. A toml++ hardening corpus and a fuzz smoke test. A C++20 compile guard. No allocation per frame or key | Owner smoke test through the simulator (2026-12-10): typewriter, inventory, action menu and a typed-answer puzzle | Not started (SD durability, RAM, keyboard and legibility are [HW]) |
 | Headless runner (`tandem-headless`) | Yes (`platform/headless/`) | CLI tests; walkthrough on the example | n/a | n/a |
 | Desktop simulator (`tandem-sim`) | Yes (`platform/desktop/`) | Unit tests; dummy-video tests compare each view's pixels with its game; smoke runs | Owner smoke test on macOS (2026-12-10): launched, showed both views; typewriter, inventory, action menu and a typed answer worked. Not a full playthrough | n/a |
-| Content validator (`tandem-validate`) | Yes (`tools/validate/`) | 194 pytest tests, ruff, mypy --strict (Python 3.12–3.14, TOML 1.0) | n/a | n/a |
+| Content validator (`tandem-validate`) | Yes (`tools/validate/`) | 196 pytest tests, ruff, mypy --strict (TOML 1.0), on Python 3.12, 3.13 and 3.14 | n/a | n/a |
 | Cardputer firmware (`firmware/cardputer/`) | Yes: pinned PlatformIO build, app-only Launcher guest image | Byte-identical rebuilds (706,784 B; slot 0xB0000 of 0x200000). Image, slot-budget and symbol gates, each proven by a deliberately broken build that is rejected. Flash and SD-format writes refused at link time. Its own keyboard reader. 55 host test cases. Two independent firmware reviews ([round 2](docs/reviews/2026-12-10-round-2-firmware.md)) | Not started | Not started ([hardware validation plan](docs/hardware-validation-plan.md)) |
 
-To write and playtest content, see [docs/authoring.md](docs/authoring.md).
+A simulator run or a desktop test is evidence about the engine and the content, never about the device. CI runs the automated checks on every pull request; each job lists what it ran, and a skipped test fails it ([docs/development.md](docs/development.md)).
 
-## Build and test (macOS)
+## Quick start
 
-Requirements: CMake ≥ 3.20, a C++17 compiler (Apple clang), and SDL2 for the simulator. On the development Mac, SDL2 comes from Homebrew's `sdl2-compat` (2.32.74, on SDL3 3.4.20) [V, 2026-12-10]. Nothing else is needed on the desktop. Firmware builds use a pinned PlatformIO toolchain; see [firmware/cardputer/README.md](firmware/cardputer/README.md).
+On macOS with [Homebrew](https://brew.sh), or on Debian or Ubuntu (the packages are under [Build and test](#build-and-test)):
+
+```sh
+git clone https://github.com/skwid138/tandem.git
+cd tandem
+cmake -S . -B build
+cmake --build build -j
+build/platform/desktop/tandem-sim
+```
+
+The simulator opens the example adventure with both players side by side. Pick a role in each view (F1 and F2 switch between them; on a Mac keyboard, hold fn for the F-keys), press Enter for the actions, and Ctrl+Q to quit.
+
+Check that both roles of the example can be finished, without a window:
+
+```sh
+build/platform/headless/tandem-headless walkthrough --content content --adventure example
+```
+
+<a id="build-and-test-macos"></a>
+
+## Build and test
+
+Requirements: CMake 3.20 or newer, a C++17 compiler, SDL2 for the simulator, Python 3 and [uv](https://docs.astral.sh/uv/) for the content checks. Firmware builds use their own pinned PlatformIO toolchain ([firmware/cardputer/README.md](firmware/cardputer/README.md)); nothing else is needed on the desktop.
+
+- **macOS:** Xcode Command Line Tools (Apple clang), then `brew install cmake sdl2-compat uv`. On the development Mac, SDL2 is Homebrew's `sdl2-compat` (2.32.74, on SDL3 3.4.20) [V, 2026-12-10].
+- **Debian or Ubuntu:** `sudo apt-get install build-essential cmake libsdl2-dev python3`, and uv from [its installer](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```sh
 cmake -S . -B build
@@ -30,11 +67,53 @@ cmake --build build -j
 ctest --test-dir build --output-on-failure
 ```
 
-Set `-DTANDEM_BUILD_SIMULATOR=OFF` to build without SDL2. The content validation test needs `uv` and is skipped without it.
+- `-DTANDEM_BUILD_SIMULATOR=OFF` builds without SDL2.
+- Without `uv`, CMake prints `uv not found: the content validation test is not registered` and CTest runs without that test. CI treats a missing test as a failure; locally, check the CMake output.
+- macOS's `make` 3.81 judges file freshness to the second. An edit saved within a second of the previous build can be missed. If a result looks stale, build again from clean (`rm -rf build`); the engine's mutation script does this for every mutant.
 
-macOS's `make` 3.81 judges file freshness to the second. An edit saved within a second of the previous build can be missed. If a result looks stale, build again from clean (`rm -rf build`); the engine's mutation script does this for every mutant.
+CI runs these steps with GCC on Ubuntu 26.04 and with Apple clang on macOS 26, plus a sanitizer build, the firmware host tests and the validator on Python 3.12 to 3.14. [docs/development.md](docs/development.md) has each job's local commands and the exact check names.
 
-## Layout
+## Playing in the simulator
+
+![The Archivist reads a word in a botany book; the Gardener types it into the lock](docs/images/passing-a-clue.png)
+
+Each view is a separate device with its own saves. Game keys go to the active view, the one with the bright frame.
+
+| Key | Does |
+|---|---|
+| F1, F2 or a click | make the left or right view active |
+| Enter | open the actions; confirm |
+| 1–9 | pick that action (or role) |
+| Up and Down | move or scroll |
+| `i` | inventory |
+| Esc | back; on a scene, the in-game menu |
+| F5 | reload the active view's content files, keeping its progress |
+| F6 | start the active view's role over (discards its saved progress) |
+| F12 | save a 240 × 135 screenshot of each view to `out/` |
+| Ctrl+Q | quit |
+
+The game keys are provisional until the Cardputer keyboard is verified. Every option and control: [platform/desktop/README.md](platform/desktop/README.md).
+
+## Writing an adventure
+
+An adventure is a directory of TOML files: `adventure.toml` (title and roles), one file per role (scenes, items and actions) and an optional `walkthrough.toml`. The co-op comes from clues: the answer to one role's prompt appears in the other role's text.
+
+1. Copy `content/example/` to `private/adventures/<name>/` and change its `id` and `title`. `private/` is git-ignored, so personal adventures never reach Git.
+2. Check it: `uv run --project tools/validate tandem-validate --format text private/adventures/<name>`
+3. Play it: `build/platform/desktop/tandem-sim --content private/adventures --adventure <name> --saves private/saves`
+4. Lock in the solution with a walkthrough: `build/platform/headless/tandem-headless walkthrough --content private/adventures --adventure <name>`
+
+The step-by-step guide, including writing with an AI assistant and a playtest checklist, is [docs/authoring.md](docs/authoring.md). The format itself is [docs/content-format.md](docs/content-format.md).
+
+## How it fits together
+
+```text
+content/*.toml --> engine (portable C++17) --> 240 x 135 RGB565 frame
+                     ^ keys, tick(ms)              | presented by
+                     +---- platform backends: simulator, headless runner, firmware
+```
+
+The engine knows nothing about SDL, Arduino or the device. `tandem::Game` and three small interfaces (`Framebuffer`, `KeyEvent`, `Storage`) are the whole contract with a platform. Details: [docs/architecture.md](docs/architecture.md) and the decisions in [docs/adr/](docs/adr/).
 
 ```text
 engine/       portable engine: include/tandem (public contract), src, tests
@@ -43,27 +122,48 @@ firmware/     Cardputer firmware (PlatformIO)
 content/      example/: the reference adventure (neutral placeholder content)
 tools/        validate/: Python content validator
 third_party/  vendored, pinned single-header libraries (see PROVENANCE.md)
-docs/         architecture, content format, ADRs, research, hardware validation
+docs/         architecture, content format, development and CI, ADRs, research, hardware validation
 private/      git-ignored: personal content and assets (README only is tracked)
 ```
 
+## Firmware
+
+The Cardputer ADV firmware is a thin backend over the same engine: it presents the frame, reads the keyboard, and reads content and keeps saves on the SD card. It builds and passes its automated gates; **it has not been tested on a device**. Start with [firmware/cardputer/README.md](firmware/cardputer/README.md), then the [hardware validation plan](docs/hardware-validation-plan.md) and what a Launcher install needs ([docs/deployment.md](docs/deployment.md)). Building never touches a device; writing firmware to one is an owner action.
+
+## Roadmap
+
+The [open issues](https://github.com/skwid138/tandem/issues) are the roadmap. Under way:
+
+- [#1](https://github.com/skwid138/tandem/issues/1) Content error recovery: retry from the error screen
+- [#2](https://github.com/skwid138/tandem/issues/2) Multiple adventures: library selection and independent saves
+- [#3](https://github.com/skwid138/tandem/issues/3) Derived and multi-source clue references
+- [#4](https://github.com/skwid138/tandem/issues/4) Optional audio cues: research and a minimal prototype
+- [#5](https://github.com/skwid138/tandem/issues/5) Initial hardware validation, and [#7](https://github.com/skwid138/tandem/issues/7) deployment as a Launcher guest beside MeshCore
+
+## Contributing
+
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first: tests come first, commits follow Conventional Commits, and tracked content stays neutral. Report security issues privately, as [SECURITY.md](SECURITY.md) describes. AI agents working in this repository follow [CLAUDE.md](CLAUDE.md).
+
 ## Documentation
 
-- [docs/content-format.md](docs/content-format.md): how to write an adventure
 - [docs/authoring.md](docs/authoring.md): writing, validating, playing and playtesting, step by step
+- [docs/content-format.md](docs/content-format.md): the content format
+- [docs/architecture.md](docs/architecture.md): modules, contract and constraints
+- [docs/development.md](docs/development.md): CI, its check names, and running each check locally
 - [docs/deployment.md](docs/deployment.md): what the firmware must do as a Launcher guest
 - [docs/keyboard.md](docs/keyboard.md): the Cardputer ADV keyboard and the key mapping
 - [docs/reviews/](docs/reviews/): independent review records and their outcomes
-- [engine/font/PROVENANCE.md](engine/font/PROVENANCE.md): the bundled font (X.org misc-fixed 6×10, public domain)
-- [docs/architecture.md](docs/architecture.md): modules, contract and constraints
 - [docs/adr/](docs/adr/): decisions
+- [engine/font/PROVENANCE.md](engine/font/PROVENANCE.md): the bundled font (X.org misc-fixed 6×10, public domain)
 - [CONTEXT.md](CONTEXT.md): glossary
-- [CLAUDE.md](CLAUDE.md): working agreement for agents and humans
 
 ## Relationship to cardputer-lab
 
-[cardputer-lab](https://github.com/skwid138/cardputer-lab) is the owner's lab for firmware management, MeshCore and the Cardputer ecosystem. This game is standalone firmware. Running it beside MeshCore under Launcher is that lab's concern. This repository states what such a deployment needs ([ADR-0001](docs/adr/0001-separate-game-repository.md)).
+[cardputer-lab](https://github.com/skwid138/cardputer-lab) is the maintainer's lab for firmware management, MeshCore and the Cardputer ecosystem. This engine's firmware is standalone. Running it beside MeshCore under Launcher is that lab's concern. This repository states what such a deployment needs ([ADR-0001](docs/adr/0001-separate-game-repository.md)).
 
 ## License
 
-MIT, for the original code and the neutral example content ([LICENSE](LICENSE)). Vendored third-party code keeps its own license and attribution: toml++ and doctest (MIT, [third_party/PROVENANCE.md](third_party/PROVENANCE.md)) and the X.org misc-fixed 6×10 font (public domain, [engine/font/PROVENANCE.md](engine/font/PROVENANCE.md)).
+MIT, for the original code and the neutral example content ([LICENSE](LICENSE)). Third-party code keeps its own license and attribution:
+
+- Vendored: toml++ and doctest (MIT, [third_party/PROVENANCE.md](third_party/PROVENANCE.md)), and the X.org misc-fixed 6×10 font (public domain, [engine/font/PROVENANCE.md](engine/font/PROVENANCE.md)).
+- Not vendored: the simulator links the system's SDL2 (zlib license). The firmware build downloads its pinned PlatformIO platform, framework and libraries ([firmware/cardputer/platformio.ini](firmware/cardputer/platformio.ini)), each under its own license; none of them is in this repository.
