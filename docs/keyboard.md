@@ -111,7 +111,7 @@ Implemented in [`firmware/cardputer/src/key_translator.cpp`](../firmware/cardput
 
 ## What the keys do in the game
 
-The engine owns every binding (`engine/src/keys.cpp`, `main` at `6d97dfe`); the firmware only delivers the events above. Since review round 1 the engine accepts the bare keys printed with arrows and "esc", so nothing in play needs Fn [V, `keys.cpp`]:
+The engine owns every binding (`engine/src/keys.cpp`, at `7507adb`); the firmware only delivers the events above. Since review round 1 the engine accepts the bare keys printed with arrows and "esc", so nothing in play needs Fn [V, `keys.cpp`]:
 
 | Key on the Cardputer | Outside text entry | In text entry (a prompt) |
 |---|---|---|
@@ -120,10 +120,12 @@ The engine owns every binding (`engine/src/keys.cpp`, `main` at `6d97dfe`); the 
 | `;` and `.` (Fn: Up and Down) | move up and down; scroll | type `;` and `.` (Fn + them: Up, Down) |
 | `,` and `/` (Fn: Left and Right) | page up and page down | type `,` and `/` (Fn + them: page up, page down) |
 | `1`–`9` | pick that entry | type the digit |
-| Enter | confirm | try the answer |
+| Enter | confirm; on the error screen, try again | try the answer |
 | Backspace | back | erase a character |
 | `i` / `I` | inventory | type the letter |
 | any other printable key | nothing | types it |
+
+**Error screen** (content that doesn't load, a card the game can't reach): Enter tries again. The firmware remounts the SD card first, so a file fixed on a computer or a card put back is picked up without restarting. A failed attempt says "Still failing after 1 retry." (and counts on). `;` `.` scroll a long error. When the saves can't be read, Escape opens the menu (Continue, Restart this role). The footer says `Fix it, then Enter: try again  ;/.`, or `Enter: try again  Esc: menu  ;/.` for the saves.
 
 **In-game menu** (Escape from a scene or an ending): Restart this role, or Choose another role. Restart asks for confirmation ("Enter: start over  Esc: keep playing"); the device needs no reset key. The engine shows "Saving failed! Progress may be lost." in the footer if a save could not be written.
 

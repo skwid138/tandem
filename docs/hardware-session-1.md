@@ -457,6 +457,52 @@ The ROM's own data area near the top of SRAM1 is handed back to the heap once th
 - Save durability under power loss, many runs (plan stage 8).
 - **Audio** (placeholder, if audio lands): its validation steps go here. At least the heap and stack cost (I²S DMA buffers, any audio task's stack), CPU time against frame timing, behaviour at boot (no pop, nothing loud), volume and mute, and that the ES8311 codec at I²C 0x18 doesn't disturb the keyboard on the same bus.
 
+## Later stage: error recovery with Enter (#1)
+
+Not one of session 1's stages above. Run it after stage 9, or in a later session, with a build that includes #1: the engine's error screen then says `Fix it, then Enter: try again  ;/.`. Expectations, failure signs and recovery are in [plan stage 5c](hardware-validation-plan.md#stage-5c-error-recovery-with-enter-cardputer-1).
+
+**Approval:** this stage writes the card on the Mac (it breaks a content file and restores it) and runs the device. It also pulls and reinserts the card **while the device runs, on purpose**: the one exception to "cables and card only with USB unplugged".
+
+1. Play a few actions in one role. Unplug USB and put the card into the Mac. Record the saves, then break the content:
+
+   ```sh
+   CARD=/Volumes/TANDEM
+   shasum -a 256 "$CARD"/tandem/saves/example/slot*/*.sav > "$EV/saves-before-break.sha256"
+   cat "$EV/saves-before-break.sha256"
+   /usr/bin/sed -i '' 's/^format = 1$/format = 2/' "$CARD/tandem/adventures/example/adventure.toml"
+   grep -n '^format' "$CARD/tandem/adventures/example/adventure.toml"
+   diskutil eject "$CARD"
+   ```
+
+   **Expect:** at least one digest per slot file, and `5:format = 2`. `/usr/bin/sed` is macOS's own: GNU sed's `-i` takes its argument differently.
+
+2. Card into the device, connect USB, start the monitor (stage 5). **Expect** the engine's error screen naming `adventure.toml` and `format`. Press Enter: **expect** "Still failing after 1 retry." Pull the card and press Enter: **expect** "Can't reach the adventure's files: the card or folder that holds them isn't available."
+
+3. Fix the file on the Mac:
+
+   ```sh
+   CARD=/Volumes/TANDEM
+   /bin/cp -X "$REPO/content/example/adventure.toml" "$CARD/tandem/adventures/example/adventure.toml"
+   diff "$REPO/content/example/adventure.toml" "$CARD/tandem/adventures/example/adventure.toml" && echo FIXED
+   diskutil eject "$CARD"
+   ```
+
+   Put the card back into the running device and press Enter. **Expect** the role at its saved scene, with its items. Don't act: unplug USB.
+
+4. Back on the Mac, the saves must be exactly as before:
+
+   ```sh
+   CARD=/Volumes/TANDEM
+   shasum -a 256 -c "$EV/saves-before-break.sha256"
+   diskutil eject "$CARD"
+   ```
+
+   **Expect** `OK` for every file. A changed digest means the retry wrote a save: stop and report.
+
+5. A card pulled mid-game: card in, connect USB, continue the role. Pull the card and make a state change. **Expect** "Saving failed! Progress may be lost." Put the card back and make another state change. **Expect** no "Saving failed" this time.
+
+6. Quit the monitor and summarise the logs as in stage 9. Each Enter gives an `ev=slow` line: `key_us` is the remount plus the reload. Record them.
+
 ## Sources
 
 Read 2026-12-10.

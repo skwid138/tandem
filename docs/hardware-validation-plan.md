@@ -83,10 +83,10 @@ Edit files **on the test card only**, never in the repository:
   ```
 
   `k1` nests to the cap with a long float (the deepest parse path); `k2` goes one level past it. With `cardputer-diag`: **expect** `screen error` naming the nesting depth, no reboot, and `after load stack min free` of at least about 3 KB. Record the figure.
-- **Size limits:** pad `adventure.toml` with comment lines past 8,192 bytes, and separately a role file past 24,576 bytes. With `cardputer`: **expect** the engine's error screen naming the file and the limit, and "Fix the content files, then restart." No reboot.
+- **Size limits:** pad `adventure.toml` with comment lines past 8,192 bytes, and separately a role file past 24,576 bytes. With `cardputer`: **expect** the engine's error screen naming the file and the limit, and the footer `Fix it, then Enter: try again  ;/.`. No reboot.
 - **Missing content:** remove `adventure.toml`: **expect** the adapter's "Adventure missing" screen; any key retries. Remove the card: "No SD card".
 - **Restore** the card from `content/example/` afterwards.
-- **Note:** after a content error, "restart" means switching off and on. Under Launcher that returns to Launcher first.
+- **Note:** after a content error, Enter on the error screen tries again: the firmware remounts the card, then the engine reads it again. A file fixed on a computer needs no restart (stage 5c).
 
 ### Stage 5: play (`cardputer`)
 
@@ -95,7 +95,7 @@ Edit files **on the test card only**, never in the repository:
   - **Restart:** choose it; **expect** "Enter: start over  Esc: keep playing"; Enter starts the role over, Escape keeps the progress.
   - **Choose another role:** **expect** the role selection; the other role starts from its own save or fresh.
 - **Saves:** switch off mid-role and on again; **expect** the role to resume where it was. On a computer, the card holds `/tandem/saves/example/slot0/<role>.sav` and `slot1/`, created by the firmware on a card that had only the content.
-- **Card pulled mid-game:** pull the card, take an action that saves, put the card back, take another action. **Expect** "Saving failed! Progress may be lost." in the footer while the card is out, and no crash or reboot. Whether saving works again after the card is back is not known [?]: record it. If not, switch off and on.
+- **Card pulled mid-game:** pull the card, take an action that saves, put the card back, take another action. **Expect** "Saving failed! Progress may be lost." in the footer while the card is out, and no crash or reboot. With the card back, the next action saves again: the firmware remounts the card once before that save [HW] (stage 5c checks it in detail).
 - **Failure:** keys that do nothing, the menu not opening without Fn, a restart that doesn't take after a power cycle, "Saving failed! Progress may be lost." with the card in, any file written outside `/tandem/`.
 
 ### Stage 5b: power (`cardputer`)
@@ -104,6 +104,34 @@ Edit files **on the test card only**, never in the repository:
 - **USB unplugged during play:** with USB connected, unplug it mid-game. **Expect** the game to keep running (a reboot on USB disconnect has been reported for other firmware on this board [S, cardputer-lab]).
 - **Low battery:** play until the battery is nearly flat. **Expect** either normal play or, after a brownout reset, "The game restarted after low power (brownout). Press any key to continue", never a reboot loop. Charge, then press a key.
 - **Key held at start:** start the game (from Launcher in stage 7, or by switching on) while holding Enter, and separately while releasing it during the start. **Expect** the keyboard to work normally afterwards: no stuck key, no dead keyboard.
+
+### Stage 5c: error recovery with Enter (`cardputer`, #1)
+
+The engine's error screen tries again on Enter, after the firmware remounts the card (firmware README, "SD card"). Needs a build that includes #1. The exact commands are in [docs/hardware-session-1.md](hardware-session-1.md#later-stage-error-recovery-with-enter-1).
+
+- **Do, a broken file:**
+  1. Play a few actions in a role, then switch off.
+  2. On a computer, record the SHA-256 of `/tandem/saves/example/slot*/<role>.sav`.
+  3. Break the content: set `format = 2` in `adventure.toml`, or break a line of the role's file.
+  4. Card in, switch on.
+  5. **Expect** the engine's error screen naming the file (and the line) with the footer `Fix it, then Enter: try again  ;/.`.
+  6. Press Enter without fixing anything. **Expect** "Still failing after 1 retry."
+  7. Pull the card and press Enter. **Expect** "Can't reach the adventure's files: the card or folder that holds them isn't available."
+  8. Fix the file on the computer, put the card back, press Enter. **Expect** the role to resume at its saved scene, with its items.
+  9. Switch off without acting, and check on the computer that the save files' SHA-256 values are unchanged.
+- **Do, a card pulled mid-game:**
+  1. Pull the card and make a state change. **Expect** "Saving failed! Progress may be lost."
+  2. Put the card back and make another state change. **Expect** no "Saving failed": one refresh, then a successful save. On the computer, the role's newer slot holds the latest state.
+- **Saves that can't be read:** if the engine ever shows "Save file ... can't be read", its footer is `Enter: try again  Esc: menu  ;/.`, and Escape opens the menu. There is no reliable way to cause it on purpose: record it if it happens [HW].
+- **Record:** the `ev=slow` status lines for each Enter (`key_us` is the remount plus the reload). Also record which error appears when the card is pulled *without* an Enter, for example while choosing another role. A stale FatFs mount must read as Failed, never Missing: a Missing save would start the role over [HW].
+- **Failure:**
+  - Enter does nothing;
+  - a reboot, or a return to Launcher;
+  - "Can't reach ..." with the card in;
+  - a fresh start of the role after the fix;
+  - changed save hashes;
+  - "Saving failed!" after the card is back.
+- **Recovery:** switch off and on. Restore the content from `content/example/`, and the saves from the copies taken on the computer.
 
 ### Stage 6: with the Cap fitted (repeat stages 1–3 and 5)
 
