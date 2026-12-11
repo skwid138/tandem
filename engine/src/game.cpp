@@ -124,6 +124,15 @@ constexpr std::string_view kSavesUnavailable =
 constexpr std::string_view kSavesDamaged = "The card or folder holding the saves has a problem: ";
 constexpr std::string_view kSavesDamagedEnd =
     " can't be read or written, so this role can't start over. Check it on a computer.";
+// A restart that wasn't done (SaveSlots::restart): "Couldn't start over: "
+// and the file it couldn't clear, then what the slots hold now.
+constexpr std::string_view kRestartFailed = "Couldn't start over: ";
+constexpr std::string_view kRestartFailedEnd = " can't be read or written.";
+constexpr std::string_view kRestartAsItWas = " Your progress is as it was.";
+constexpr std::string_view kRestartKeptUnknown =
+    " The newest save that could be read is unchanged, but what this file holds now is unknown.";
+constexpr std::string_view kRestartKept = " The save that can still be read is unchanged.";
+constexpr std::string_view kRestartFreshLeft = " The other save file now holds the fresh start.";
 
 // Enough rows for typical screens; a longer one grows the vector once.
 constexpr std::size_t kReservedLines = 128;
@@ -511,7 +520,10 @@ struct Game::Impl {
 
   // Starts the role over only if the fresh state is saved: otherwise the
   // old progress would come back after a restart, so nothing changes and the
-  // screen says so (review round 1, T3).
+  // screen says so (review round 1, T3). Every confirmed restart is the
+  // player's consent to lose this role's progress on this card, whatever
+  // the slots hold, so it writes over them even after a change or a read
+  // that failed (SaveSlots::restart, review round 5, P3).
   bool resetProgress() {
     dirty = true;
     if (chosenRole.empty()) {
@@ -519,10 +531,18 @@ struct Game::Impl {
     }
     if (roleLoaded) {
       const RoleState fresh = freshState(role);
-      if (!savesReachable() || !slots.reset(toPortable(role, fresh))) {
-        savesStale = true;  // a write failed: refresh before the next one
-        notice = kResetFailed;
+      if (!savesReachable()) {
+        savesStale = true;
+        notice = kResetFailed;  // nothing was written
         showMessage(notice, scene().title, ScreenId::Scene, false);
+        return false;
+      }
+      const SaveSlots::Restarted restarted = slots.restart(toPortable(role, fresh));
+      if (!restarted.done) {
+        savesStale = true;  // a write failed: refresh before the next one
+        restartText = std::string(kRestartFailed) + slots.unreadablePath() + std::string(kRestartFailedEnd) +
+                      std::string(restartTail(restarted, kRestartAsItWas));
+        showMessage(restartText, scene().title, ScreenId::Scene, false);
         return false;
       }
       state = fresh;
@@ -537,8 +557,6 @@ struct Game::Impl {
     // where they are, and forget the kept progress; the role then starts
     // fresh once its content loads.
     const int index = adventureLoaded ? adventure.findRole(chosenRole) : -1;
-    bool done = false;
-    bool unreadable = false;
     // A restart from here reads and writes the slots: a card put back since
     // the error was shown must be remounted first, or it reads as damaged.
     if (index >= 0 && !saves.refresh()) {
@@ -546,35 +564,49 @@ struct Game::Impl {
       showError();
       return false;
     }
+    SaveSlots::Restarted restarted;
     if (index >= 0) {
       const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
       if (!slots.isFor(adventure.id, info.id)) {
         PortableState ignored;
-        unreadable = slots.open(adventure.id, info.id, ignored) == SaveSlots::Found::Unavailable;
+        slots.open(adventure.id, info.id, ignored);  // only to aim the slots at this role
       }
       PortableState fresh;
       fresh.scene = info.start;
-      // A reset is always the player's own request (F6, or the menu's
-      // confirmed Restart), so it may write over slots that couldn't be read.
-      done = slots.resetDespiteUnreadable(fresh);
+      restarted = slots.restart(fresh);
     }
-    if (done) {
+    if (restarted.done) {
       carried.reset();
     }
-    if (done && savesError) {
+    if (restarted.done && savesError) {
       startRole(index);  // only the saves were in the way
       return true;
     }
-    if (unreadable && !done) {
-      showSavesError(std::string(kSavesDamaged) + slots.unreadablePath() + std::string(kSavesDamagedEnd));
+    if (index >= 0 && !restarted.done && savesError) {
+      showSavesError(std::string(kSavesDamaged) + slots.unreadablePath() + std::string(kSavesDamagedEnd) +
+                     std::string(restartTail(restarted, kRestartKept)));
       return false;
     }
-    errorNotice = done ? kResetPending : index >= 0 ? kResetFailed : kResetUnreachable;
+    if (index >= 0 && !restarted.done) {
+      restartText = std::string(kRestartFailed) + slots.unreadablePath() + std::string(kRestartFailedEnd) +
+                    std::string(restartTail(restarted, kRestartAsItWas));
+    }
+    errorNotice = restarted.done ? kResetPending : index >= 0 ? std::string_view(restartText) : kResetUnreachable;
     if (screen == ScreenId::Error || screen == ScreenId::Menu) {
       screen = ScreenId::Error;  // the menu's Restart comes back here
       rebuild();
     }
-    return done;
+    return restarted.done;
+  }
+
+  // What a restart that wasn't done leaves on the card, said truthfully:
+  // `kept` when the newest readable record is untouched and still the one
+  // that loads.
+  static std::string_view restartTail(const SaveSlots::Restarted& r, std::string_view kept) {
+    if (r.kept) {
+      return r.unknown ? kRestartKeptUnknown : kept;
+    }
+    return r.freshLeft ? kRestartFreshLeft : std::string_view();
   }
 
   // The saves error's "Play from the last readable save", confirmed: the
@@ -1531,6 +1563,8 @@ struct Game::Impl {
   std::string retryNotice;
   // Text for a message screen that isn't content (a refused reset).
   std::string_view notice;
+  // What a restart that wasn't done says (resetProgress).
+  std::string restartText;
   // The message after a reload that dropped progress (tellProgressDropped).
   std::string droppedText;
 

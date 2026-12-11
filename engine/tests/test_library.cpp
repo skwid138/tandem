@@ -724,6 +724,27 @@ TEST_CASE("a reset writes nothing from a duplicate's error or from the library s
   CHECK(saves.files == before);
 }
 
+TEST_CASE("a restart from another adventure's error writes that adventure's slots, never the last one's") {
+  // The slots were last opened for mini's role; the restart must aim them
+  // at the adventure on the error screen before writing.
+  MemoryStorage s = twoAdventures();
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  type(g, "2");
+  type(g, "1");
+  REQUIRE(chooseAction(g, "Take the lamp"));  // mini/slot0/solo.sav
+  const std::string mini = saves.files["mini/slot0/solo.sav"];
+  menuPick(g, "Choose another adventure");
+  s.files["example/archivist.toml"] = "[";
+  type(g, "1");  // the example
+  type(g, "1");  // the archivist: its role file is broken
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.resetProgress());
+  CHECK(saves.files["mini/slot0/solo.sav"] == mini);
+  CHECK(saves.files.count("mini/slot1/solo.sav") == 0);
+  CHECK(saves.files.count("example/slot0/archivist.sav") == 1);
+}
+
 TEST_CASE("the library's error screen remounts the card before listing again") {
   MemoryStorage backing;
   addAdventure(backing, "mini", "mini", "Mini");

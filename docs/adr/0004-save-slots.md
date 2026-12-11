@@ -46,14 +46,14 @@ The decision stands. This section records how it was confirmed, what the impleme
 - **Naming.** No `<role>.N.sav` scheme was ever implemented. A firmware host test for path joining used `archivist.0.sav` as an arbitrary sample string; it is aligned with the real layout in [#5](https://github.com/skwid138/tandem/issues/5).
 - **Why two directories.** In one directory, both slots' directory entries would very likely sit in the same 512-byte directory sector. A torn write of that sector could then damage both entries at once (embedded research, `docs/research/embedded-platform.md`, "Power-loss failure modes").
 - **Saving** (`SaveSlots::save`):
-  1. Read both slots again: the newest must still hold exactly the record last loaded or saved, and the other an older record, nothing of this role, or the game's own save that didn't verify (review round 4, R2). Otherwise write nothing.
+  1. Read both slots again: the newest must still hold exactly the record last loaded or saved, and the other an older record, nothing of this role, or the game's own save that didn't verify (review round 4, R2; since round 5, any of its writes since the slots were opened or a save verified, in the slot about to be written). Otherwise write nothing.
   2. Overwrite the slot that doesn't hold the newest valid record, with the sequence number one higher.
   3. Read that slot back, decode it, and compare the sequence, scene, flags and items with what was saved.
   4. Only then does that slot become the newest.
 
   A record over the size limit, or a sequence at its maximum, is never written.
-- **Resetting** (`SaveSlots::reset`): writes the fresh state twice, once to each slot in turn. The first verified write decides the result: both slots could be read, so their sequences are known, and the fresh state outranks the old progress. The second clears older progress from the other slot; if it fails, that slot keeps a lower-numbered record, and the next save goes there.
-- **Restarting over unreadable slots** (`SaveSlots::resetDespiteUnreadable`, the explicit override from the unreadable-saves error): a slot that couldn't be read may hold any sequence, so no sequence is sure to outrank it. The override writes the fresh state to both slots, numbered 1 and 2 as a first start would, then reads both back. It is done only if each slot holds the fresh state or no record at all (a torn write): then nothing old is left to come back. Otherwise it reports failure, the slots stay closed, and the error names the file (review round 4, [R3](#a-restart-over-unreadable-slots-leaves-nothing-old-r3)).
+- **Resetting** (`SaveSlots::reset`): writes the fresh state twice, once to each slot in turn. The first verified write decides the result. The second clears older progress from the other slot; if it fails, that slot keeps a lower-numbered record, and the next save goes there. `SaveSlots::resetDespiteUnreadable` is the explicit override from the unreadable-saves error: it writes both slots, and both writes must verify. (Superseded 2026-12-10, review round 4, [R3](#a-restart-over-unreadable-slots-leaves-nothing-old-r3): the override then needed each slot to hold the fresh state or no record. Superseded again 2026-12-11, review round 5: both are one `SaveSlots::restart`, next.)
+- **Restarting** (`SaveSlots::restart`, review round 5, [P3](#every-confirmed-restart-writes-over-what-the-slots-hold-p3-p5)): every confirmed "Restart this role", from a scene or from an error, is the player's consent to lose this role's progress on this card, whatever the slots hold. It reads both slots afresh. The newest record that can be read is written last, numbered two above itself; the other slot first gets the fresh state numbered one above it. Once that slot reads back as written, the newest is overwritten too, and the restart is done even if that last write fails: the fresh state outranks everything left, as after an ordinary save. With nothing readable, the slot that couldn't be read goes first, both are written (numbered 1 and 2), and the restart is done only if each holds the fresh state, or no record after a write that said it landed, and at least one holds the fresh state. On failure it stops at the first slot it couldn't clear, names it, and the screen says what is left.
 - **`Storage::write` is durable** (`engine/include/tandem/storage.hpp`). On the device, `SdStorage::write` checks `write`, `fsync` and `close`. On the desktop, `HostStorage` fsyncs the file and its directory.
 
 ### Filesystem facts this relies on
@@ -106,9 +106,9 @@ The slot layout itself is unchanged.
 
 A slot whose read *fails* (an I/O error, as opposed to bytes that don't decode) may still hold the newest progress.
 - **With no other valid slot:** the role no longer starts fresh. Starting fresh would overwrite both slots within two saves. Instead the game shows an error naming the file, and waits for a retry. Refreshing the storage first (`Storage::refresh()`, which may remount the card) lets a re-inserted card recover.
-- **While the slots are unavailable:** `SaveSlots` loads nothing and refuses `save()` and `reset()`.
-- **Explicit override:** the player can choose "Restart this role" (with its confirmation) from that error. It writes the fresh state to both slots and reads them back. It is done only when neither slot holds anything old; otherwise the error says the card itself has a problem and names the file (amended in review round 4, R3).
-- **Beside a valid slot** (amended in review round 4, R1): the role is held as well, because the failing slot may hold the newest progress. The same error offers "Play from the last readable save", which, after a confirmation naming the file, plays on from the valid slot and lets the next save replace the one that can't be read.
+- **While the slots are unavailable:** `SaveSlots` refuses `save()` and `reset()`. (Since review round 4 it also loads nothing; since round 5 there is no `reset()`, and only a confirmed restart writes.)
+- **Explicit override:** the player can choose "Restart this role" (with its confirmation) from that error. It writes the fresh state to both slots, and both writes must verify, or the error says the card itself has a problem. (Superseded 2026-12-10, review round 4, R3: done only when neither slot holds anything old. Superseded again 2026-12-11, review round 5, U1 and P4: the readable newest is written last, and a slot that shows no record counts only if its write said it landed; see [Restarting](#what-is-implemented-v).)
+- **Beside a valid slot,** a failing slot is ignored as before. At most the one save it may hold is at risk, and refusing would lock the player out over one bad file. (Superseded 2026-12-10, review round 4, [R1](#a-slot-that-cant-be-read-holds-the-role-even-beside-a-valid-one-r1): the role is held as well, and the error offers to play on from the valid slot.)
 - **After a failed save,** the next save attempt refreshes the saves storage once first. That covers a card pulled and re-inserted mid-game, without any loop or timer.
 - **Proven as logic only:** host tests and a targeted mutation check (`engine/tests/test_recovery.cpp`, `mutation_check.py`). Whether a stale FatFs mount reports a failed read rather than a missing file is [HW].
 
@@ -124,6 +124,7 @@ The model test (`engine/tests/test_save_model.cpp`) plays random sequences of sa
 - **Now:** the override writes both slots, reads both back, and reports success only if each holds the fresh state or no record at all. The special sequence is gone. A slot that still can't be read, or still holds a record of the role, means not done: the slots stay closed, and the error names that file. A slot that never reads, even rewritten, therefore can't be restarted over; the error tells the player to check the card on a computer.
 - **Both slots are written even if the first write fails:** the player has agreed to lose what they hold, and each slot cleared is one less old record.
 - **The ordinary reset is unchanged:** both slots were read, so the first verified write decides.
+- (Superseded 2026-12-11, review round 5: both are one restart, which writes the readable newest last; see [Restarting](#what-is-implemented-v).)
 
 ### A slot that can't be read holds the role, even beside a valid one (R1)
 
@@ -141,7 +142,7 @@ The model test (`engine/tests/test_save_model.cpp`) plays random sequences of sa
   - the newest slot still holds exactly the remembered record (that is what tells this card from another), or, when no record is known, neither slot holds one of this role;
   - the other slot holds no record of this role that isn't older, except one of the game's own writes since the slots were opened or a save verified (a write that failed may still have landed). Only writes actually issued to storage count. Beyond the last eight the oldest are forgotten, which can only refuse a save, never allow one;
   - no slot's read fails. The slot the player agreed to replace (R1) isn't checked at all, until a save replaces it (round 5, U4). That the game read a slot when it opened them, or wrote it since, is no proof: another copy of the game may have saved there in the meantime. (The first version accepted those; the model test found the counterexample, below.) A slot that stays unreadable couldn't verify a save anyway.
-- **Otherwise nothing is written,** and the save fails with `Failure::Changed` (or `Storage`, when a read failed). The footer says the save failed; leaving the role asks first, saying "its save files have changed since this role loaded them". The ways out are the existing ones: leave without it, then choose the role again, which loads what the slots now hold; Restart this role; or switching the device off and on.
+- **Otherwise nothing is written,** and the save fails with `Failure::Changed` (or `Storage`, when a read failed). The footer says the save failed; leaving the role asks first, saying "its save files have changed since this role loaded them". The ways out are the existing ones: leave without it, then choose the role again, which loads what the slots now hold; Restart this role; or switching the device off and on. (Restart was itself refused as a change until review round 5, P3, which left a fixed-role build only the power switch.)
 - **Cost:** two extra small reads per save, and saves come one per state change.
 - **A reload that keeps the progress in memory never reopens the slots** (since R4, below), so it can't take its bearings from a changed card and then write the progress in memory over it.
 - **Found by the model test** (`engine/tests/test_save_model.cpp`, seed 15): another copy of the game saved a newer record into the other slot; this game refused to save over it (`Changed`), then that slot stopped reading, and the next save wrote over it because the slot had read fine at open. Regression test: "a newer save from another copy of the game, then unreadable, is never written over".
@@ -153,4 +154,27 @@ The model test (`engine/tests/test_save_model.cpp`) plays random sequences of sa
 - **Decision (the owner's): strong isolation.** Progress belongs to one (adventure id, role id) and is never migrated automatically. Ordinary edits under the same ids keep it, as before.
 - **Now:** a reload that finds the slots aren't open for the adventure's id starts the role as if it had just been chosen, from the new id's own saves or fresh; the progress stays on the card under the old id. Progress that couldn't be saved is dropped, and the player is told ("Progress that couldn't be saved was dropped: this adventure's id has changed, …"). No save is attempted under the old id first: a retry never writes, and saves were already failing.
 - **Consequences:** the progress held in memory always belongs to the slots that are open, so a reload that keeps it never reopens them (see R2), and nothing can be saved across ids. There is no migration feature.
+
+## Amendments (2026-12-11, review round 5)
+
+Two more independent reviews of the round-4 fixes (at `7401645`), one on persistence and one on the player's view, each with reproducing probes. The two-slot scheme stands.
+
+### Every confirmed restart writes over what the slots hold (P3, P5)
+
+- **Before:** an in-game Restart was an ordinary reset, refused like a save when the slots had changed or a read had failed. The way out of `Changed` that R2 promised didn't exist, and a fixed-role build without the library had only the power switch. A Restart whose first write landed but reported failure said "Your progress is as it was", yet the next start loaded the fresh state.
+- **Now:** every confirmed Restart, from a scene or from an error, is consent to lose this role's progress on this card, whatever the slots hold, and goes through one `SaveSlots::restart` (see [Restarting](#what-is-implemented-v)). A slot that reads back as the very record written counts, even if its write reported failure: the player has already agreed to lose what it held, and the worst a lost write can do is the fresh start the player asked for.
+- **The ordinary case stays truthful:** with both slots readable, the restart writes the older slot first and the newest last, numbered above it, which is what the old reset did.
+
+### The readable newest record is written last (U1)
+
+- **Before:** a restart over unreadable saves wrote the fresh state over the readable slot first, then failed on the unreadable one, and said the role couldn't start over; "Play from the last readable save" then played the fresh state.
+- **Now:** the newest record that can be read is written last. A restart that fails leaves it untouched, still offered, and the screen says so ("The save that can still be read is unchanged"). If the failing slot couldn't even be read back, it says that too, rather than claiming nothing changed. With nothing readable, a restart that fills one slot before failing on the other says the other file now holds the fresh start.
+
+### Cleared means the write said it landed (P4, U8)
+
+- A slot that reads back with no record counts as cleared only if its write returned true: a read can be wrong, and the old record may still be there. Beside a readable newest record, only the fresh state itself will do before that record is touched. A restart is done only if at least one slot holds the fresh state.
+
+### Found by the model test
+
+- **Seed 127:** with no record known, a restart wrote slot 0 (sequence 1), and its write to slot 1 (sequence 2) landed but couldn't be read back. The next save went to slot 0, numbered 1, and verified, while slot 1's fresh start outranked it. The game's own unverified writes are now accepted only in the slot a save is about to replace. Regression test: "a fresh start a failed restart left in the other slot is never left to outrank a later save".
 

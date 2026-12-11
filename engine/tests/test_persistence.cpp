@@ -327,8 +327,8 @@ TEST_CASE("a reset that can't be saved is refused: nothing changes, and the scre
   CHECK(stateOf(g) == before);
   CHECK(g.snapshot().screen == "message");
   g.tick(1000000);
-  CHECK(flatText(g).find("Couldn't start over: the saves couldn't be changed. Your progress is as it was.") !=
-        std::string::npos);
+  CHECK(flatText(g).find("Couldn't start over: example/slot0/archivist.sav can't be read or written. Your progress is "
+                         "as it was.") != std::string::npos);
   press(g, Key::Enter);
   CHECK(g.snapshot().screen == "scene");
   CHECK(g.snapshot().sceneId == "stacks");

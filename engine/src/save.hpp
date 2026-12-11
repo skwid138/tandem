@@ -122,25 +122,40 @@ class SaveSlots {
   // Consent); otherwise nothing is written (Failure::Storage).
   bool save(const PortableState& state);
 
-  // Discards progress: writes `fresh` to both slots, one after the other, so
-  // no slot holds the old progress afterwards. A tear in either write leaves
-  // a valid record (the old progress or the fresh state). Returns true once
-  // the fresh state is the newest verified record: then the old progress
-  // can't return, even if the second write failed, because both slots were
-  // read and their sequences are known. Like save(), writes nothing and
-  // returns false after Found::Unavailable, or if the slots have changed.
-  bool reset(const PortableState& fresh);
-
-  // reset(), except that after Found::Unavailable it writes over the slots
-  // that couldn't be read. Only for the player's own, confirmed choice to
-  // start over: without it, a card with a damaged save file would lock the
-  // role out for good. Such a slot may hold any sequence, so the fresh state
-  // can't simply outrank it: the call writes both slots, reads both back,
-  // and returns true only if each holds the fresh state or no record at all.
-  // Then nothing old is left to come back. Otherwise it returns false, the
-  // slots stay closed, and unreadablePath() names the first slot that still
-  // can't be read or still holds old progress.
-  bool resetDespiteUnreadable(const PortableState& fresh);
+  // The player's confirmed "Restart this role": consent to discard this
+  // role's progress on this card, whatever the slots hold (review round 5,
+  // P3). So it reads both slots afresh rather than checking them against
+  // what this game knows, and works in any state: slots that are closed,
+  // changed, or that refused a read before a save.
+  //
+  // The newest record that can be read, if any, is written last (U1), so a
+  // restart that fails leaves it untouched: the other slot first gets the
+  // fresh state, numbered above it, and only once that reads back as
+  // written is the newest overwritten too. From then on the fresh state
+  // outranks everything left, as in an ordinary save, so the restart is
+  // done even if that last write fails. With no readable record, the slot
+  // that couldn't be read goes first, and the restart is done only when
+  // each slot holds the fresh state, or (if its write returned true, P4) no
+  // record at all, and at least one holds the fresh state (U8).
+  //
+  // A slot counts as holding the fresh state if it reads back as the very
+  // record written, even if the write reported failure (P5): the player has
+  // already agreed to lose what it held. On failure it stops at the first
+  // slot it couldn't clear, which unreadablePath() then names; the slots'
+  // bookkeeping is left as it was, apart from remembering the writes.
+  struct Restarted {
+    bool done = false;
+    // Not done, and the newest record that could be read was there and is
+    // untouched (it was never written).
+    bool kept = false;
+    // Not done, and the slot named by unreadablePath() couldn't be read
+    // back, or now holds a record that may load in place of the kept one.
+    bool unknown = false;
+    // Not done, and with no readable record to keep, the other slot now
+    // holds the fresh state.
+    bool freshLeft = false;
+  };
+  Restarted restart(const PortableState& fresh);
 
   // True if open() was last called for this adventure and role and could
   // read the slots; false after Found::Unavailable, so a caller opens them
@@ -148,10 +163,10 @@ class SaveSlots {
   bool isFor(const std::string& adventureId, const std::string& roleId) const;
 
   // The first slot path the last open() couldn't read, or "". After a
-  // resetDespiteUnreadable() that failed, the first slot it couldn't clear.
+  // restart() that wasn't done, the slot it couldn't clear.
   const std::string& unreadablePath() const { return unreadablePath_; }
 
-  // Why the last save() (or reset()) failed, so a screen can say so without
+  // Why the last save() failed, so a screen can say so without
   // blaming the card for the content.
   enum class Failure : std::uint8_t {
     None,

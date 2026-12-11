@@ -372,6 +372,7 @@ bool SaveSlots::save(const PortableState& state) {
 // must be exactly the one known: that is what tells this card from another.
 // Two reads per save, and saves come one per state change.
 bool SaveSlots::unchanged() {
+  const int target = newestSlot_ < 0 ? 0 : 1 - newestSlot_;  // as save() picks it
   for (int slot = 0; slot < 2; ++slot) {
     // The slot the player agreed to replace, whatever it holds or reads as
     // by now: a flaky slot that reads again must not undo the agreement
@@ -405,8 +406,12 @@ bool SaveSlots::unchanged() {
     if (record.sequence < newestSequence_) {
       continue;  // older than the newest record (with none known, nothing is)
     }
-    if (isOwnWrite(data.data)) {
-      continue;  // this game's own save, which didn't verify
+    // This game's own write that didn't verify, in the slot this save
+    // replaces. Anywhere else it would stay, and might outrank this save:
+    // with no record known, a restart that failed part-way can leave its
+    // fresh state numbered 2 in slot 1 (found by the model test).
+    if (slot == target && isOwnWrite(data.data)) {
+      continue;
     }
     lastFailure_ = Failure::Changed;
     return false;
@@ -431,79 +436,89 @@ bool SaveSlots::isOwnWrite(const std::string& bytes) const {
   return false;
 }
 
-bool SaveSlots::reset(const PortableState& fresh) {
-  // Once the first write is verified, the fresh state is the newest record
-  // and the old progress can't come back, so that write decides the result.
-  // The second clears the old progress from the other slot as well; if it
-  // fails, that slot keeps an older, lower-numbered record, and the next save
-  // goes there.
-  if (!save(fresh)) {
-    return false;
+SaveSlots::Restarted SaveSlots::restart(const PortableState& fresh) {
+  Restarted result;
+  // What the slots hold now; the player agreed to lose all of it.
+  ReadResult held[2];
+  SaveRecord there[2];
+  bool valid[2] = {false, false};
+  int keep = -1;  // the newest record that can be read: written last (U1)
+  for (int slot = 0; slot < 2; ++slot) {
+    held[slot] = storage_.read(slotPath(adventureId_, roleId_, slot), kMaxSaveRecordBytes);
+    valid[slot] = held[slot].ok() && decodeSaveRecord(held[slot].data, adventureId_, roleId_, there[slot]);
+    if (valid[slot] && (keep < 0 || there[slot].sequence > there[keep].sequence)) {
+      keep = slot;
+    }
   }
-  save(fresh);
-  return true;
-}
-
-bool SaveSlots::resetDespiteUnreadable(const PortableState& fresh) {
-  if (usable_) {
-    return reset(fresh);
+  // A crafted record at the largest sequences leaves no room to number the
+  // fresh state above it: replace it like any other old progress.
+  if (keep >= 0 && there[keep].sequence > kMaxSequence - 2) {
+    keep = -1;
   }
-  // Found::Unavailable, and the player confirmed starting over. A slot that
-  // couldn't be read may hold progress with any sequence, so no sequence the
-  // fresh state could take is sure to outrank it, should it ever read again
-  // (review round 4, R3). So the restart is done only once neither slot
-  // holds anything old: both are written, then read back, and each must hold
-  // the fresh state just written to it or no record at all (a torn write).
-  // Then the sequences don't matter. Both slots are written even if the
-  // first write fails: the player agreed to lose what they hold, and each
-  // slot cleared is one less old record.
+  const std::uint64_t base = keep >= 0 ? there[keep].sequence : 0;
+  int order[2] = {0, 1};
+  if (keep >= 0) {
+    order[0] = 1 - keep;
+    order[1] = keep;
+  } else if (held[1].status == ReadResult::Status::Failed && held[0].status != ReadResult::Status::Failed) {
+    order[0] = 1;  // the slot that can't be read first: it may hold the newest progress
+    order[1] = 0;
+  }
   const PortableState canonical = canonicalState(fresh);
   std::string records[2];
-  for (int slot = 0; slot < 2; ++slot) {
-    // Numbered as a first start numbers its saves.
-    records[slot] = encodeSaveRecord(static_cast<std::uint64_t>(slot) + 1, adventureId_, roleId_, canonical);
-    if (records[slot].size() > kMaxSaveRecordBytes) {
+  for (int i = 0; i < 2; ++i) {
+    records[i] = encodeSaveRecord(base + 1 + static_cast<std::uint64_t>(i), adventureId_, roleId_, canonical);
+    if (records[i].size() > kMaxSaveRecordBytes) {
       lastFailure_ = Failure::TooLarge;
-      return false;
+      result.kept = keep >= 0;
+      return result;
     }
   }
-  for (int slot = 0; slot < 2; ++slot) {
-    writeOwn(slotPath(adventureId_, roleId_, slot), records[slot]);  // the read-back decides
-  }
-  bool clear = true;
-  int newest = -1;
-  for (int slot = 0; slot < 2 && clear; ++slot) {
+  int newest = -1;  // the position in `order` of the newest verified fresh record
+  for (int i = 0; i < 2; ++i) {
+    const int slot = order[i];
     const std::string path = slotPath(adventureId_, roleId_, slot);
+    const bool wrote = writeOwn(path, records[i]);
     const ReadResult back = storage_.read(path, kMaxSaveRecordBytes);
-    if (back.ok() && back.data == records[slot]) {
-      newest = slot;  // the fresh state, verified; slot 1's is numbered higher
+    if (back.ok() && back.data == records[i]) {
+      newest = i;  // the fresh state, as written
       continue;
     }
-    // Unknown, or still a record of this role that isn't the fresh state.
-    SaveRecord old;
-    if (back.status == ReadResult::Status::Failed ||
-        (back.ok() && decodeSaveRecord(back.data, adventureId_, roleId_, old))) {
-      clear = false;
-      unreadablePath_ = path;
+    if (slot == keep) {
+      break;  // the other slot holds the fresh state above it: done, as after an ordinary save
     }
-  }
-  replaceable_ = -1;
-  if (!clear || newest < 0) {
-    // Not started over: the slots stay closed, and a retry opens them again.
-    consent_ = Consent{};
-    newestSlot_ = -1;
-    newestSequence_ = 0;
-    newestRecord_.clear();
+    SaveRecord now;
+    const bool record = back.ok() && decodeSaveRecord(back.data, adventureId_, roleId_, now);
+    // No record counts as cleared only if the write said it landed: a read
+    // can be wrong, and the old record may still be there (P4). Beside a
+    // record to keep, only the fresh state itself will do before it is
+    // touched.
+    if (keep < 0 && wrote && back.ok() && !record) {
+      continue;
+    }
+    unreadablePath_ = path;
     lastFailure_ = Failure::Storage;
-    return false;
+    result.kept = keep >= 0;
+    result.unknown = !back.ok() || (record && now.sequence >= base);
+    result.freshLeft = newest >= 0;
+    return result;
+  }
+  if (newest < 0) {
+    // Both cleared, but neither holds the fresh state (U8).
+    unreadablePath_ = slotPath(adventureId_, roleId_, order[0]);
+    lastFailure_ = Failure::Storage;
+    return result;
   }
   usable_ = true;
-  newestSlot_ = newest;
-  newestSequence_ = static_cast<std::uint64_t>(newest) + 1;
+  newestSlot_ = order[newest];
+  newestSequence_ = base + 1 + static_cast<std::uint64_t>(newest);
   newestRecord_ = std::move(records[newest]);
-  writtenCount_ = 0;
+  replaceable_ = -1;
+  consent_ = Consent{};
+  unreadablePath_.clear();
   lastFailure_ = Failure::None;
-  return true;
+  result.done = true;
+  return result;
 }
 
 bool SaveSlots::isFor(const std::string& adventureId, const std::string& roleId) const {

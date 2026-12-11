@@ -320,19 +320,21 @@ class Model {
       }
     } else if (pick < 67 || (pick < 74 && isOpen())) {  // Restart this role, over slots it can read
       const std::string l = newLabel('r');
-      for (const std::string& k : known_) {
-        consented_.insert(k);  // "All of its progress will be lost"
+      // Every confirmed restart: the player agreed to lose whatever the
+      // slots hold (round 5); if it isn't done, any of it may come back.
+      for (int slot = 0; slot < 2; ++slot) {
+        const std::string there = labelIn(cards_[inBay_], kIds[id_], slot);
+        if (!there.empty()) {
+          consented_.insert(there);
+          dead_.erase(there);
+        }
       }
       trace_ += " reset:" + l;
-      const bool closed = !isOpen();
-      const bool done = pick < 67 ? slots_->reset(stateOf(l)) : slots_->resetDespiteUnreadable(stateOf(l));
+      const bool done = slots_->restart(stateOf(l)).done;
       trace_ += done ? "+" : "-";
       if (done) {
         verified_.insert(l);
         movedPast(l);
-      }
-      if (closed && own_.count(l) != 0) {
-        fail("a reset was written while the slots were closed");
       }
     } else if (pick < 74) {  // Restart this role, from the unreadable-saves error
       const std::string l = newLabel('o');
@@ -346,7 +348,7 @@ class Model {
         }
       }
       trace_ += " override:" + l;
-      const bool done = slots_->resetDespiteUnreadable(stateOf(l));
+      const bool done = slots_->restart(stateOf(l)).done;
       trace_ += done ? "+" : "-";
       if (done) {
         verified_.insert(l);
