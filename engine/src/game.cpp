@@ -14,6 +14,7 @@
 #include <string_view>
 
 #include "content.hpp"
+#include "cues.hpp"
 #include "draw.hpp"
 #include "keys.hpp"
 #include "layout.hpp"
@@ -482,6 +483,7 @@ struct Game::Impl {
   }
 
   void showError() {
+    ++errorsShown;  // a new error, or the same one again after a failed retry (Cue::Problem)
     screen = ScreenId::Error;
     savesError = false;
     errorNotice = {};
@@ -538,9 +540,11 @@ struct Game::Impl {
     }
     const Action& action = scene().actions[static_cast<std::size_t>(promptAction)];
     if (answerAccepted(action, std::string_view(input, inputLength))) {
+      cues.push(Cue::Accepted);
       perform(action);
     } else {
       // A wrong answer changes nothing; the prompt comes back, empty.
+      cues.push(Cue::Rejected);
       showMessage(action.wrongText, scene().title, ScreenId::Prompt, false);
     }
   }
@@ -740,6 +744,7 @@ struct Game::Impl {
     }
     revealShown = 0;
     revealMs = 0;
+    revealPacer.restart();
     revealing = adventure.textSpeed > 0 && revealTotal > 0;
     if (!revealing) {
       revealShown = revealTotal;
@@ -765,6 +770,9 @@ struct Game::Impl {
       revealShown = static_cast<std::uint32_t>(shown);
       followReveal();
       dirty = true;
+      if (revealPacer.due(revealMs)) {
+        cues.push(Cue::Reveal);
+      }
     }
   }
 
@@ -1096,6 +1104,40 @@ struct Game::Impl {
     return s;
   }
 
+  // ---- cues -------------------------------------------------------------
+
+  // Handles a key, then queues the cues for what it visibly changed
+  // (cuesForKey). Accepted and Rejected are queued where they happen.
+  void onKey(const KeyEvent& event) {
+    const KeyMark before = keyMark();
+    // handleKey's own reading of the key, only to tell Back from the rest.
+    std::uint8_t number = 0;
+    const InputMode mode = screen == ScreenId::Prompt ? InputMode::TextEntry : InputMode::Navigate;
+    const bool backKey = !revealing && commandFor(mode, event, number) == Command::Back;
+    const std::uint32_t offered = cues.offered();
+    handleKey(event);
+    Cue out[kMaxKeyCues];
+    const std::size_t n = cuesForKey(before, keyMark(), backKey, cues.offered() != offered, out);
+    for (std::size_t i = 0; i < n; ++i) {
+      cues.push(out[i]);
+    }
+  }
+
+  KeyMark keyMark() const {
+    KeyMark m;
+    m.screen = static_cast<std::uint8_t>(screen);
+    m.errorsShown = errorsShown;
+    m.ending = screen == ScreenId::Ending;
+    m.messageMoves = screen == ScreenId::Message && afterMessage == ScreenId::Scene && afterMessageReveal;
+    m.confirming = confirming;
+    m.saveFailed = saveFailed;
+    m.scene = roleLoaded ? static_cast<int>(state.scene) : -1;
+    m.selected = selected;
+    m.scroll = scroll;
+    m.inputLength = inputLength;
+    return m;
+  }
+
   // ---- data -------------------------------------------------------------
 
   Storage& content;
@@ -1158,16 +1200,21 @@ struct Game::Impl {
   std::uint32_t revealShown = 0;
 
   bool dirty = true;
+
+  CueQueue cues;
+  RevealPacer revealPacer;
+  std::uint32_t errorsShown = 0;
 };
 
 Game::Game(Storage& content, Storage& saves, Options options)
     : impl_(new Impl(content, saves, std::move(options))) {}
 Game::~Game() = default;
 
-void Game::handleKey(const KeyEvent& event) { impl_->handleKey(event); }
+void Game::handleKey(const KeyEvent& event) { impl_->onKey(event); }
 void Game::tick(std::uint32_t elapsedMs) { impl_->tick(elapsedMs); }
 void Game::render(Framebuffer& frame) { impl_->render(frame); }
 bool Game::needsRender() const { return impl_->dirty; }
+std::size_t Game::takeCues(Cue* out, std::size_t capacity) { return impl_->cues.take(out, capacity); }
 void Game::reloadContent() { impl_->reloadContent(); }
 bool Game::resetProgress() { return impl_->resetProgress(); }
 GameSnapshot Game::snapshot() const { return impl_->snapshot(); }

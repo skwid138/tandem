@@ -57,6 +57,10 @@ The interaction principles are fixed even though the exact keys are not:
 - Outside text entry, letter keys can be shortcuts. In text entry, every printable key types.
 - Every key binding lives in one table in the engine. A platform only translates its physical keys into `KeyEvent`s.
 
+## Sound cues
+
+Sound is optional and never the only signal. The engine expresses what happened as a neutral **cue** (`tandem/cue.hpp`: reveal, keystroke, move, select, back, accepted, rejected, ending, problem), each going with something the screen shows. `Game` queues cues in a fixed 16-entry ring and a platform drains them with `Game::takeCues()` after `handleKey()` and `tick()`, as it checks `needsRender()`; a platform without sound ignores them. As with frames ([ADR-0002](adr/0002-engine-owned-framebuffer.md)), the engine also renders the sounds: `CueVoice` (`tandem/sound.hpp`) turns a cue into 16-bit PCM with integer arithmetic only, so every platform plays the same samples, and host tests pin them. The engine never calls an audio API. The headless runner reports cues in its JSON, `tandem-cues` writes them as WAV files, and the simulator plays them on request (`--sound`, F10). The firmware has no sound yet. Research, design and the device plan: [docs/research/audio.md](research/audio.md).
+
 ## Ownership while work runs in parallel
 
 | Path | Owner |

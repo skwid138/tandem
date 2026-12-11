@@ -10,6 +10,7 @@
 #include <random>
 #include <system_error>
 
+#include "cue_report.hpp"
 #include "host_storage.hpp"
 #include "json.hpp"
 #include "key_script.hpp"
@@ -67,7 +68,8 @@ Key scripts (whitespace-separated words):
   Example: --keys 'wait:5000 type:1 enter "type:two words" enter'
 
 Output: one JSON object with "version": 1 on stdout, once the arguments are
-valid. Logs and errors go to stderr.
+valid. Logs and errors go to stderr. play's report lists the game's sound
+cues in "cues", each with the step that made it (0: the start).
 
 Exit codes:
   0  success: no walkthrough failed (skipped roles are fine), or play ended
@@ -398,6 +400,8 @@ int runPlayCommand(const Options& o, std::ostream& out, std::ostream& err) {
   if (o.screenshotsDir && !capture(0, "start")) {
     return fail(report, kExitIo, writeError, out, err);
   }
+  Json cues = Json::array();
+  appendCues(game, 0, cues);
   std::size_t stepsRun = 0;
   for (const auto& step : script.steps) {
     if (step.kind == host::ScriptStep::Kind::Wait) {
@@ -406,6 +410,7 @@ int runPlayCommand(const Options& o, std::ostream& out, std::ostream& err) {
       game.handleKey(step.key);
     }
     ++stepsRun;
+    appendCues(game, stepsRun, cues);
     if (o.screenshotsDir && !capture(stepsRun, host::describeStep(step))) {
       return fail(report, kExitIo, writeError, out, err);
     }
@@ -430,6 +435,7 @@ int runPlayCommand(const Options& o, std::ostream& out, std::ostream& err) {
   report.set("snapshot", snapshotJson(snapshot));
   report.set("screenshot", std::move(finalShot));
   report.set("screenshots", std::move(shots));
+  report.set("cues", std::move(cues));
   out << report.dump() << "\n";
   return ok ? kExitOk : kExitSoftFailure;
 }

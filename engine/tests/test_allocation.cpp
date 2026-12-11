@@ -12,6 +12,7 @@
 #include "support.hpp"
 #include "tandem/framebuffer.hpp"
 #include "tandem/game.hpp"
+#include "tandem/sound.hpp"
 
 namespace {
 std::atomic<long> gAllocations{0};
@@ -126,4 +127,45 @@ TEST_CASE("a look action allocates nothing; a state change does (its save record
   // The positive control: the counter does see the engine allocate.
   CHECK(allocationsDuring([](Game& game, Framebuffer&) { game.handleKey(characterKey('2')); }, g, frame) > 0);
   CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});
+}
+
+TEST_CASE("queueing and draining cues allocates nothing") {
+  MemoryStorage content = exampleContent();
+  MemoryStorage saves;
+  Framebuffer frame;
+  Game g(content, saves, Game::Options{"example", "archivist"});
+  CHECK(allocationsDuring(
+            [](Game& game, Framebuffer&) {
+              Cue cues[4];
+              for (int i = 0; i < 40; ++i) {
+                game.tick(16);  // Reveal cues
+                press(game, i % 2 == 0 ? Key::Down : Key::Up);
+                while (game.takeCues(cues, 4) > 0) {
+                }
+              }
+              // More than the ring holds, undrained: the overflow is dropped.
+              for (int i = 0; i < 40; ++i) {
+                press(game, i % 2 == 0 ? Key::Enter : Key::Escape);
+              }
+              while (game.takeCues(cues, 4) > 0) {
+              }
+            },
+            g, frame) == 0);
+}
+
+TEST_CASE("rendering cue sounds allocates nothing") {
+  const long before = gAllocations.load();
+  {
+    CueVoice voice;
+    std::int16_t samples[256];
+    for (std::size_t i = 0; i < kCueCount; ++i) {
+      voice.start(static_cast<Cue>(i));
+      for (int chunk = 0; chunk < 100; ++chunk) {
+        voice.render(samples, 256);
+      }
+    }
+    voice.setLevel(SoundLevel::Off);
+    voice.render(samples, 256);
+  }
+  CHECK(gAllocations.load() - before == 0);
 }

@@ -41,7 +41,9 @@ Escape on a scene or an ending opens the in-game menu (Continue, Restart this ro
 
 ## Output and exit codes
 
-Once the arguments are valid, the runner prints one JSON object on stdout with `"version": 1`, including on failure (with an `"error"` field). Logs and errors go to stderr. Messages quote content (role ids, labels, the engine's errors), so control characters, invalid UTF-8 and bidirectional formatting characters in them are printed as escapes (`\x1b`, `\u202e`), never raw; JSON strings are escaped as JSON.
+Once the arguments are valid, the runner prints one JSON object on stdout with `"version": 1`, including on failure (with an `"error"` field). Logs and errors go to stderr.
+
+**Cues.** `play`'s report ends with `"cues"`: the game's sound cues (`tandem/cue.hpp`), drained after the start (step 0) and after each step, in the order the engine made them, for example `{ "step": 2, "cue": "select" }`. The names are `reveal`, `keystroke`, `move`, `select`, `back`, `accepted`, `rejected`, `ending` and `problem`. No audio is produced; tests compare these lists exactly. The field was added within `"version": 1`, because it only adds to the report. Messages quote content (role ids, labels, the engine's errors), so control characters, invalid UTF-8 and bidirectional formatting characters in them are printed as escapes (`\x1b`, `\u202e`), never raw; JSON strings are escaped as JSON.
 
 | Code | Meaning |
 |---|---|
@@ -79,6 +81,10 @@ build/platform/headless/tandem-headless play --content private/adventures --adve
 
 (The runner itself prints each object member on its own line.)
 
+## Listening to the cue sounds: `tandem-cues`
+
+`build/platform/headless/tandem-cues --out-dir out/cues` writes each cue's sound as `out/cues/<cue>.wav` (16-bit mono, 48 kHz): exactly the samples the simulator plays (`CueVoice`, `engine/include/tandem/sound.hpp`). `--level quiet|normal|loud` and `--rate <hz>` (8000–96000) change the defaults. Its JSON report gives each cue's length and the FNV-1a hash of its samples; at the defaults these are the hashes `engine/tests/test_sound.cpp` pins. To change a sound, edit its recipe in `engine/src/sound.cpp`, listen again, and update its hash in the test. Exit codes: 0, 2 (usage), 5 (a file couldn't be written). `.wav` files are git-ignored.
+
 ## Tests
 
-`ctest` runs the in-process CLI tests (`tandem_headless_tests`: passed, failed and skipped roles, the menu, a retry on the error screen, I/O failures, escaping), end-to-end checks of the real binary's exit codes (`tandem_headless_cli_*`), and `tandem_headless_walkthrough_example`, which plays the reference adventure for both roles, including its `hidden` and `wrong` steps.
+`ctest` runs the in-process CLI tests (`tandem_headless_tests`: passed, failed and skipped roles, the menu, a retry on the error screen, I/O failures, escaping, the reported cues), `tandem-cues` (`test_cue_audition.cpp`, `tandem_cues_*`), end-to-end checks of the real binary's exit codes (`tandem_headless_cli_*`), and `tandem_headless_walkthrough_example`, which plays the reference adventure for both roles, including its `hidden` and `wrong` steps.

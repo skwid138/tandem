@@ -10,7 +10,7 @@ const char* const kSimHelp = R"(tandem-sim: the desktop simulator. Two games sid
 Usage:
   tandem-sim [--content <root>] [--adventure <dir>] [--saves <dir>]
              [--screenshots-dir <dir>] [--scale <n>]
-             [--role <id> | --roles <left>,<right>] [--frames <n>]
+             [--role <id> | --roles <left>,<right>] [--frames <n>] [--sound]
   tandem-sim -h | --help
 
 Options (an option's value may also be given as --option=value):
@@ -24,6 +24,9 @@ Options (an option's value may also be given as --option=value):
   --roles <left>,<right>   the roles of the left and right views
                            (default: both views show role selection)
   --frames <n>             exit after <n> frames (smoke tests)
+  --sound                  play the games' sounds from the start (off by
+                           default; F10 toggles them). The left player is
+                           heard on the left, the right player on the right
 
 Controls:
   Game keys go to the active view: printable characters, arrows, Enter,
@@ -33,6 +36,8 @@ Controls:
   F6              reset the active view's role: discards its saved progress
                   (logs "progress reset", or "reset failed: old progress may
                   return" if the fresh state couldn't be saved)
+  F10             sound on or off (if audio can't start, the log says why
+                  and the simulator stays silent)
   F12             save a PNG screenshot of each view
   Ctrl+Q          quit (closing the window also quits)
   On a Mac keyboard, hold fn for F-keys unless they are set as standard
@@ -86,6 +91,13 @@ SimOptionsResult parseSimOptions(const std::vector<std::string>& args) {
     }
     const std::size_t eq = arg.find('=');
     const std::string name = arg.substr(0, eq);
+    if (name == "--sound") {
+      if (eq != std::string::npos) {
+        return usage("option --sound takes no value");
+      }
+      o.sound = true;
+      continue;
+    }
     static const char* const kNames[] = {"--content", "--adventure", "--saves", "--screenshots-dir",
                                          "--scale",   "--role",      "--roles", "--frames"};
     bool known = false;

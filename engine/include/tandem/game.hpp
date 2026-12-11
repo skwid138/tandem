@@ -1,10 +1,12 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>
 
+#include "tandem/cue.hpp"
 #include "tandem/framebuffer.hpp"
 #include "tandem/input.hpp"
 #include "tandem/storage.hpp"
@@ -56,6 +58,13 @@ class Game {
 
   // True when the screen changed since the last render().
   bool needsRender() const;
+
+  // The cues (tandem/cue.hpp) made since the last call, oldest first: copies
+  // at most `capacity` into `out`, returns how many, and keeps the rest. A
+  // platform that plays sound drains them after handleKey() and tick(); one
+  // that doesn't may ignore them: at most 16 wait, and later ones are
+  // dropped. Never allocates.
+  std::size_t takeCues(Cue* out, std::size_t capacity);
 
   // Reads the content files again and keeps this role's state where it still
   // fits the new content. Each storage is refreshed first (Storage::refresh),

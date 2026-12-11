@@ -23,6 +23,8 @@ struct SimOptions {
   std::vector<std::string> roles = {"", ""};
   // Main-loop iterations before exiting, for smoke tests; 0 runs until quit.
   std::uint64_t frames = 0;
+  // Play the games' cue sounds from the start (F10 toggles them anyway).
+  bool sound = false;
 };
 
 struct SimOptionsResult {
