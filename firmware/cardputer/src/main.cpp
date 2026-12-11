@@ -16,6 +16,7 @@
 #include <SPI.h>
 #include <driver/gpio.h>
 #include <esp_heap_caps.h>
+#include <esp_random.h>
 #include <esp_system.h>
 #include <sys/stat.h>
 
@@ -424,6 +425,31 @@ const char* crashReason(esp_reset_reason_t why) {
   }
 }
 
+// esp_reset_reason() as the status lines' `reset=` value. The summary
+// (scripts/status_summary.py) treats panic, the watchdogs, brownout, a CPU
+// lock-up, a power glitch and unknown as problems; power-on, USB, software
+// and the rest as expected.
+const char* resetName(esp_reset_reason_t why) {
+  switch (why) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_EXT: return "ext";
+    case ESP_RST_SW: return "sw";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "sdio";
+    case ESP_RST_USB: return "usb";
+    case ESP_RST_JTAG: return "jtag";
+    case ESP_RST_EFUSE: return "efuse";
+    case ESP_RST_PWR_GLITCH: return "pwr_glitch";
+    case ESP_RST_CPU_LOCKUP: return "cpu_lockup";
+    default: return "unknown";
+  }
+}
+
 // One pass of play: tick, and render and push the frame when it changed.
 // Not inlined, so loop()'s own frame (on the worst stack path) stays small.
 __attribute__((noinline)) void playStep() {
@@ -464,6 +490,12 @@ void setup() {
   cfg.external_speaker_value = 0;
   // Before begin(), which keeps a buffer that already exists (HWCDC.cpp).
   Serial.setTxBufferSize(kSerialTxBytes);
+  // Never wait for the host: with the default 100 ms, a write to a full
+  // buffer while USB is connected and nothing reads retries 20 times, about
+  // 2 s (HWCDC.cpp, write). With 0 the excess is dropped at once, for every
+  // Serial write and ESP-IDF's own log output, which shares the port. The
+  // status lines check for room first anyway (status_report.hpp).
+  Serial.setTxTimeoutMs(0);
   // false: not M5Cardputer's keyboard reader (see keyboard.hpp).
   M5Cardputer.begin(cfg, false);
   M5.Display.setRotation(1);  // landscape, 240 x 135
@@ -478,6 +510,12 @@ void setup() {
 
   showMessage("tandem-adventure", {"Starting..."});
   Serial.printf("[tandem] tandem-adventure %s\n", kFirmwareVersion);
+  // A fresh number each boot, so a log tells a restart from an ask's replay.
+  // With the radio off the RNG is not guaranteed to be truly random (ESP-IDF
+  // "Random Number Generation"), so the summary never relies on the id
+  // alone: a replay must also be followed by its ask, and every crash-type
+  // reset reason is a problem wherever it appears.
+  statusReport.setBoot(esp_random(), resetName(esp_reset_reason()));
 
   if (!app.keyboard.begin()) {
     Serial.println("[tandem] keyboard controller did not answer; retrying while polling");

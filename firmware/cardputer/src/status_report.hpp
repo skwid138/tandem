@@ -69,6 +69,11 @@ struct StatusSample {
   std::uint32_t dropped = 0;
   // The firmware version, so every line names the build that measured it.
   const char* firmware = "";
+  // A number drawn at boot, the same on every line of one run: a log that
+  // shows a new one shows a restart, and an ask's replay keeps the old one.
+  std::uint32_t bootId = 0;
+  // Why the chip last reset (esp_reset_reason: poweron, sw, panic, ...).
+  const char* reset = "unknown";
 };
 
 // Writes the line for `s`, ending in '\n', into `buf`. Returns its length,
@@ -92,12 +97,19 @@ class StatusReporter {
   // frame at the 30 fps cap; only file access takes that long).
   static constexpr std::uint32_t kSlowKeyUs = 20000;
   // Longer than the longest possible line (a host test checks).
-  static constexpr std::size_t kLineCapacity = 448;
+  static constexpr std::size_t kLineCapacity = 512;
 
   using Reader = DeviceReadings (*)();
 
   StatusReporter(LineSink& sink, Reader read, std::uint32_t stackSize, const char* firmware)
       : sink_(sink), read_(read), stackSize_(stackSize), firmware_(firmware) {}
+
+  // This run's boot id and reset reason, for every line from now on. Called
+  // once, before boot(). `reset` must outlive the reporter.
+  void setBoot(std::uint32_t bootId, const char* reset) {
+    bootId_ = bootId;
+    reset_ = reset;
+  }
 
   // A Boot line; kept for replay.
   void boot(std::uint32_t nowMs);
@@ -123,6 +135,8 @@ class StatusReporter {
   Reader read_;
   std::uint32_t stackSize_;
   const char* firmware_;
+  std::uint32_t bootId_ = 0;
+  const char* reset_ = "unknown";
   DurationWindow render_;
   DurationWindow push_;
   std::uint32_t keyMaxUs_ = 0;
