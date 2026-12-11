@@ -59,6 +59,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_rules.cpp
     tests/test_walkthrough.cpp
     tests/test_save.cpp
+    tests/test_save_model.cpp
     tests/test_layout.cpp
     tests/test_game.cpp
     tests/test_persistence.cpp

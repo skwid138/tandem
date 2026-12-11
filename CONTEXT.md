@@ -46,7 +46,7 @@ A scene that finishes a role's story.
 A content file listing each role's solution steps, played by the real engine as an automated test.
 
 **Save slot**:
-One of the two alternating files holding a role's saved progress, each with a sequence number and a checksum.
+One of the two alternating files holding a role's saved progress, each with a sequence number and a checksum, kept under one adventure id and one role id; progress never moves between ids.
 
 **Engine**:
 The portable C++ library that loads content, applies the rules, keeps state and draws screens.
