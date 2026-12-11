@@ -19,13 +19,16 @@ esptool commands only, and refuses unless it is the intended target:
               provisioned device taken for the new one;
             - M5Stack's factory layout, exactly (FACTORY_LAYOUT below: the
               Cardputer-Adv UserDemo's nvs, otadata, phy_init, factory, with
-              its MD5). Another layout is refused unless the owner, having
-              read the printed partitions, passes --accept-unexpected-layout;
-              the record then says so. That flag never gets past any other
-              refusal.
-            An erased table proves nothing about the rest of the flash, so it
-            is refused too unless --accept-erased-table says the device is
-            known to be blank.
+              its MD5), in a sector whose every byte is the published one
+              (FACTORY_SECTOR_SHA256). Another layout is refused unless the
+              owner, having read the printed partitions, passes
+              --accept-unexpected-layout; the record then says so. That flag
+              never gets past any other refusal.
+            An erased table (the whole 4 KiB sector FF) proves nothing about
+            the rest of the flash, so it is refused too unless
+            --accept-erased-table says the device is known to be blank. A
+            sector with no partitions but other bytes (an MD5 entry alone,
+            anything after an end marker) is not erased: it is refused.
             What identify can't establish: that a device whose table matches
             is new (any device running the factory demo matches), or that the
             flash beyond the table holds only what the layout says.
@@ -104,6 +107,16 @@ FACTORY_LAYOUT = (
     ("phy_init", DATA_TYPE, 0x01, 0xF000, 0x1000, 0),
     ("factory", APP_TYPE, 0x00, 0x10000, 0x400000, 0),
 )
+# The whole sector at 0x8000 of the published ADV-V0.3 image (FACTORY_LAYOUT,
+# its MD5 entry, then FF). The parser never reads the MD5 entry's padding or
+# the bytes after the end marker; this digest covers them [V, test_device_gate.py].
+FACTORY_SECTOR_SHA256 = "45243667c992f4a759d67ddd21c52b130d7fec406b337d2dba24377a599e7f5f"
+# Partition types and subtypes beyond these are not judged one by one. The
+# filesystem refusal looks at data subtypes 0x81-0x83 only; custom types and
+# subtypes (0x40-0xFE) have no meaning ESP-IDF defines, so nothing here can
+# tell what they hold. Any partition beyond the factory four makes the layout
+# unexpected, so such a table reaches a record only through the owner's
+# --accept-unexpected-layout.
 # JEDEC manufacturer ID of GigaDevice, the ADV's flash maker per the lab's
 # records. Its Quad Enable bit is status register 2 bit 1: bit 9 of the
 # two-byte value esptool reads.
@@ -185,6 +198,8 @@ def parse_partition_table(data):
         if md5_seen:
             raise ValueError(f"an entry at 0x{where:x} comes after the MD5 entry, which doesn't cover it")
         magic = entry[:2]
+        if magic == MD5_MAGIC and not entries:
+            raise ValueError(f"an MD5 entry with no partition before it at 0x{where:x}")
         if magic == MD5_MAGIC:
             # The digest covers every byte before this entry (both verifiers).
             if entry[16:32] != hashlib.md5(data[:at]).digest():
@@ -235,8 +250,8 @@ def describe(t):
     return f"{label} {ptype:#04x}/{subtype:#04x} at 0x{offset:x} size 0x{size:x} flags 0x{flags:x}"
 
 
-def factory_differences(entries, md5):
-    """How a parsed table differs from FACTORY_LAYOUT, as readable lines; [] if it is that layout."""
+def factory_differences(entries, md5, sector_sha256):
+    """How a parsed table differs from FACTORY_LAYOUT and its sector, as readable lines; [] if it is that layout."""
     actual = [(e["label"], e["type"], e["subtype"], e["offset"], e["size"], e["flags"]) for e in entries]
     expected = list(FACTORY_LAYOUT)
     diffs = []
@@ -247,6 +262,9 @@ def factory_differences(entries, md5):
             diffs.append("the factory entries, in another order")
     if md5 != "valid":
         diffs.append("no MD5 entry (the factory table has one)")
+    if not diffs and sector_sha256 != FACTORY_SECTOR_SHA256:
+        diffs.append(f"the factory entries, but other bytes of the sector differ from M5Stack's published factory "
+                     f"sector (SHA-256 {sector_sha256[:12]}..., published {FACTORY_SECTOR_SHA256[:12]}...)")
     return diffs
 
 
@@ -359,6 +377,8 @@ def table_facts(table, accept_erased=False, accept_unexpected=False):
         "unexpected_layout_accepted": False,
         "partitions": [],
     }
+    if len(table) != PARTITION_TABLE_SIZE:
+        return facts, [f"partition table at 0x8000 not recognised (read {len(table)} bytes, not 0x1000)"]
     try:
         entries, md5 = parse_partition_table(table)
     except ValueError as e:
@@ -367,6 +387,8 @@ def table_facts(table, accept_erased=False, accept_unexpected=False):
     facts["partitions"] = [
         {"label": e["label"], "type": e["type"], "subtype": e["subtype"], "offset": f"0x{e['offset']:x}",
          "size": f"0x{e['size']:x}", "flags": f"0x{e['flags']:x}"} for e in entries]
+    if not entries and table != b"\xff" * PARTITION_TABLE_SIZE:
+        return facts, ["partition table at 0x8000 not recognised (no partitions, but the sector isn't erased)"]
     if not entries:
         facts["layout"] = "erased"
         if not accept_erased:
@@ -380,7 +402,7 @@ def table_facts(table, accept_erased=False, accept_unexpected=False):
         "this device has been provisioned; a new Cardputer ADV's factory layout has none"
         for e in filesystem_partitions(entries)
     ]
-    diffs = factory_differences(entries, md5)
+    diffs = factory_differences(entries, md5, facts["partition_table_sha256"])
     facts["layout"] = "unexpected" if diffs else "factory"
     facts["layout_differences"] = diffs
     if diffs and accept_unexpected:
@@ -409,7 +431,10 @@ def cmd_identify(args, deny):
     result = {"version": 1, "command": "identify", "ok": not reasons, "refusals": reasons, "device": facts}
     if not reasons:
         result["mac"] = facts["macs"][0]
-        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        except FileExistsError as e:
+            raise UsageError(f"{out} appeared while the device was read; a target record is never replaced") from e
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(result, f, indent=2)
             f.write("\n")

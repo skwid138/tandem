@@ -32,6 +32,9 @@ import json, os, shutil, sys
 args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps(args) + "\n")
+if os.environ.get("FAKE_CREATE"):
+    with open(os.environ["FAKE_CREATE"], "w") as f:
+        f.write("{}")
 if args == ["version"]:
     print("esptool v5.4.0\n5.4.0"); sys.exit(0)
 sub = next(a for a in args if not a.startswith("-") and a not in (
@@ -322,6 +325,27 @@ class IdentifyTest(GateTest):
         self.assertEqual(code, 3)
         self.assertEqual(self.calls(), [])
 
+    def test_a_symlinked_record_is_never_followed(self):
+        # Follow-up review, F5: refused before esptool runs; nothing is written through the link.
+        target = self.dir / "elsewhere.json"
+        out = self.dir / "target.json"
+        out.symlink_to(target)
+        code, result, err = self.identify(out)
+        self.assertEqual(code, 2)
+        self.assertIsNone(result)
+        self.assertIn("never replaced", err)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_record_that_appears_during_the_reads_is_never_replaced(self):
+        out = self.dir / "target.json"
+        self.env["FAKE_CREATE"] = str(out)
+        code, result, err = self.identify(out)
+        self.assertEqual(code, 2)
+        self.assertIsNone(result)
+        self.assertIn("never replaced", err)
+        self.assertEqual(out.read_text(), "{}")
+
     def test_existing_record_is_never_replaced(self):
         out = self.dir / "target.json"
         out.write_text("{}")
@@ -395,6 +419,29 @@ class TableIntegrityTest(GateTest):
         # gen_esp32part.py's end marker is a whole entry of FF; anything else is an entry with a bad magic.
         body = b"".join(FACTORY_ENTRIES)
         self.refused_even_when_accepted(raw_table(body + b"\xff\xff" + b"\x00" * 30), "unknown entry magic ffff")
+
+    def test_an_md5_entry_alone_is_not_an_erased_table(self):
+        # Follow-up review, F6: it was classed as erased, so --accept-erased-table let it through.
+        self.refused_even_when_accepted(raw_table(md5_entry(b"")), "MD5 entry with no partition before it")
+
+    def test_an_empty_table_in_a_sector_that_isnt_erased_is_refused(self):
+        # An end marker first, then anything but FF: not an erased sector.
+        data = bytearray(ERASED)
+        data[0x200:0x220] = entry("mcdata", 1, 0x82, 0x2E0000, 0x70000)
+        self.refused_even_when_accepted(bytes(data), "the sector isn't erased")
+
+    def test_a_short_read_is_refused(self):
+        self.refused_even_when_accepted(FACTORY[:0xC00], "read 3072 bytes")
+        self.refused_even_when_accepted(ERASED[:0x100], "read 256 bytes")
+
+    def test_one_byte_past_the_flash_is_refused(self):
+        # Follow-up review, F5: a data partition need not be a multiple of 4 KiB, so its end can be anywhere.
+        self.refused_even_when_accepted(table(*FACTORY_ENTRIES, entry("tail", 1, 0x40, 0x7FF000, 0x1001)),
+                                        "beyond the 8 MB flash")
+
+    def test_a_one_byte_overlap_is_refused(self):
+        self.refused_even_when_accepted(table(*FACTORY_ENTRIES, entry("odd", 1, 0x40, 0x500000, 0x1001),
+                                              entry("next", 1, 0x40, 0x501000, 0x1000)), "'next' at 0x501000 overlaps")
 
     def test_structural_rules(self):
         cases = [
@@ -480,6 +527,28 @@ class FactoryLayoutTest(GateTest):
             self.assertTrue(doc["device"]["layout_differences"])
             self.assertEqual([p["label"] for p in doc["device"]["partitions"]], ["nvs", "phy_init", "factory"])
         self.assertIn("unexpected layout accepted", err)
+
+    def test_the_factory_layout_needs_the_published_sector(self):
+        # Follow-up review, F6: bytes the parser never reads (after the end marker, the MD5 entry's padding)
+        # must still be the factory's, or the layout is unexpected and only the owner can accept it.
+        after_end = bytearray(FACTORY)
+        after_end[0x200:0x220] = entry("mcdata", 1, 0x82, 0x2E0000, 0x70000)
+        padding = bytearray(FACTORY)
+        padding[4 * 32 + 2] = 0x00
+        for name, data in (("after the end marker", bytes(after_end)), ("MD5 padding", bytes(padding))):
+            with self.subTest(name=name):
+                self.use_table(data)
+                code, result, _ = self.identify()
+                self.assert_refused(code, result, "not the known factory layout")
+                self.assertEqual(result["device"]["layout"], "unexpected")
+                self.assertTrue(any("published factory sector" in d for d in result["device"]["layout_differences"]))
+                code, result, err = self.identify(extra=["--accept-unexpected-layout"])
+                self.assertEqual(code, 0, err)
+                self.assertIs(result["device"]["unexpected_layout_accepted"], True)
+                (self.dir / "target.json").unlink()
+
+    def test_the_gate_pins_the_published_sector(self):
+        self.assertEqual(device_gate.FACTORY_SECTOR_SHA256, PUBLISHED_FACTORY_SECTOR_SHA256)
 
     def test_the_flag_changes_nothing_for_the_factory_layout(self):
         code, result, _ = self.identify(extra=["--accept-unexpected-layout"])
@@ -588,7 +657,7 @@ class ParseTest(unittest.TestCase):
                                       "size": 0x400000, "flags": 0})
         self.assertEqual(device_gate.filesystem_partitions(entries), [])
         self.assertEqual(device_gate.structure_refusals(entries), [])
-        self.assertEqual(device_gate.factory_differences(entries, md5), [])
+        self.assertEqual(device_gate.factory_differences(entries, md5, PUBLISHED_FACTORY_SECTOR_SHA256), [])
 
     def test_md5_is_optional_in_the_format(self):
         # gen_esp32part.py --disable-md5sum and the bootloader both accept a table without one.
