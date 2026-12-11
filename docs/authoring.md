@@ -26,12 +26,13 @@ Then change `id` and `title` in `private/adventures/mygame/adventure.toml`.
 
 - Each role gets its own file of scenes, items and actions. Each role's world is separate. The co-op comes from clues, of two kinds:
   - **Literal clue:** the answer to one role's prompt is written in the other role's text, to be read out. Record it with `clue = "<role>:<scene>"` (or `"<role>:item:<item>"`). The validator then checks that the answer really appears there.
-  - **Derived answer:** the players work the answer out from what they see: add two numbers, decode a shifted word, unscramble letters, combine one player's key with the other's message. Record the places with `derived_from = ["<role>:<scene>", ...]`, in both roles when both contribute. The validator checks only that those places exist. It can't check that the answer can be worked out from them; that is what the walkthrough and a playtest are for. See [Derived answers](content-format.md#derived-answers) and [`content/lighthouse/`](../content/lighthouse/).
+  - **Derived answer:** the players work the answer out from what they see: add two numbers, decode a shifted word, unscramble letters, combine one player's key with the other's message. Record the places with `derived_from = ["<role>:<scene>", ...]`, in both roles when both contribute. The validator checks only that those places exist. It can't check that the answer can be worked out from them, and neither can the walkthrough, which proves only that the engine accepts the answer. Only a playtest shows that players can work it out. See [Derived answers](content-format.md#derived-answers) and [`content/lighthouse/`](../content/lighthouse/).
 - **Writing a derived puzzle:**
-  - State the rule where a player sees it ("ADD THE STEPS BELOW TO THE BELLS AT SEA", "each letter is moved three places along"). Players can't guess an operation nobody mentions.
+  - State the rule where a player sees it ("ADD THE STEPS BELOW TO THE NUMBER OF THE BELL BUOY", "each letter is moved three places along"). Players can't guess an operation nobody mentions.
   - Make every piece unambiguous out loud: digits or number words, and which way a shift goes.
   - Accept the forms players will reasonably type. Spaces and case never matter, but punctuation does, so list variants: `answers = ["32", "THIRTY TWO", "THIRTY-TWO"]`, with a `max_length` that fits the longest (here 10).
-  - Let `wrong_text` point to the other player. In the walkthrough, add a `wrong = true` step with what one player could try alone (the steps without the bells, the code without its key), so the test shows that one player's half isn't enough.
+  - Make the answer too big to find by trying everything. Two digits are at most 100 tries, which one player can do alone; four digits (10,000) or a word are not. A shift cipher can be cracked alone by trying every shift, which is fine when asking the other player is quicker.
+  - Let `wrong_text` point to the other player. In the walkthrough, add a `wrong = true` step for a likely slip, such as one player's number without the other's. It proves only that this one guess is rejected, not that one player can't find the answer alone: that depends on the size of the answer, and a playtest shows it.
 - **Writing with an AI assistant:** give it [content-format.md](content-format.md) and the example's four files, and ask it to write in exactly that format. Then validate what comes back. Expect a few broken references, and fix them from the validator's messages.
 - Typographic quotes, dashes and `…` are fine; the engine converts them. Other non-ASCII characters (accents, emoji) can't be displayed, and the validator flags them.
 
@@ -136,6 +137,6 @@ Only the last one tells you whether the game is good. Playtest early with people
 - [ ] Every derived answer can be worked out from what the players see, with no missing piece, and its rule is stated somewhere ("add", "three places back").
 - [ ] Neither player is stuck waiting for long. Alternate who needs help.
 - [ ] Wrong answers give a gentle hint, not just "Nothing happens".
-- [ ] Multiple-choice puzzles can't be solved by trying every option, unless that's fine.
+- [ ] Multiple-choice puzzles and short codes can't be solved by trying every option, unless that's fine.
 - [ ] The endings land at about the same time for both players.
 - [ ] Nothing personal is in `content/`: personal adventures stay in `private/`.

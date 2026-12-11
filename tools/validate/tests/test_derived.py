@@ -8,6 +8,7 @@ both sides must accept and reject the same forms and roles.
 from __future__ import annotations
 
 import shutil
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -25,6 +26,10 @@ HIDE_ANSWER = ("A panel reads 4, 2.", "A panel shows two dials.")
 ITEM_BETA = (
     "[scenes.lab]",
     '[items.card]\nname = "Card"\ndescription = "Add six."\n\n[scenes.lab]',
+)
+ITEM_BETA_LAB = (
+    "[scenes.lab]",
+    '[items.lab]\nname = "Lab coat"\ndescription = "White."\n\n[scenes.lab]',
 )
 
 
@@ -150,6 +155,34 @@ def test_only_the_asking_role_warns(tmp_path: Path) -> None:
     assert codes(findings) == [("warning", "clue-same-role", f"{WHERE}.derived_from")]
 
 
+@pytest.mark.parametrize(
+    ("refs", "error"),
+    [
+        ('["alpha:hall", "beta"]', ("error", "clue-format", f"{WHERE}.derived_from[1]")),
+        ('["alpha:hall", "Beta:Lab"]', ("error", "clue-format", f"{WHERE}.derived_from[1]")),
+        ('["alpha:hall", 1]', ("error", "field-type", f"{WHERE}.derived_from[1]")),
+    ],
+)
+def test_a_broken_entry_does_not_also_warn_about_the_same_role(
+    tmp_path: Path, refs: str, error: tuple[str, str, str]
+) -> None:
+    # The author did list another place; it is only misspelt. The error says so.
+    assert codes(findings_for(tmp_path, alpha=derived(refs))) == [error]
+
+
+def test_a_repeated_place_warns(tmp_path: Path) -> None:
+    findings = findings_for(tmp_path, alpha=derived('["beta:lab", "alpha:hall", "beta:lab"]'))
+    assert codes(findings) == [("warning", "clue-duplicate", f"{WHERE}.derived_from[2]")]
+
+
+def test_different_places_are_not_repeats(tmp_path: Path) -> None:
+    # A scene and an item may share an id; they are different places.
+    findings = findings_for(
+        tmp_path, alpha=derived('["beta:lab", "beta:item:lab"]'), beta=ITEM_BETA_LAB
+    )
+    assert [f for f in findings if f.code != "item-never-given"] == []
+
+
 def test_derived_from_without_a_prompt_warns(tmp_path: Path) -> None:
     findings = findings_for(
         tmp_path, alpha=('goto = "outside"', 'goto = "outside"\nderived_from = ["beta:lab"]')
@@ -186,7 +219,7 @@ def test_lighthouse_answers_are_not_written_where_a_clue_would_look(tmp_path: Pa
     root = tmp_path / "lighthouse"
     shutil.copytree(LIGHTHOUSE, root)
     for name, old, new in [
-        ("keeper.toml", 'derived_from = ["keeper:stairs", "pilot:deck"]', 'clue = "pilot:deck"'),
+        ("keeper.toml", 'derived_from = ["keeper:stairs", "pilot:buoy"]', 'clue = "pilot:buoy"'),
         (
             "pilot.toml",
             'derived_from = ["pilot:buoy", "keeper:item:logbook"]',
@@ -200,3 +233,17 @@ def test_lighthouse_answers_are_not_written_where_a_clue_would_look(tmp_path: Pa
         ("keeper.toml", "clue-answer-not-found"),
         ("pilot.toml", "clue-answer-not-found"),
     ]
+
+
+def test_lighthouse_answers_are_too_many_to_try_alone() -> None:
+    # Review round 3: a two-digit lock is 100 tries, which one player can do without the other.
+    # Every answer here is at least four digits (10,000 tries) or four letters (456,976).
+    shortest = []
+    for name in ("keeper.toml", "pilot.toml"):
+        role = tomllib.loads((LIGHTHOUSE / name).read_text(encoding="utf-8"))
+        for scene in role["scenes"].values():
+            for action in scene.get("actions", []):
+                if "prompt" in action:
+                    shortest.append(min(len(a.replace(" ", "")) for a in action["answers"]))
+    assert len(shortest) == 2
+    assert min(shortest) >= 4

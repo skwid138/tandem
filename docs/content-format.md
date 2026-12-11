@@ -26,7 +26,7 @@ Version 1 is deliberately small: text, choices, typed answers, flags and an inve
 
 ```toml
 format = 1                 # required: this document's version
-id = "example"             # required: identifier, used for the save directory
+id = "example"             # required: identifier of at most 32 characters, used for the save directory
 title = "The Two Keys"     # required, at most 38 characters: shown on the title screen
 text_speed = 60            # optional: typewriter reveal in characters per second; 0 = instant (default 60)
 
@@ -129,10 +129,10 @@ The engine only compares what the player types with `answers`. The players do th
 ```toml
 [[scenes.stairs.actions]]
 label = "Try the number wheels"
-prompt = "Two number wheels. Enter two digits."
-answers = ["32"]                                # the 25 steps here plus the 7 bells the Pilot hears
-max_length = 2
-derived_from = ["keeper:stairs", "pilot:deck"]  # optional: where the pieces are found
+prompt = "Four number wheels. Enter four digits."
+answers = ["2866"]                              # the 125 steps here plus 2741, the buoy's number
+max_length = 4
+derived_from = ["keeper:stairs", "pilot:buoy"]  # optional: where the pieces are found
 ```
 
 - **Form.** A list of one or more places, each written like a `clue`: `"<role>:<scene>"` or `"<role>:item:<item>"`. A place may be in either role, including the asking player's own (here, the steps the Keeper counts). The order doesn't matter.
@@ -201,7 +201,7 @@ Real content uses about 30 per KB, so a 24 KB role file stays well under its bud
 
 **TOML version.** Write TOML 1.0. The engine's parser also accepts TOML 1.1 syntax, but the validator reads 1.0 only, so 1.1-only syntax (for example, newlines inside inline tables) fails validation.
 
-**Adventure ids:** saves are kept per adventure `id`. So two adventures with the same `id` share saves and overwrite each other's progress. Give every adventure its own `id`; the validator warns about the example's `id` used anywhere else.
+**Adventure ids:** an adventure `id` is an identifier of at most 32 characters (`[a-z][a-z0-9_]{0,31}`), because it names the adventure's save directory. Saves are kept per adventure `id`. So two adventures with the same `id` share saves and overwrite each other's progress. Give every adventure its own `id`; the validator warns about the example's `id` used anywhere else.
 
 ### TOML pitfalls
 
@@ -258,7 +258,8 @@ The first two catch mistakes. Only the third tells you whether the game is good.
 ## Not yet supported
 
 - `image = "images/<name>.bmp"` on a scene is reserved for illustrated scenes. The validator warns that it is not yet displayed.
-- Sound, animation beyond the typewriter reveal, and any communication between devices.
+- Sounds chosen by content. The engine plays its own built-in cues (for example for an accepted or a rejected answer; see [Sound cues](architecture.md#sound-cues)), and an adventure can't add, change or turn off any of them.
+- Animation beyond the typewriter reveal, and any communication between devices.
 
 ## Versioning
 

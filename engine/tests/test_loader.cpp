@@ -297,7 +297,10 @@ TEST_CASE("derived_from references: form and role, as for clue") {
   const auto derived = [&](const std::string& refs) {
     return roleError(replaced(kMiniRole, prompt, prompt + "\nderived_from = " + refs));
   };
-  for (const char* refs : {R"(["solo:hall"])", R"(["solo:item:lamp", "solo:out"])", R"(["solo:item"])"}) {
+  // A repeated place is harmless: the validator warns (clue-duplicate), the
+  // engine accepts it.
+  for (const char* refs : {R"(["solo:hall"])", R"(["solo:item:lamp", "solo:out"])", R"(["solo:item"])",
+                           R"(["solo:hall", "solo:hall"])"}) {
     CAPTURE(refs);
     CHECK(derived(refs) == "");
   }

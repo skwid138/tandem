@@ -227,8 +227,9 @@ def _check_derived_from(role: Role, roles: dict[str, Role], action: Action, sink
     note = f" {DERIVED_NOTE}"
     for i, ref in action.derived_from:
         _resolve(role, roles, ref, join(key_where, i), "derived_from", note, sink)
-    # The caller passes a non-empty list, so all() is never vacuously true here.
-    if all(ref[0] == role.id for _, ref in action.derived_from):
+    # The caller passes a non-empty list, so all() is never vacuously true here. A misspelt
+    # entry was meant as a place too, perhaps the other player's, so it already has its error.
+    if action.derived_from_well_formed and all(ref[0] == role.id for _, ref in action.derived_from):
         sink.warn(
             role.file,
             "clue-same-role",

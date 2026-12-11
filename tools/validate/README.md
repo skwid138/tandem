@@ -94,7 +94,8 @@ Errors make the adventure invalid. Warnings do not.
 | `toml-syntax` | error | The file is not valid TOML (reports line and column) |
 | `file-missing` | error | `adventure.toml` is absent |
 | `file-encoding` | error | A file is not UTF-8 |
-| `file-too-large` | error | `adventure.toml` over 8,192 bytes, a role file over 24,576, or `walkthrough.toml` over 65,536 |
+| `file-too-large` | error | `adventure.toml` over 8,192 bytes, a role file over 24,576, or `walkthrough.toml` over 65,536. Only one byte past the limit is read, so a huge file costs no memory |
+| `file-symlink` | error | `adventure.toml`, a role file or `walkthrough.toml` is a symbolic link, even a dangling one. The engine opens files inside an adventure without following links, so it could not read it |
 | `toml-too-deep` | error | TOML nested too deeply to parse safely |
 | `toml-too-many-values` | error | More keys, tables and values than the budget: 512 (`adventure.toml`), 1,536 (role file), 8,192 (`walkthrough.toml`) |
 | `file-unlisted` | warning | A `*.toml` file that no role uses |
@@ -105,6 +106,7 @@ Errors make the adventure invalid. Warnings do not.
 | `value-out-of-range` | error | `text_speed < 0`, or `max_length` outside 1 to 32 |
 | `unknown-key` | error | An unrecognised key, with a "did you mean" hint (catches `show-if`). The reserved `image` key is exempt |
 | `id-invalid` | error | An identifier is not `[a-z][a-z0-9_]*` |
+| `id-too-long` | error | The adventure `id` is over 32 characters (the engine's `[a-z][a-z0-9_]{0,31}`) |
 | `length-exceeded` | error | Over the limit, measured after the character conversions: adventure title 38, role name 30, role description 160, scene title 38, action label 36, prompt 120, item name 30 |
 | `adventure-id-example` | warning | The id `example` outside a `content/example` directory (saves are keyed by id) |
 | `role-duplicate` | error | Two roles share an id |
@@ -133,7 +135,8 @@ Errors make the adventure invalid. Warnings do not.
 | `clue-format` | error | `clue`, or a `derived_from` entry, is neither `"role_id:scene_id"` nor `"role_id:item:item_id"` |
 | `clue-conflict` | error | A prompt has both `clue` and `derived_from` |
 | `clue-answer-not-found` | error | The clue's scene (text, details, action texts) or item (name, description) never shows any accepted answer. `derived_from` is never searched for the answer |
-| `clue-same-role` | warning | A clue points into the asking role itself, or every `derived_from` entry does |
+| `clue-same-role` | warning | A clue points into the asking role itself, or every `derived_from` entry does (not when an entry is malformed: it has its own error) |
+| `clue-duplicate` | warning | A `derived_from` entry repeats an earlier one |
 | `char-not-displayable` | warning | A displayed string has a character outside printable ASCII after the spec's conversions; names the character and where |
 | `image-not-supported` | warning | `image` is reserved and not displayed yet |
 | `walkthrough-role-missing` | warning | A role has no walkthrough section |
@@ -162,6 +165,13 @@ Errors make the adventure invalid. Warnings do not.
 
 ## Decisions where the spec is silent
 
+- **Symbolic links.** The engine's host storage (simulator and headless runner) opens every path
+  component inside the content root without following links, and the SD card's FAT file system
+  has no links at all. So a linked `adventure.toml`, role file or `walkthrough.toml` can't be
+  played, and the validator reports `file-symlink` for it. Files are opened the same
+  way, so a link swapped in after the check is an I/O failure (exit 5). The adventure directory
+  given on the command line is taken as given: a link to an adventure is a convenience, and the
+  engine is pointed at the real content directory separately.
 - **Flags read but never set are errors.** A condition on such a flag can never be true (or its
   negation is always true), which is almost always a typo. Flags set but never read are warnings.
   Flags are scoped to one role; the walkthrough's `flags` list does not count as "reading" a flag.
@@ -194,7 +204,9 @@ Errors make the adventure invalid. Warnings do not.
   playtest shows that the deduction is fair, and only the walkthrough shows that the engine accepts
   the answer. A prompt with both `clue` and `derived_from` is an error whatever the values hold,
   as in the engine. The same-role warning fires only when every entry points into the asking
-  role, because combining one's own information with the other player's is the point.
+  role, because combining one's own information with the other player's is the point, and not
+  when an entry is malformed, since that entry may have been meant for the other role. A repeated
+  entry is a warning (`clue-duplicate`), not an error: it is harmless, and the engine accepts it.
 - **Example id:** the warning is skipped only when the directory is named `example` inside a
   directory named `content`.
 - **Extras beyond the spec's list:** `scene-dead-end`, `file-unlisted`, `clue-same-role`,

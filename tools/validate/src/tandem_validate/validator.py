@@ -11,7 +11,7 @@ from .findings import Finding, Sink
 from .model import Role
 from .reader import Reader, join
 from .role_file import parse_role_file
-from .toml_io import load_toml
+from .toml_io import load_toml, present
 from .wording import humanize
 
 SUPPORTED_FORMAT = 1
@@ -24,6 +24,9 @@ ADVENTURE_MAX_COUNT = 512
 ROLE_MAX_COUNT = 1536
 WALKTHROUGH_MAX_COUNT = 8192
 TITLE_LIMIT = 38
+# The engine's rule for adventure ids, [a-z][a-z0-9_]{0,31}: the id names the save directory and
+# the library keeps every adventure's id in memory.
+ADVENTURE_ID_LIMIT = 32
 ROLE_NAME_LIMIT = 30
 ROLE_DESCRIPTION_LIMIT = 160
 
@@ -48,7 +51,7 @@ def validate(root: Path) -> list[Finding]:
         roles = _load_roles(root, adventure, sink)
 
     walk_path = root / "walkthrough.toml"
-    if walk_path.exists():
+    if present(walk_path):
         walk = load_toml(
             walk_path, "walkthrough.toml", sink, WALKTHROUGH_MAX_BYTES, WALKTHROUGH_MAX_COUNT
         )
@@ -105,7 +108,13 @@ def _check_header(adventure: dict[str, Any], reader: Reader, is_repo_example: bo
         )
     ident = reader.string(adventure, "id", "", required=True, displayed=False)
     if ident is not None:
-        reader.identifier(ident, "id", "The adventure id")
+        if reader.identifier(ident, "id", "The adventure id") and len(ident) > ADVENTURE_ID_LIMIT:
+            reader.error(
+                "id-too-long",
+                "id",
+                f"The adventure id is {len(ident)} characters long, but the limit is "
+                f"{ADVENTURE_ID_LIMIT}: the id names the adventure's save directory. Shorten it.",
+            )
         if ident == EXAMPLE_ID and not is_repo_example:
             reader.warn(
                 "adventure-id-example",
@@ -146,7 +155,8 @@ def _load_role(
         reader.error("role-file-path", join(where, "file"), f"'{file}' {problem}")
         return unavailable
     try:
-        exists = (root / file).is_file()
+        # A link counts as there, even a dangling one: load_toml reports it as a link.
+        exists = (root / file).is_file() or (root / file).is_symlink()
     except OSError as exc:
         if exc.errno != errno.ENAMETOOLONG:
             raise

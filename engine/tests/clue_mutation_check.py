@@ -19,8 +19,14 @@ uv runs pytest offline from its cache):
     python3 -I engine/tests/clue_mutation_check.py <scratch-dir>
 
 Exit status: 0 when every mutant is killed or listed as equivalent, 1 when
-one survives, 2 on usage or setup errors. Each anchor must match exactly
-once, so a mutant that no longer applies fails loudly instead of passing.
+one survives, 2 on usage or setup errors or when the harness checks itself
+and fails. Each anchor must match exactly once, so a mutant that no longer
+applies fails loudly instead of passing.
+
+The harness checks itself twice. CANARY mutants change only a comment, each
+right after a killed mutant in the same file, and must survive: a "killed"
+canary means a previous mutant's code was still being run. After the last
+mutant, the restored tree must build and pass both suites again.
 """
 
 # The anchors are verbatim source lines, some longer than the line limit.
@@ -30,10 +36,10 @@ from __future__ import annotations
 
 import io
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
-import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
@@ -126,11 +132,11 @@ MUTANTS = [
      "    for i, ref in action.derived_from[:1]:\n        _resolve(",
      "only the first derived_from entry resolved"),
     ("V21", VALIDATOR + "crosscheck.py",
-     "    if all(ref[0] == role.id for _, ref in action.derived_from):",
-     "    if any(ref[0] == role.id for _, ref in action.derived_from):",
+     "    if action.derived_from_well_formed and all(ref[0] == role.id for _, ref in action.derived_from):",
+     "    if action.derived_from_well_formed and any(ref[0] == role.id for _, ref in action.derived_from):",
      "one own-role place in derived_from warns"),
     ("V22", VALIDATOR + "crosscheck.py",
-     "    if all(ref[0] == role.id for _, ref in action.derived_from):",
+     "    if action.derived_from_well_formed and all(ref[0] == role.id for _, ref in action.derived_from):",
      "    if False:",
      "derived_from wholly in the asking role not warned"),
     ("V23", VALIDATOR + "crosscheck.py",
@@ -157,6 +163,27 @@ MUTANTS = [
      "    if item_texts is None:",
      "    if False:",
      "missing item not reported"),
+    # Review round 3: misspelt entries and repeats.
+    ("V29", VALIDATOR + "crosscheck.py",
+     "    if action.derived_from_well_formed and all(ref[0] == role.id for _, ref in action.derived_from):",
+     "    if all(ref[0] == role.id for _, ref in action.derived_from):",
+     "a misspelt entry also draws the same-role warning"),
+    ("V30", VALIDATOR + "role_file.py",
+     "            well_formed = False\n            continue",
+     "            continue",
+     "a non-text entry doesn't count as malformed"),
+    ("V31", VALIDATOR + "role_file.py",
+     '            _report_clue_format(ref, slot, reader, "The derived_from entry")\n            well_formed = False',
+     '            _report_clue_format(ref, slot, reader, "The derived_from entry")',
+     "a misspelt entry doesn't count as malformed"),
+    ("V32", VALIDATOR + "role_file.py",
+     "        elif parsed in first:",
+     "        elif False:",
+     "a repeated place not warned"),
+    ("CANARY-V", VALIDATOR + "role_file.py",
+     "        # By key, not by parsed value: the engine refuses both keys together whatever they hold.",
+     "        # CANARY: by key, not by parsed value; the engine refuses both keys whatever they hold.",
+     "comment only: must survive"),
     # Engine loader.
     ("E1", LOADER,
      "  if (!isIdentifier(roleId) || !isIdentifier(target)) {",
@@ -208,6 +235,10 @@ MUTANTS = [
      '"wrong_text", "clue", "derived_from"};',
      '"wrong_text", "clue"};',
      "derived_from is an unknown key"),
+    ("CANARY-E", LOADER,
+     "// The places the players combine to work the answer out (spec, \"Derived",
+     "// CANARY: the places the players combine to work the answer out (spec, \"Derived",
+     "comment only: must survive"),
     ("E13", LOADER,
      "  const std::string_view roleId = s.substr(0, colon == std::string_view::npos ? 0 : colon);",
      "  const std::string_view roleId = s.substr(0, colon == std::string_view::npos ? s.size() : colon);",
@@ -219,6 +250,10 @@ EQUIVALENT: dict[str, str] = {
     "E13": "without a ':' the target is empty, so the identifier check rejects "
            "the reference with the same message whatever the role part holds.",
 }
+
+
+def is_canary(mid: str) -> bool:
+    return mid.startswith("CANARY")
 
 
 def run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
@@ -251,26 +286,31 @@ def main() -> int:
         return 2
     tests = build / "engine" / "tandem_engine_tests"
     validate_dir = src / "tools" / "validate"
+    engine_sources = {Path(rel).name for _, rel, _, _, _ in MUTANTS if rel.startswith("engine/")}
 
-    # make compares modification times; see engine/tests/mutation_check.py.
-    # Every write gets a strictly increasing time in the future, and the
-    # library and test binary are deleted before every build.
-    clock = [time.time() + 60]
-
-    def write(path: Path, text: str) -> None:
-        path.write_text(text)
-        clock[0] += 2
-        os.utime(path, (clock[0], clock[0]))
+    # No timestamps are trusted. make rebuilds an object only when its source
+    # looks newer, and a mutated or restored source can look no newer than the
+    # object built from another version of it: stamping future times only
+    # helps until real build time overtakes the stamps (review round 3, T3).
+    # So every engine build first deletes the objects compiled from the
+    # mutated sources, the library and the test binary: whatever the clocks
+    # say, the build has to compile the current text. Python's bytecode cache
+    # is checked by modification time and size too, so none is written and
+    # any found is removed before each validator run.
+    os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 
     def engine_tests() -> str:
-        for stale in (build / "engine" / "libtandem_engine.a", tests):
-            stale.unlink(missing_ok=True)
+        stale = [p for name in engine_sources for p in build.rglob(f"{name}.o")]
+        for path in [*stale, build / "engine" / "libtandem_engine.a", tests]:
+            path.unlink(missing_ok=True)
         b = run(["cmake", "--build", str(build), "-j", "--target", "tandem_engine_tests"], scratch)
         if b.returncode != 0:
             return "build-failed"
         return "killed" if run([str(tests)], scratch).returncode != 0 else "survived"
 
     def validator_tests() -> str:
+        for cache in list(src.rglob("__pycache__")):
+            shutil.rmtree(cache)
         t = run(
             ["uv", "run", "--frozen", "--offline", "pytest", "-q", "-x", "-p", "no:cacheprovider"],
             validate_dir,
@@ -283,7 +323,7 @@ def main() -> int:
             return 2
 
     print(f"Clue-predicate mutation check of {head} (baselines pass)")
-    print(f"{'id':4} {'result':12} {'file':14} what it breaks")
+    print(f"{'id':8} {'result':12} {'file':14} what it breaks")
     surviving = []
     for mid, rel, original, mutant, what in MUTANTS:
         path = src / rel
@@ -294,17 +334,30 @@ def main() -> int:
                 file=sys.stderr,
             )
             return 2
-        write(path, text.replace(original, mutant))
-        result = engine_tests() if rel == LOADER else validator_tests()
-        write(path, text)
+        path.write_text(text.replace(original, mutant))
+        result = engine_tests() if rel.startswith("engine/") else validator_tests()
+        path.write_text(text)
+        if is_canary(mid):
+            print(f"{mid:8} {result:12} {Path(rel).name:14} {what}")
+            if result != "survived":
+                print(f"error: {mid} was {result}: the harness ran stale code", file=sys.stderr)
+                return 2
+            continue
         if result == "survived" and mid in EQUIVALENT:
             result = "equivalent"
         elif result == "survived":
             surviving.append(mid)
-        print(f"{mid:4} {result:12} {Path(rel).name:14} {what}")
+        print(f"{mid:8} {result:12} {Path(rel).name:14} {what}")
         if result == "build-failed":
             print(f"error: {mid} does not compile; fix the mutant", file=sys.stderr)
             return 2
+    # Every source is back as exported, so both suites must pass again; if one
+    # doesn't, some mutant outlived its run and the results above are void.
+    for name, check in (("engine", engine_tests), ("validator", validator_tests)):
+        if check() != "survived":
+            print(f"error: the restored {name} tests fail; the results are void", file=sys.stderr)
+            return 2
+    print("Restored tree: both suites pass.")
     for mid, why in EQUIVALENT.items():
         print(f"  {mid} is equivalent: {why}")
     if surviving:
