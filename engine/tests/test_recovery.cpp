@@ -1022,27 +1022,55 @@ TEST_CASE("after an id change into saves that can't be read, Restart this role s
   CHECK(sequenceIn(card.files[kSlot0]) == 1);  // mini's progress is untouched
 }
 
-TEST_CASE("progress dropped by an id change is told beside the new id's unreadable save, or its error") {
-  MemoryStorage content = miniContent();
+TEST_CASE("progress dropped by an id change is told truthfully, wherever the role then stands") {
+  // Review round 5, U9: the notice said the role went on from the saves
+  // under the new id even when there were none, or the role stopped on an
+  // error. And the game no longer holds anything for the old id (U3).
+  MemoryStorage content;
+  addAdventure(content, "mini", "mini", "Mini");
   MemoryStorage card;
   FaultyStorage saves(card);
-  Game g(content, saves, kMini);
+  Game g(content, saves, Game::Options{"", "", true});  // the library: the error's menu leads out
+  type(g, "1");
+  type(g, "1");
   saves.failAllWrites = true;
   REQUIRE(chooseAction(g, "Take the lamp"));  // not saved
-  content.files["mini/adventure.toml"] = replaced(kMiniAdventure, "id = \"mini\"", "id = \"renamed\"");
+  content.files["mini/adventure.toml"] =
+      replaced(content.files["mini/adventure.toml"], "id = \"mini\"", "id = \"renamed\"");
 
+  SUBCASE("the new id has a save: play goes on from it") {
+    detail::PortableState hall;
+    hall.scene = "hall";
+    hall.flags = {"door_open"};
+    card.files["renamed/slot0/solo.sav"] = detail::encodeSaveRecord(3, "renamed", "solo", hall);
+    g.reloadContent();
+    REQUIRE(g.snapshot().screen == "message");
+    CHECK(shows(g, "Progress that couldn't be saved was dropped: this adventure's id has changed. The role goes on "
+                   "from the save kept under the new id."));
+    press(g, Key::Enter);
+    CHECK(g.snapshot().flags == std::vector<std::string>{"door_open"});
+    CHECK(g.screenText().find("Saving failed") == std::string::npos);  // nothing unsaved is held now
+  }
+  SUBCASE("the new id has no saves: the role starts from the beginning, and says so") {
+    g.reloadContent();
+    REQUIRE(g.snapshot().screen == "message");
+    CHECK(shows(g, "Progress that couldn't be saved was dropped: this adventure's id has changed. There are no "
+                   "saves under the new id, so the role starts from the beginning."));
+    press(g, Key::Enter);
+    CHECK(g.snapshot().items.empty());
+    CHECK(g.screenText().find("Saving failed") == std::string::npos);
+  }
   SUBCASE("the new id's save file can't be decoded: one message says both") {
     card.files["renamed/slot0/solo.sav"] = "garbage";
     g.reloadContent();
     REQUIRE(g.snapshot().screen == "message");
-    CHECK(shows(g, "Progress that couldn't be saved was dropped: this adventure's id has changed, so the role "
-                   "goes on from the saves kept under the new id. Your saved progress could not be read, so this "
-                   "role starts from the beginning."));
+    CHECK(shows(g, "Progress that couldn't be saved was dropped: this adventure's id has changed. Your saved "
+                   "progress could not be read, so this role starts from the beginning."));
     press(g, Key::Enter);
     CHECK(g.snapshot().screen == "scene");
     CHECK(g.snapshot().items.empty());
   }
-  SUBCASE("the new id's save file can't be read: the error says both") {
+  SUBCASE("the new id's save file can't be read: the error says what was dropped, and leaving asks nothing") {
     card.files["renamed/slot0/solo.sav"] = "unreadable";
     saves.readFilter = [](const std::string& p, const ReadResult& d) {
       return p.rfind("renamed/", 0) == 0 ? statusRead(ReadResult::Status::Failed) : d;
@@ -1051,16 +1079,65 @@ TEST_CASE("progress dropped by an id change is told beside the new id's unreadab
     REQUIRE(onError(g));
     CHECK(g.snapshot().error ==
           "Save file renamed/slot0/solo.sav can't be read. Your saved progress is left untouched until it can be. "
-          "Progress that couldn't be saved was dropped: this adventure's id has changed, so the role goes on from "
-          "the saves kept under the new id.");
-    // Nothing of the old id's is held for the new one: leaving saves nothing.
-    saves.failAllWrites = false;
-    saves.readFilter = nullptr;
-    press(g, Key::Enter);
-    CHECK(g.snapshot().screen == "message");  // the garbage file: starts fresh, and says so
-    CHECK(card.files.count("renamed/slot1/solo.sav") == 0);
+          "Progress that couldn't be saved was dropped: this adventure's id has changed.");
+    // Nothing of the old id's is held any more, so there is nothing to
+    // save, or to ask about, on the way out.
+    const int writes = saves.writes;
+    press(g, Key::Escape);
+    g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another adventure"))));
+    CHECK(g.snapshot().screen == "library");
+    CHECK(saves.writes == writes);
   }
   CHECK(card.files.count(kSlot0) == 0);
+}
+
+TEST_CASE("progress reported dropped by an id change never comes back, even with the old id back") {
+  // The in-memory progress of the old id was dropped and the player told.
+  // Here the new id's role file is broken, so the slots stay open for the
+  // old id; changing the id back must still load the card, not the dropped
+  // progress.
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  FaultyStorage saves(card);
+  Game g(content, saves, kMini);
+  saves.failAllWrites = true;
+  REQUIRE(chooseAction(g, "Take the lamp"));  // not saved
+  const std::string role = content.files["mini/solo.toml"];
+  content.files["mini/solo.toml"] = "[";
+  g.reloadContent();  // fails: the lamp is held in memory
+  REQUIRE(onError(g));
+  content.files["mini/adventure.toml"] = replaced(kMiniAdventure, "id = \"mini\"", "id = \"renamed\"");
+  press(g, Key::Enter);  // the id has changed, and the role file is still broken
+  REQUIRE(onError(g));
+  CHECK(g.snapshot().error.find("Progress that couldn't be saved was dropped") != std::string::npos);
+  content.files["mini/adventure.toml"] = kMiniAdventure;
+  content.files["mini/solo.toml"] = role;
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items.empty());  // the card holds nothing for mini: the lamp was dropped
+}
+
+TEST_CASE("a role id change drops what couldn't be saved, says so, and leaves no stale failed save behind") {
+  // Review round 5, U3: the role-gone branch dropped the progress silently,
+  // and kept the failed-save flag, so the next role showed "Saving failed!".
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  FaultyStorage saves(card);
+  Game g(content, saves, Game::Options{"mini", ""});
+  type(g, "1");
+  saves.failAllWrites = true;
+  REQUIRE(chooseAction(g, "Take the lamp"));  // not saved
+  saves.failAllWrites = false;
+  content.files["mini/adventure.toml"] = replaced(kMiniAdventure, "id = \"solo\"", "id = \"duo\"");
+  g.reloadContent();
+  REQUIRE(g.snapshot().screen == "message");
+  CHECK(shows(g, "Progress that couldn't be saved was dropped: its role is no longer in this adventure."));
+  press(g, Key::Enter);
+  REQUIRE(g.snapshot().screen == "title");
+  type(g, "1");  // the role, now "duo": its own saves, none yet
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items.empty());
+  CHECK(g.screenText().find("Saving failed") == std::string::npos);
 }
 
 

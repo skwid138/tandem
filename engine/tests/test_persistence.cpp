@@ -457,8 +457,8 @@ TEST_CASE("progress that couldn't be saved isn't carried to a changed adventure 
   g.reloadContent();
   g.tick(1000000);
   CHECK(g.snapshot().screen == "message");
-  CHECK(flatText(g).find("Progress that couldn't be saved was dropped: this adventure's id has changed") !=
-        std::string::npos);
+  CHECK(flatText(g).find("Progress that couldn't be saved was dropped: this adventure's id has changed. There are "
+                         "no saves under the new id, so the role starts from the beginning.") != std::string::npos);
   press(g, Key::Enter);
   g.tick(1000000);
   CHECK(g.snapshot().screen == "scene");

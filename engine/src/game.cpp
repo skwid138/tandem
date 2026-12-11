@@ -107,9 +107,15 @@ constexpr std::string_view kConfirmRestart =
 constexpr std::string_view kConfirmPlayReadable = "Play on from the last save that can be read? ";
 constexpr std::string_view kConfirmPlayReadableEnd =
     " can't be read: it will be replaced, and any progress it holds will be lost.";
-constexpr std::string_view kProgressDropped =
-    "Progress that couldn't be saved was dropped: this adventure's id has changed, so the role goes on from the "
-    "saves kept under the new id.";
+// A reload dropped progress that couldn't be saved (review round 5, U3, U9):
+// why, then where play goes on, said only when it is true.
+constexpr std::string_view kDroppedIdChanged =
+    "Progress that couldn't be saved was dropped: this adventure's id has changed.";
+constexpr std::string_view kDroppedGoesOn = " The role goes on from the save kept under the new id.";
+constexpr std::string_view kDroppedStartsOver =
+    " There are no saves under the new id, so the role starts from the beginning.";
+constexpr std::string_view kDroppedRoleGone =
+    "Progress that couldn't be saved was dropped: its role is no longer in this adventure.";
 constexpr std::string_view kResetFailed =
     "Couldn't start over: the saves couldn't be changed. Your progress is as it was.";
 constexpr std::string_view kResetPending = "This role will start over once its content loads.";
@@ -217,6 +223,7 @@ struct Game::Impl {
     }
     PortableState saved;
     const SaveSlots::Found found = slots.open(adventure.id, info.id, saved, agreed);
+    startedFrom = found;
     if (found == SaveSlots::Found::Unavailable) {
       // Not playable, so nothing can be saved over the slot it couldn't
       // read; a retry opens the slots again.
@@ -458,10 +465,17 @@ struct Game::Impl {
         error = contentPath(adventureDir, "adventure.toml") + ": there is no role '" + chosenRole + "'";
         showError();
       } else {
-        // The role chosen on the title screen is gone: choose again.
+        // The role chosen on the title screen is gone: choose again. What
+        // it held in memory goes with it (it never moves to another role),
+        // and the player is told if any of it couldn't be saved (U3).
+        const bool dropped = keep && saveFailed;
         carried.reset();
+        saveFailed = false;
         chosenRole.clear();
         showTitle();
+        if (dropped) {
+          showMessage(kDroppedRoleGone, adventure.title, ScreenId::Title, false);
+        }
       }
       return;
     }
@@ -500,20 +514,23 @@ struct Game::Impl {
   }
 
   // After a reload that found the adventure's id changed under progress that
-  // couldn't be saved: the role has started from the new id's saves (its
-  // scene, the unreadable save's notice, or an error); say what was lost.
+  // couldn't be saved: the role has started as if just chosen (its scene,
+  // the unreadable save's notice, or an error); say what was lost, and where
+  // play goes on only where it does (U9).
   void tellProgressDropped() {
     if (screen == ScreenId::Error) {
       error += ' ';
-      error += kProgressDropped;
+      error += kDroppedIdChanged;
       errorDisplay = normalizeLine(error);
       rebuild();
       return;
     }
-    droppedText.assign(kProgressDropped);
+    droppedText.assign(kDroppedIdChanged);
     if (screen == ScreenId::Message) {
       droppedText += ' ';
-      droppedText += messageText;
+      droppedText += messageText;  // the unreadable save's notice says where play goes on
+    } else {
+      droppedText += startedFrom == SaveSlots::Found::Record ? kDroppedGoesOn : kDroppedStartsOver;
     }
     showMessage(droppedText, adventure.title, ScreenId::Scene, true);
   }
@@ -808,6 +825,9 @@ struct Game::Impl {
         break;
       case ScreenId::Prompt:
         openPrompt(promptAction);
+        break;
+      case ScreenId::Title:
+        showTitle();
         break;
       default:
         enterScene(afterMessageReveal);
@@ -1567,6 +1587,8 @@ struct Game::Impl {
   std::string restartText;
   // The message after a reload that dropped progress (tellProgressDropped).
   std::string droppedText;
+  // What the last startRole() found in the slots.
+  SaveSlots::Found startedFrom = SaveSlots::Found::Nothing;
 
   std::vector<Line> lines;
   int scroll = 0;

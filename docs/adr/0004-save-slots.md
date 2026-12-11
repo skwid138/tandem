@@ -150,9 +150,9 @@ The model test (`engine/tests/test_save_model.cpp`) plays random sequences of sa
 
 ### Progress never moves to another adventure id (R4)
 
-- **Before:** when a reload (Enter on an error screen, or F5 in the simulator) found that the adventure's `id` had changed, it opened the new id's slots but kept the progress in memory, so the next save wrote the old id's progress into the new id's saves, over any record already there. A role id change was already isolated: the role is gone, so the player chooses again or sees an error.
+- **Before:** when a reload (Enter on an error screen, or F5 in the simulator) found that the adventure's `id` had changed, it opened the new id's slots but kept the progress in memory, so the next save wrote the old id's progress into the new id's saves, over any record already there. A role id change was already isolated: the role is gone, so the player chooses again or sees an error. (Amended in review round 5, U3: but what that role held in memory was dropped without a word, and a stale "Saving failed!" stayed for the next role.)
 - **Decision (the owner's): strong isolation.** Progress belongs to one (adventure id, role id) and is never migrated automatically. Ordinary edits under the same ids keep it, as before.
-- **Now:** a reload that finds the slots aren't open for the adventure's id starts the role as if it had just been chosen, from the new id's own saves or fresh; the progress stays on the card under the old id. Progress that couldn't be saved is dropped, and the player is told ("Progress that couldn't be saved was dropped: this adventure's id has changed, …"). No save is attempted under the old id first: a retry never writes, and saves were already failing.
+- **Now:** a reload that finds the slots aren't open for the adventure's id starts the role as if it had just been chosen, from the new id's own saves or fresh; the progress stays on the card under the old id. Progress that couldn't be saved is dropped, and the player is told ("Progress that couldn't be saved was dropped: this adventure's id has changed."; since round 5, U9, followed by where play goes on, only where that is true). No save is attempted under the old id first: a retry never writes, and saves were already failing.
 - **Consequences:** the progress held in memory always belongs to the slots that are open, so a reload that keeps it never reopens them (see R2), and nothing can be saved across ids. There is no migration feature.
 
 ## Amendments (2026-12-11, review round 5)
@@ -173,6 +173,11 @@ Two more independent reviews of the round-4 fixes (at `7401645`), one on persist
 ### Cleared means the write said it landed (P4, U8)
 
 - A slot that reads back with no record counts as cleared only if its write returned true: a read can be wrong, and the old record may still be there. Beside a readable newest record, only the fresh state itself will do before that record is touched. A restart is done only if at least one slot holds the fresh state.
+
+### What a reload drops, it says truthfully (U3, U9)
+
+- **A role id change** (the role chosen on the title screen is gone) now drops what that role held in memory like an adventure id change: the failed-save flag is cleared, and if anything couldn't be saved, a message says so before the role selection ("Progress that couldn't be saved was dropped: its role is no longer in this adventure.").
+- **The adventure id change's notice** said the role went on "from the saves kept under the new id", even when there were none, or when the role then stopped on an error. It now says "The role goes on from the save kept under the new id." only after a save loaded, "There are no saves under the new id, so the role starts from the beginning." when there were none, joins the unreadable save's own notice, and on an error says only what was dropped.
 
 ### Found by the model test
 
