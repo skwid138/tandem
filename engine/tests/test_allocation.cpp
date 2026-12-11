@@ -169,3 +169,27 @@ TEST_CASE("rendering cue sounds allocates nothing") {
   }
   CHECK(gAllocations.load() - before == 0);
 }
+
+TEST_CASE("the library screen: frames and moving the selection allocate nothing") {
+  MemoryStorage content;
+  for (int i = 0; i < 12; ++i) {
+    const std::string n = std::to_string(10 + i);
+    addAdventure(content, "adv" + n, "adv" + n, "Adventure " + n);
+  }
+  MemoryStorage saves;
+  Framebuffer frame;
+  Game g(content, saves, Game::Options{"", "", true});
+  REQUIRE(g.snapshot().screen == "library");
+  CHECK(allocationsDuring(
+            [](Game& game, Framebuffer& f) {
+              for (int i = 0; i < 11; ++i) {
+                press(game, Key::Down);
+                game.tick(16);
+                game.render(f);
+              }
+              game.handleKey(characterKey(';'));
+              press(game, Key::Escape);  // the top: nothing happens
+              game.render(f);
+            },
+            g, frame) == 0);
+}

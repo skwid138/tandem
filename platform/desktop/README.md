@@ -17,6 +17,7 @@ build/platform/desktop/tandem-sim
 build/platform/desktop/tandem-sim --roles archivist,gardener
 build/platform/desktop/tandem-sim --role gardener --scale 4
 build/platform/desktop/tandem-sim --content private/adventures --adventure mygame --saves private/saves
+build/platform/desktop/tandem-sim --library --content private/adventures --saves private/saves
 ```
 
 Personal adventures live in `private/adventures/` (git-ignored), as [docs/authoring.md](../../docs/authoring.md) describes.
@@ -25,6 +26,7 @@ Personal adventures live in `private/adventures/` (git-ignored), as [docs/author
 |---|---|---|
 | `--content <root>` | `content` | directory holding adventures |
 | `--adventure <dir>` | `example` | adventure directory inside `<root>` |
+| `--library` | | every adventure directory in `<root>`, on a library screen in each view; the game's keys choose the adventure and the role. Not with `--adventure`, `--role` or `--roles` |
 | `--saves <dir>` | `saves` | saves root: player 1 uses `<dir>/p1`, player 2 `<dir>/p2` |
 | `--screenshots-dir <dir>` | `out` | where F12 writes screenshots |
 | `--scale <n>` | `3` | integer pixel scale, 1 to 8 |
@@ -83,7 +85,7 @@ Sound is off unless `--sound` is given or F10 turns it on. Each view has its own
 
 ## Tests
 
-`ctest` runs `tandem_sim_tests` (option parsing, key mapping, present pacing, layout math), `tandem_sim_sdl_tests` (the simulator itself under SDL's dummy video driver: view switching, the composite's pixels against each game's frame, the highlight, screenshots, quitting, the F6 log, escaped log lines, presenting only on change and the present cap, and retrying from the error screen with Enter or F5 after the files are fixed), sound without an audio device (`test_sound_output.cpp`: the option, F10, how much is queued, the channels; `test_simulator_sound.cpp` under SDL's dummy audio driver: F10 on and off, cues from either view queued, a missing audio driver logged and silent), three smoke runs of the real binary (`tandem_sim_smoke_*`, with `SDL_VIDEODRIVER=dummy`, `SDL_AUDIODRIVER=dummy` and `--frames`, one with `--sound`), and its exit codes. To run a smoke test by hand without a window:
+`ctest` runs `tandem_sim_tests` (option parsing, key mapping, present pacing, layout math), `tandem_sim_sdl_tests` (the simulator itself under SDL's dummy video driver: view switching, the composite's pixels against each game's frame, the highlight, screenshots, quitting, the F6 log, escaped log lines, presenting only on change and the present cap, retrying from the error screen with Enter or F5 after the files are fixed, and the library), sound without an audio device (`test_sound_output.cpp`: the option, F10, how much is queued, the channels; `test_simulator_sound.cpp` under SDL's dummy audio driver: F10 on and off, cues from either view queued, a missing audio driver logged and silent), three smoke runs of the real binary (`tandem_sim_smoke_*`, with `SDL_VIDEODRIVER=dummy`, `SDL_AUDIODRIVER=dummy` and `--frames`, one with `--sound`), and its exit codes. To run a smoke test by hand without a window:
 
 ```sh
 SDL_VIDEODRIVER=dummy build/platform/desktop/tandem-sim --frames 10

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
 namespace tandem {
 
@@ -14,6 +15,19 @@ struct ReadResult {
   };
   Status status = Status::Failed;
   std::string data;
+
+  bool ok() const { return status == Status::Ok; }
+};
+
+struct ListResult {
+  enum class Status {
+    Ok,       // `names` holds every directory inside the path
+    Missing,  // no such directory
+    TooMany,  // more than the caller's limit; `names` is empty
+    Failed,   // the path isn't a directory, or it couldn't be listed
+  };
+  Status status = Status::Failed;
+  std::vector<std::string> names;  // in no particular order
 
   bool ok() const { return status == Status::Ok; }
 };
@@ -58,6 +72,18 @@ class Storage {
   // delete any file. The default does nothing and succeeds: a host
   // directory needs no refresh.
   virtual bool refresh() { return true; }
+
+  // The names of the directories directly inside `path` ("" is the root):
+  // not files, not "." or "..", and, where the medium has them, not
+  // symlinks. More than `maxEntries` is TooMany, with no names, so a full
+  // card costs no more RAM than the limit; the caller sorts. The adventure
+  // library (Game::Options::library) needs it; the default lists nothing
+  // (Failed), so a backend without it plays one adventure as before.
+  virtual ListResult listDirectories(const std::string& path, std::size_t maxEntries) {
+    (void)path;
+    (void)maxEntries;
+    return ListResult{};
+  }
 };
 
 }  // namespace tandem

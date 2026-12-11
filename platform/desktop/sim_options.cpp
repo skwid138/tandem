@@ -8,7 +8,7 @@ namespace tandem::desktop {
 const char* const kSimHelp = R"(tandem-sim: the desktop simulator. Two games side by side, one per player.
 
 Usage:
-  tandem-sim [--content <root>] [--adventure <dir>] [--saves <dir>]
+  tandem-sim [--content <root>] [--adventure <dir> | --library] [--saves <dir>]
              [--screenshots-dir <dir>] [--scale <n>]
              [--role <id> | --roles <left>,<right>] [--frames <n>] [--sound]
   tandem-sim -h | --help
@@ -16,6 +16,10 @@ Usage:
 Options (an option's value may also be given as --option=value):
   --content <root>         directory holding adventures (default: content)
   --adventure <dir>        adventure directory inside <root> (default: example)
+  --library                every adventure directory in <root>, on a library
+                           screen in each view; the game's keys choose the
+                           adventure and the role (not with --adventure,
+                           --role or --roles)
   --saves <dir>            saves root; player 1 uses <dir>/p1 and player 2
                            <dir>/p2, like two SD cards (default: saves)
   --screenshots-dir <dir>  where F12 writes 240x135 PNGs (default: out)
@@ -82,6 +86,7 @@ SimOptionsResult parseSimOptions(const std::vector<std::string>& args) {
   SimOptions o;
   bool sawRole = false;
   bool sawRoles = false;
+  bool sawAdventure = false;
   for (std::size_t i = 0; i < args.size(); ++i) {
     const std::string& arg = args[i];
     if (arg == "-h" || arg == "--help") {
@@ -96,6 +101,13 @@ SimOptionsResult parseSimOptions(const std::vector<std::string>& args) {
         return usage("option --sound takes no value");
       }
       o.sound = true;
+      continue;
+    }
+    if (name == "--library") {
+      if (eq != std::string::npos) {
+        return usage("option --library takes no value");
+      }
+      o.library = true;
       continue;
     }
     static const char* const kNames[] = {"--content", "--adventure", "--saves", "--screenshots-dir",
@@ -123,6 +135,7 @@ SimOptionsResult parseSimOptions(const std::vector<std::string>& args) {
     if (name == "--content") {
       o.contentRoot = value;
     } else if (name == "--adventure") {
+      sawAdventure = true;
       o.adventure = value;
     } else if (name == "--saves") {
       o.savesDir = value;
@@ -157,6 +170,9 @@ SimOptionsResult parseSimOptions(const std::vector<std::string>& args) {
   }
   if (sawRole && sawRoles) {
     return usage("use --role or --roles, not both");
+  }
+  if (o.library && (sawAdventure || sawRole || sawRoles)) {
+    return usage("--library chooses the adventure and the roles on screen: drop --adventure, --role and --roles");
   }
   SimOptionsResult r;
   r.status = SimOptionsResult::Status::Run;

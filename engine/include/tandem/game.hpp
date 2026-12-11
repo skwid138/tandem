@@ -15,21 +15,24 @@ namespace tandem {
 
 // A read-only view of a game for tests, the headless runner and debugging.
 struct GameSnapshot {
-  // The UI view: "title", "scene", "actions", "prompt", "message",
-  // "inventory", "ending", "menu" (Escape from a scene or an ending) or
-  // "error".
+  // The UI view: "library", "title", "scene", "actions", "prompt",
+  // "message", "inventory", "ending", "menu" (Escape from a scene or an
+  // ending) or "error".
   std::string screen;
   std::string roleId;   // empty before a role is chosen
   std::string sceneId;  // empty before a role is chosen
   std::vector<std::string> flags;  // sorted
   std::vector<std::string> items;  // sorted
   std::string error;    // set when screen == "error"
+  // The adventure being played; empty on the library screen.
+  std::string adventureDir;
 };
 
 // The platform-facing facade: everything a backend (simulator, headless
-// runner, firmware) needs. One Game is one player's device: one adventure, one
-// role, its own state and its own saves. Two Games never share anything;
-// players cooperate by talking to each other.
+// runner, firmware) needs. One Game is one player's device: one adventure
+// (or a library of them, one at a time), one role at a time, its own state
+// and its own saves. Two Games never share anything; players cooperate by
+// talking to each other.
 //
 // A Game never throws and never aborts on bad content or a bad save. It shows
 // an error screen instead, because on the device there is nobody to read a
@@ -41,6 +44,13 @@ class Game {
     std::string adventureDir;
     // Role to play. Empty: show the role selection screen.
     std::string roleId;
+    // Offer every adventure directory in the content storage on a library
+    // screen (Storage::listDirectories); adventureDir is then unused, and
+    // roleId, if set, applies to whichever adventure is chosen. Each
+    // adventure keeps its saves under its id, and every directory whose id
+    // another one shares is refused, so no two ever share saves. False: the
+    // one adventure in adventureDir, as before.
+    bool library = false;
   };
 
   Game(Storage& content, Storage& saves, Options options);

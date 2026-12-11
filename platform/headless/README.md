@@ -8,14 +8,14 @@ Build it with the rest of the project (see the top-level [README](../../README.m
 
 ```text
 tandem-headless walkthrough --content <root> --adventure <dir> [--role <id>]
-tandem-headless play --content <root> --adventure <dir> --role <id>
+tandem-headless play --content <root> (--adventure <dir> --role <id> | --library)
                      [--saves <dir>] [--keys <script> | --keys-file <path>]
                      [--screenshot <out.png>] [--screenshots-dir <dir>]
 tandem-headless -h | --help
 ```
 
 - **`walkthrough`** plays `<dir>/walkthrough.toml` for one role, or for every role in `<dir>/adventure.toml` in file order, and reports each result. The engine lists the roles (`tandem::adventureRoleIds`); the runner never parses content itself. A role without a section in `walkthrough.toml` (or with no `walkthrough.toml` at all) is **skipped**: it reports `"skipped": true` with the engine's message, and that is not a failure. Walkthroughs use no saves.
-- **`play`** starts one role, feeds it a key script and reports the final game snapshot (`tandem::GameSnapshot`). Without `--saves`, saves go to a temporary directory that is removed afterwards, so every run starts fresh; with it, saves land in `<saves>/<adventure id>/slot0/` and `slot1/`. `--screenshots-dir` writes `step-0000.png` before the first step and `step-NNNN.png` after each step. `--screenshot` writes the final frame.
+- **`play`** starts one role, feeds it a key script and reports the final game snapshot (`tandem::GameSnapshot`). Without `--saves`, saves go to a temporary directory that is removed afterwards, so every run starts fresh; with it, saves land in `<saves>/<adventure id>/slot0/` and `slot1/`. `--screenshots-dir` writes `step-0000.png` before the first step and `step-NNNN.png` after each step. `--screenshot` writes the final frame. With `--library` instead of `--adventure` and `--role`, the game starts on the library of every adventure in `<root>` and the key script chooses both (for example `--keys type:11`, the first adventure's first role); the JSON then says `"library": true` instead of naming the adventure. The snapshot's `adventureDir` names the adventure being played.
 
 Any option's value can also be given as `--option=value`.
 
@@ -87,4 +87,4 @@ build/platform/headless/tandem-headless play --content private/adventures --adve
 
 ## Tests
 
-`ctest` runs the in-process CLI tests (`tandem_headless_tests`: passed, failed and skipped roles, the menu, a retry on the error screen, I/O failures, escaping, the reported cues), `tandem-cues` (`test_cue_audition.cpp`, `tandem_cues_*`), end-to-end checks of the real binary's exit codes (`tandem_headless_cli_*`), and `tandem_headless_walkthrough_example`, which plays the reference adventure for both roles, including its `hidden` and `wrong` steps.
+`ctest` runs the in-process CLI tests (`tandem_headless_tests`: passed, failed and skipped roles, the menu, a retry on the error screen, the library, I/O failures, escaping, the reported cues), `tandem-cues` (`test_cue_audition.cpp`, `tandem_cues_*`), end-to-end checks of the real binary's exit codes (`tandem_headless_cli_*`), and `tandem_headless_walkthrough_example`, which plays the reference adventure for both roles, including its `hidden` and `wrong` steps.

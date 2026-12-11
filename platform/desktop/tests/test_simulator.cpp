@@ -383,3 +383,30 @@ TEST_CASE("Enter on a view's error screen tries again, and F5 still reloads") {
   sim->frame(0);
   CHECK(sim->viewFrame(0).pixel(0, 0) == playing);
 }
+
+TEST_CASE("--library: each view starts on the library, and its keys choose an adventure and a role") {
+  TempDir dir;
+  auto options = optionsIn(dir);
+  options.library = true;
+  auto sim = start(options);
+  sim->frame(0);
+  // The library has no animation, so the view must match a game's frame
+  // exactly.
+  tandem::host::HostStorage content(options.contentRoot);
+  tandem::host::HostStorage saves(dir.path / "reference-saves");
+  tandem::Game reference(content, saves, tandem::Game::Options{"", "", true});
+  tandem::Framebuffer expected;
+  reference.render(expected);
+  REQUIRE(reference.snapshot().screen == "library");
+  CHECK(std::equal(expected.data(), expected.data() + tandem::kScreenWidth * tandem::kScreenHeight,
+                   sim->viewFrame(0).data()));
+  SDL_Event text = ofType(SDL_TEXTINPUT);
+  std::strcpy(text.text.text, "1");
+  sim->handleEvent(text);
+  sim->frame(0);
+  reference.handleKey(tandem::characterKey('1'));
+  reference.render(expected);
+  REQUIRE(reference.snapshot().screen == "title");
+  CHECK(std::equal(expected.data(), expected.data() + tandem::kScreenWidth * tandem::kScreenHeight,
+                   sim->viewFrame(0).data()));
+}

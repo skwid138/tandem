@@ -32,7 +32,7 @@ constexpr const char* kHelp = R"(tandem-headless: play tandem adventures without
 
 Usage:
   tandem-headless walkthrough --content <root> --adventure <dir> [--role <id>]
-  tandem-headless play --content <root> --adventure <dir> --role <id>
+  tandem-headless play --content <root> (--adventure <dir> --role <id> | --library)
                        [--saves <dir>] [--keys <script> | --keys-file <path>]
                        [--screenshot <out.png>] [--screenshots-dir <dir>]
   tandem-headless -h | --help
@@ -51,6 +51,9 @@ Options (an option's value may also be given as --option=value):
   --content <root>         directory holding adventures, e.g. content
   --adventure <dir>        adventure directory inside <root>, e.g. example
   --role <id>              role id from adventure.toml
+  --library                play: start on the library of every adventure in
+                           <root>; the key script chooses the adventure and
+                           the role (not with --adventure or --role)
   --saves <dir>            play: keep saves in <dir> (created as needed)
   --keys <script>          play: the key script, inline
   --keys-file <path>       play: read the key script from a file
@@ -84,6 +87,7 @@ Exit codes:
 
 struct Options {
   std::string command;
+  bool library = false;
   std::optional<std::string> content;
   std::optional<std::string> adventure;
   std::optional<std::string> role;
@@ -136,6 +140,16 @@ std::string parseOptions(const std::vector<std::string>& args, Options& o, bool&
     }
     const std::size_t eq = arg.find('=');
     const std::string name = arg.substr(0, eq);
+    if (name == "--library") {
+      if (o.command != "play") {
+        return "option --library applies to play only";
+      }
+      if (eq != std::string::npos) {
+        return "option --library takes no value";
+      }
+      o.library = true;
+      continue;
+    }
     const OptionSpec* spec = nullptr;
     for (const auto& candidate : kOptionSpecs) {
       if (name == candidate.name) {
@@ -167,11 +181,15 @@ std::string parseOptions(const std::vector<std::string>& args, Options& o, bool&
   if (!o.content) {
     return "missing --content <root>";
   }
-  if (!o.adventure) {
+  if (o.library) {
+    if (o.adventure || o.role) {
+      return "--library chooses the adventure and the role with keys: drop --adventure and --role";
+    }
+  } else if (!o.adventure) {
     return "missing --adventure <dir>";
   }
   if (o.command == "play") {
-    if (!o.role) {
+    if (!o.role && !o.library) {
       return "play needs --role <id>";
     }
     if (o.keys && o.keysFile) {
@@ -197,7 +215,11 @@ Json baseReport(const Options& o) {
   Json report = Json::object();
   report.set("version", Json::number(1));
   report.set("command", Json::string(o.command));
-  report.set("adventure", Json::string(*o.adventure));
+  if (o.library) {
+    report.set("library", Json::boolean(true));
+  } else {
+    report.set("adventure", Json::string(*o.adventure));
+  }
   if (o.role) {
     report.set("role", Json::string(*o.role));
   }
@@ -333,6 +355,7 @@ std::string stepFileName(std::size_t step) {
 Json snapshotJson(const GameSnapshot& s) {
   Json j = Json::object();
   j.set("screen", Json::string(s.screen));
+  j.set("adventureDir", Json::string(s.adventureDir));
   j.set("roleId", Json::string(s.roleId));
   j.set("sceneId", Json::string(s.sceneId));
   j.set("flags", stringArray(s.flags));
@@ -378,7 +401,8 @@ int runPlayCommand(const Options& o, std::ostream& out, std::ostream& err) {
   host::HostStorage saves(savesRoot);
   // 64,800 bytes: on the heap, as the framebuffer contract asks.
   auto frame = std::make_unique<Framebuffer>();
-  Game game(content, saves, Game::Options{*o.adventure, *o.role});
+  Game game(content, saves,
+            o.library ? Game::Options{"", "", true} : Game::Options{*o.adventure, *o.role});
 
   Json shots = Json::array();
   std::string writeError;

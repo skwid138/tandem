@@ -258,6 +258,36 @@ TEST_CASE("Enter on the error screen tries again; with the files unchanged the e
   CHECK(contains(r.out, "adv/adventure.toml, line 1: unsupported format 2"));
 }
 
+TEST_CASE("play --library chooses the adventure and the role with keys") {
+  TempDir dir;
+  writeFixture(dir, true);  // adv/: roles first and second
+  dir.write("other/adventure.toml",
+            "format = 1\nid = \"other\"\ntitle = \"Other\"\n"
+            "[[roles]]\nid = \"solo\"\nname = \"Solo\"\ndescription = \"One.\"\nstart = \"a\"\nfile = \"solo.toml\"\n");
+  const Run r = run({"play", "--library", "--content", dir.path.string(), "--keys", "type:12"});
+  CHECK(r.code == 0);
+  CHECK(contains(r.out, "\"library\": true"));
+  CHECK_FALSE(contains(r.out, "\"adventure\": "));
+  CHECK(contains(r.out, "\"adventureDir\": \"adv\""));
+  CHECK(contains(r.out, "\"roleId\": \"second\""));
+  CHECK(contains(r.out, "\"screen\": \"scene\""));
+
+  const Run listed = run({"play", "--library", "--content", dir.path.string()});
+  CHECK(listed.code == 0);
+  CHECK(contains(listed.out, "\"screen\": \"library\""));
+  CHECK(contains(listed.out, "\"adventureDir\": \"\""));
+
+  for (const auto& args : std::vector<std::vector<std::string>>{
+           {"play", "--library", "--content", dir.path.string(), "--adventure", "adv"},
+           {"play", "--library", "--content", dir.path.string(), "--role", "first"},
+           {"play", "--library=yes", "--content", dir.path.string()},
+           {"walkthrough", "--library", "--content", dir.path.string(), "--adventure", "adv"}}) {
+    const Run bad = run(args);
+    CHECK(bad.code == 2);
+    CHECK(contains(bad.err, "--library"));
+  }
+}
+
 TEST_CASE("play reports the final snapshot and writes the screenshots it was asked for") {
   TempDir dir;
   const fs::path shots = dir.path / "shots";

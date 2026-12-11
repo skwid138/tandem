@@ -6,7 +6,9 @@
 #include <functional>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
+#include <vector>
 
 #include "host_storage.hpp"
 #include "tandem/game.hpp"
@@ -35,6 +37,7 @@ class MemoryStorage : public Storage {
   ReadResult read(const std::string& path, std::size_t maxBytes) override {
     ++reads;
     lastMaxBytes = maxBytes;
+    readPaths.push_back(path);
     const auto it = files.find(path);
     if (it == files.end()) {
       return statusRead(ReadResult::Status::Missing);
@@ -51,10 +54,53 @@ class MemoryStorage : public Storage {
     return true;
   }
 
+  // The directories are the first path components below `path` of the
+  // files, plus `emptyDirs` at the root. Listed in reverse order, so tests
+  // prove that callers sort.
+  ListResult listDirectories(const std::string& path, std::size_t maxEntries) override {
+    ++lists;
+    ListResult r;
+    if (listStatus != ListResult::Status::Ok) {
+      r.status = listStatus;
+      return r;
+    }
+    const std::string prefix = path.empty() ? "" : path + "/";
+    std::set<std::string> dirs;
+    bool exists = path.empty();
+    for (const auto& file : files) {
+      if (file.first.rfind(prefix, 0) != 0) {
+        continue;
+      }
+      exists = true;
+      const std::size_t slash = file.first.find('/', prefix.size());
+      if (slash != std::string::npos) {
+        dirs.insert(file.first.substr(prefix.size(), slash - prefix.size()));
+      }
+    }
+    if (path.empty()) {
+      dirs.insert(emptyDirs.begin(), emptyDirs.end());
+    }
+    if (!exists) {
+      r.status = ListResult::Status::Missing;
+      return r;
+    }
+    if (dirs.size() > maxEntries) {
+      r.status = ListResult::Status::TooMany;
+      return r;
+    }
+    r.names.assign(dirs.rbegin(), dirs.rend());
+    r.status = ListResult::Status::Ok;
+    return r;
+  }
+
   std::map<std::string, std::string> files;
+  std::set<std::string> emptyDirs;
+  ListResult::Status listStatus = ListResult::Status::Ok;
   int reads = 0;
   int writes = 0;
+  int lists = 0;
   std::size_t lastMaxBytes = 0;
+  std::vector<std::string> readPaths;
 };
 
 // Wraps a MemoryStorage and injects the failures ADR-0004 has to survive.
@@ -218,6 +264,15 @@ inline std::string replaced(std::string text, const std::string& from, const std
   }
   text.replace(pos, from.size(), to);
   return text;
+}
+
+// Adds the mini adventure in `dir`, with its own id and title, so a test
+// can build a library of several.
+inline void addAdventure(MemoryStorage& s, const std::string& dir, const std::string& id, const std::string& title) {
+  s.files[dir + "/adventure.toml"] =
+      replaced(replaced(kMiniAdventure, "id = \"mini\"", "id = \"" + id + "\""), "title = \"Mini\"",
+               "title = \"" + title + "\"");
+  s.files[dir + "/solo.toml"] = kMiniRole;
 }
 
 // content/example, copied into memory so tests can edit and fault it.
