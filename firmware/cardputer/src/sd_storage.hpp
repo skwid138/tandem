@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <dirent.h>
 #include <optional>
 #include <string>
 #include <utility>
@@ -22,6 +23,11 @@ struct FileIo {
   int (*close)(int fd);
   int (*fstat)(int fd, struct stat* st);
   int (*mkdir)(const char* path, mode_t mode);
+  // For listDirectories().
+  DIR* (*openDir)(const char* path);
+  struct dirent* (*readDir)(DIR* dir);
+  int (*closeDir)(DIR* dir);
+  int (*stat)(const char* path, struct stat* st);
 };
 
 // The real calls.
@@ -75,6 +81,14 @@ class SdStorage final : public Storage {
   // entry and the card has finished (f_sync, then f_close). No atomicity:
   // see docs/research/embedded-platform.md (FAT persistence semantics).
   bool write(const std::string& path, const std::string& data) override;
+
+  // The directories directly inside `path` ("" is this storage's root), for
+  // the adventure library. Each entry is judged by stat(), not by readdir's
+  // d_type. Stops reading at the first directory past `maxEntries`: TooMany,
+  // with no names. Missing if the directory doesn't exist (ENOENT); Failed
+  // for a path outside the root, a file, a card that isn't mounted, or any
+  // error while listing, never a partial list.
+  ListResult listDirectories(const std::string& path, std::size_t maxEntries) override;
 
   // Remounts the shared card (SdCard::remount): a card pulled and put back
   // leaves a stale mount. Touches no file. False while the card can't be

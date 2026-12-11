@@ -4,11 +4,14 @@
 
 #include <doctest.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
+#include <dirent.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -353,9 +356,21 @@ int fsync(int fd) { ++count; return ::fsync(fd); }
 int close(int fd) { ++count; return ::close(fd); }
 int fstat(int fd, struct stat* st) { ++count; return ::fstat(fd, st); }
 int mkdir(const char* p, mode_t m) { ++count; return ::mkdir(p, m); }
+int opened = 0;  // directories opened and not closed
+int readdirs = 0;
+DIR* openDir(const char* p) {
+  ++count;
+  DIR* d = ::opendir(p);
+  if (d != nullptr) ++opened;
+  return d;
+}
+struct dirent* readDir(DIR* d) { ++count; ++readdirs; return ::readdir(d); }
+int closeDir(DIR* d) { ++count; --opened; return ::closedir(d); }
+int stat(const char* p, struct stat* st) { ++count; return ::stat(p, st); }
 
 const tandem::cardputer::FileIo& io() {
-  static const tandem::cardputer::FileIo f{openRead, openWrite, read, write, fsync, close, fstat, mkdir};
+  static const tandem::cardputer::FileIo f{openRead, openWrite, read, write, fsync, close, fstat, mkdir,
+                                           openDir, readDir, closeDir, stat};
   return f;
 }
 
@@ -449,4 +464,194 @@ TEST_CASE("only ENOENT is Missing; every other open error is Failed") {
     calls::openErrno = e;
     CHECK(s.read("a.sav", 10).status == Status::Failed);
   }
+}
+
+// ---- listDirectories: the adventure library (#2) ---------------------------
+
+using ListStatus = tandem::ListResult::Status;
+
+namespace {
+
+std::vector<std::string> sortedNames(std::vector<std::string> names) {
+  std::sort(names.begin(), names.end());
+  return names;
+}
+
+}  // namespace
+
+namespace listfaults {
+
+// readdir() fails with EIO after this many entries (-1: never).
+int failAfter = -1;
+int seen = 0;
+// opendir() fails with this errno (0: never).
+int openErrno = 0;
+// stat() fails with EIO for a name ending in this (empty: never).
+std::string statFailsFor;
+
+void reset() {
+  failAfter = -1;
+  seen = 0;
+  openErrno = 0;
+  statFailsFor.clear();
+  calls::opened = 0;
+  calls::readdirs = 0;
+}
+
+DIR* openDir(const char* p) {
+  if (openErrno != 0) {
+    errno = openErrno;
+    return nullptr;
+  }
+  return calls::openDir(p);
+}
+struct dirent* readDir(DIR* d) {
+  if (failAfter >= 0 && seen++ >= failAfter) {
+    ++calls::readdirs;
+    errno = EIO;
+    return nullptr;
+  }
+  return calls::readDir(d);
+}
+int stat(const char* p, struct stat* st) {
+  const std::string path = p;
+  if (!statFailsFor.empty() && path.size() >= statFailsFor.size() &&
+      path.compare(path.size() - statFailsFor.size(), statFailsFor.size(), statFailsFor) == 0) {
+    errno = EIO;
+    return -1;
+  }
+  return calls::stat(p, st);
+}
+
+const tandem::cardputer::FileIo& io() {
+  static tandem::cardputer::FileIo f = [] {
+    tandem::cardputer::FileIo copy = calls::io();
+    copy.openDir = openDir;
+    copy.readDir = readDir;
+    copy.stat = stat;
+    return copy;
+  }();
+  return f;
+}
+
+}  // namespace listfaults
+
+TEST_CASE("listDirectories names the directories in the root, never files, '.' or '..'") {
+  TempDir tmp;
+  std::filesystem::create_directories(tmp.path + "/tandem/adventures/example");
+  std::filesystem::create_directories(tmp.path + "/tandem/adventures/lighthouse/sub");
+  std::filesystem::create_directories(tmp.path + "/tandem/adventures/.hidden");
+  putFile(tmp.path + "/tandem/adventures/notes.txt", "a file, not an adventure");
+  putFile(tmp.path + "/tandem/adventures/._example", "macOS metadata");
+  listfaults::reset();
+  SdStorage s(mountedCard(), tmp.path, "tandem/adventures", listfaults::io());
+  const auto root = s.listDirectories("", 16);
+  REQUIRE(root.ok());
+  // Hidden names are listed: the engine skips them.
+  CHECK(sortedNames(root.names) == std::vector<std::string>{".hidden", "example", "lighthouse"});
+  const auto inside = s.listDirectories("lighthouse", 16);
+  REQUIRE(inside.ok());
+  CHECK(inside.names == std::vector<std::string>{"sub"});
+  CHECK(calls::opened == 0);  // every directory opened was closed
+}
+
+TEST_CASE("listDirectories: a missing directory is Missing; a file or a bad path is Failed") {
+  TempDir tmp;
+  putFile(tmp.path + "/file.txt", "x");
+  listfaults::reset();
+  SdStorage s(mountedCard(), tmp.path, "", listfaults::io());
+  CHECK(s.listDirectories("nowhere", 16).status == ListStatus::Missing);
+  CHECK(s.listDirectories("file.txt", 16).status == ListStatus::Failed);
+  calls::count = 0;
+  for (const char* bad : {"../", "..", "/tmp", "a/../b", "./a", "a\\b"}) {
+    CAPTURE(bad);
+    CHECK(s.listDirectories(bad, 16).status == ListStatus::Failed);
+  }
+  CHECK(calls::count == 0);  // refused before any file call
+  SdStorage gone(mountedCard(), tmp.path, "no/such/root", listfaults::io());
+  CHECK(gone.listDirectories("", 16).status == ListStatus::Missing);
+  SdStorage escaping(mountedCard(), tmp.path, "../x", listfaults::io());
+  CHECK(escaping.listDirectories("", 16).status == ListStatus::Failed);
+}
+
+TEST_CASE("listDirectories: more than the limit is TooMany with no names, and reading stops there") {
+  TempDir tmp;
+  for (int i = 0; i < 10; ++i) {
+    std::filesystem::create_directories(tmp.path + "/d" + std::to_string(i));
+  }
+  listfaults::reset();
+  SdStorage s(mountedCard(), tmp.path, "", listfaults::io());
+  const auto all = s.listDirectories("", 10);
+  REQUIRE(all.ok());
+  CHECK(all.names.size() == 10);
+  calls::readdirs = 0;
+  const auto tooMany = s.listDirectories("", 3);
+  CHECK(tooMany.status == ListStatus::TooMany);
+  CHECK(tooMany.names.empty());
+  // "." and ".." may come first on the host; FatFs lists neither.
+  CHECK(calls::readdirs <= 6);
+  CHECK(calls::opened == 0);
+}
+
+TEST_CASE("listDirectories while the card isn't mounted is Failed, without touching anything") {
+  TempDir tmp;
+  std::filesystem::create_directories(tmp.path + "/a");
+  FakeCard card;
+  card.isMounted = false;
+  listfaults::reset();
+  SdStorage s(card, tmp.path, "", listfaults::io());
+  calls::count = 0;
+  const auto r = s.listDirectories("", 16);
+  CHECK(r.status == ListStatus::Failed);
+  CHECK(r.names.empty());
+  CHECK(calls::count == 0);
+}
+
+TEST_CASE("listDirectories: any error while listing is Failed, with no names") {
+  TempDir tmp;
+  for (const char* d : {"a", "b", "c"}) {
+    std::filesystem::create_directories(tmp.path + "/" + d);
+  }
+  SdStorage s(mountedCard(), tmp.path, "", listfaults::io());
+
+  listfaults::reset();
+  // A read error once at least one directory has been collected (the host
+  // lists "." and ".." first; FatFs lists neither): no partial list.
+  listfaults::failAfter = 3;
+  auto r = s.listDirectories("", 16);
+  CHECK(r.status == ListStatus::Failed);
+  CHECK(r.names.empty());
+  CHECK(calls::opened == 0);
+
+  listfaults::reset();
+  listfaults::statFailsFor = "/b";  // one entry can't be examined
+  r = s.listDirectories("", 16);
+  CHECK(r.status == ListStatus::Failed);
+  CHECK(r.names.empty());
+  CHECK(calls::opened == 0);
+
+  for (const int e : {EIO, ENODEV, EACCES, ENOTDIR}) {
+    CAPTURE(e);
+    listfaults::reset();
+    listfaults::openErrno = e;
+    CHECK(s.listDirectories("", 16).status == ListStatus::Failed);
+  }
+  listfaults::reset();
+  listfaults::openErrno = ENOENT;
+  CHECK(s.listDirectories("", 16).status == ListStatus::Missing);
+}
+
+TEST_CASE("listDirectories: exactly the limit is Ok, one more is TooMany") {
+  TempDir tmp;
+  for (int i = 0; i < 4; ++i) {
+    std::filesystem::create_directories(tmp.path + "/d" + std::to_string(i));
+  }
+  putFile(tmp.path + "/a-file", "files don't count");
+  listfaults::reset();
+  SdStorage s(mountedCard(), tmp.path, "", listfaults::io());
+  CHECK(s.listDirectories("", 4).ok());
+  CHECK(s.listDirectories("", 4).names.size() == 4);
+  const auto over = s.listDirectories("", 3);
+  CHECK(over.status == ListStatus::TooMany);
+  CHECK(over.names.empty());
 }

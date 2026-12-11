@@ -13,6 +13,7 @@ namespace {
 
 int openRead(const char* path) { return ::open(path, O_RDONLY); }
 int openWrite(const char* path) { return ::open(path, O_WRONLY | O_CREAT | O_TRUNC, 0664); }
+int statPath(const char* path, struct stat* st) { return ::stat(path, st); }
 
 // Closes the descriptor on every path out of a function.
 class Fd {
@@ -41,7 +42,8 @@ class Fd {
 }  // namespace
 
 const FileIo& posixFileIo() {
-  static const FileIo io{openRead, openWrite, ::read, ::write, ::fsync, ::close, ::fstat, ::mkdir};
+  static const FileIo io{openRead, openWrite, ::read,    ::write,    ::fsync,   ::close,
+                         ::fstat,  ::mkdir,   ::opendir, ::readdir, ::closedir, statPath};
   return io;
 }
 
@@ -98,6 +100,72 @@ ReadResult SdStorage::read(const std::string& path, std::size_t maxBytes) {
       return result;
     }
     done += static_cast<std::size_t>(n);
+  }
+  result.status = Status::Ok;
+  return result;
+}
+
+ListResult SdStorage::listDirectories(const std::string& path, std::size_t maxEntries) {
+  using Status = ListResult::Status;
+  ListResult result;
+  if (!card_.mounted()) {
+    return result;  // Failed: an unmounted path would read as ENOENT (see read())
+  }
+  std::optional<std::string> dirPath;
+  if (path.empty()) {
+    if (rootRel_.empty() || joinSdPath(mount_, rootRel_)) {
+      dirPath = root_;
+    }
+  } else if (const auto rel = belowMount(path)) {
+    dirPath = mount_ + "/" + *rel;
+  }
+  if (!dirPath) {
+    return result;  // Failed: a path outside the root is not "missing"
+  }
+  DIR* dir = io_.openDir(dirPath->c_str());
+  if (dir == nullptr) {
+    result.status = errno == ENOENT ? Status::Missing : Status::Failed;
+    return result;
+  }
+  struct Closer {
+    const FileIo& io;
+    DIR* d;
+    ~Closer() { io.closeDir(d); }
+  } closer{io_, dir};
+  std::string full;
+  while (true) {
+    // FatFs's readdir sets errno on an error and leaves it alone at the end
+    // (ESP-IDF vfs_fat.c, vfs_fat_readdir_r).
+    errno = 0;
+    const struct dirent* entry = io_.readDir(dir);
+    if (entry == nullptr) {
+      if (errno != 0) {
+        result.names.clear();
+        return result;  // Failed, never a partial list
+      }
+      break;
+    }
+    const std::string name = entry->d_name;
+    if (name.empty() || name == "." || name == "..") {
+      continue;
+    }
+    // stat, not d_type: whatever the file system fills in, an entry counts
+    // as a directory only if stat says so.
+    full = *dirPath + "/" + name;
+    struct stat st {};
+    if (io_.stat(full.c_str(), &st) != 0) {
+      result.names.clear();
+      return result;  // Failed
+    }
+    if (!S_ISDIR(st.st_mode)) {
+      continue;
+    }
+    if (result.names.size() == maxEntries) {
+      result.names.clear();
+      result.status = Status::TooMany;  // and no need to read further
+      return result;
+    }
+    result.names.push_back(name);
   }
   result.status = Status::Ok;
   return result;

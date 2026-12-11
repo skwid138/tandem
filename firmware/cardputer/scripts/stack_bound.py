@@ -51,6 +51,12 @@ EDGES = [
     # after a failed one) remounts the card through the shared SdCard.
     ("ENGINE", "tandem::cardputer::SdStorage::refresh("),
     ("tandem::cardputer::SdStorage::refresh(", "(anonymous namespace)::ArduinoSdCard::remount("),
+    # Storage::listDirectories (the adventure library) through FileIo.
+    ("ENGINE", "tandem::cardputer::SdStorage::listDirectories("),
+    ("tandem::cardputer::SdStorage::listDirectories(", "opendir"),
+    ("tandem::cardputer::SdStorage::listDirectories(", "readdir"),
+    ("tandem::cardputer::SdStorage::listDirectories(", "closedir"),
+    ("tandem::cardputer::SdStorage::listDirectories(", "tandem::cardputer::(anonymous namespace)::statPath("),
     ("tandem::cardputer::SdStorage::read(", "tandem::cardputer::(anonymous namespace)::openRead("),
     ("tandem::cardputer::SdStorage::read(", "read"),
     ("tandem::cardputer::SdStorage::read(", "fstat"),
@@ -72,6 +78,7 @@ EDGES = [
     ("write", "_write_r"),
     ("close", "_close_r"),
     ("fstat", "_fstat_r"),
+    ("stat", "_stat_r"),
     ("ff_disk_read", "ff_sd_read("),
     ("ff_disk_write", "ff_sd_write("),
     ("ff_disk_ioctl", "ff_sd_ioctl("),
@@ -88,6 +95,16 @@ OVERRIDES = {
     "_fstat_r": (32, ["vfs_fat_fstat", "VFS_LOOKUP"]),
     "esp_vfs_fsync": (32, ["vfs_fat_fsync", "VFS_LOOKUP"]),
     "esp_vfs_mkdir": (32, ["vfs_fat_mkdir", "VFS_LOOKUP"]),
+    # Directory listing for the adventure library (SdStorage::listDirectories);
+    # each is `entry a1, 32` in libvfs.a, under either of its two names.
+    "opendir": (32, ["vfs_fat_opendir", "VFS_LOOKUP"]),
+    "esp_vfs_opendir": (32, ["vfs_fat_opendir", "VFS_LOOKUP"]),
+    "readdir": (32, ["vfs_fat_readdir"]),
+    "esp_vfs_readdir": (32, ["vfs_fat_readdir"]),
+    "closedir": (32, ["vfs_fat_closedir"]),
+    "esp_vfs_closedir": (32, ["vfs_fat_closedir"]),
+    "_stat_r": (32, ["vfs_fat_stat", "VFS_LOOKUP"]),
+    "esp_vfs_stat": (32, ["vfs_fat_stat", "VFS_LOOKUP"]),
     "ff_disk_read": (32, ["ff_sd_read("]),
     "ff_disk_write": (32, ["ff_sd_write("]),
     "ff_disk_ioctl": (32, ["ff_sd_ioctl("]),
