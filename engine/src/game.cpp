@@ -34,7 +34,7 @@ enum class ScreenId : std::uint8_t { Library, Title, Scene, Actions, Prompt, Mes
 
 // The in-game menu, opened with Escape from a scene or an ending (and, for
 // some errors, from the error screen).
-enum class MenuEntry : std::uint8_t { Continue, Restart, ChooseRole, ChooseAdventure };
+enum class MenuEntry : std::uint8_t { Continue, PlayReadable, Restart, ChooseRole, ChooseAdventure };
 
 const char* screenName(ScreenId s) {
   switch (s) {
@@ -78,6 +78,8 @@ constexpr std::string_view kMenuContinue = "Continue";
 // nothing is being played.
 constexpr std::string_view kMenuBack = "Back";
 constexpr std::string_view kMenuRestart = "Restart this role";
+// On the unreadable-saves error, when the other slot can be read.
+constexpr std::string_view kMenuPlayReadable = "Play from the last readable save";
 constexpr std::string_view kMenuChooseRole = "Choose another role";
 constexpr std::string_view kMenuChooseAdventure = "Choose another adventure";
 constexpr std::string_view kLibraryTitle = "Adventures";
@@ -99,6 +101,10 @@ constexpr std::string_view kUnsavedExhausted =
 constexpr std::string_view kLeaveWithout = " Leave without it? It will be lost.";
 constexpr std::string_view kConfirmRestart =
     "Start this role over from the beginning? All of its progress will be lost.";
+// Then the file that can't be read, then the end.
+constexpr std::string_view kConfirmPlayReadable = "Play on from the last save that can be read? ";
+constexpr std::string_view kConfirmPlayReadableEnd =
+    " can't be read: it will be replaced, and any progress it holds will be lost.";
 constexpr std::string_view kResetFailed =
     "Couldn't start over: the saves couldn't be changed. Your progress is as it was.";
 constexpr std::string_view kResetPending = "This role will start over once its content loads.";
@@ -179,7 +185,9 @@ struct Game::Impl {
     startRole(index);
   }
 
-  void startRole(int index) {
+  // `replaceUnreadable`: the player chose to play on from the save that can
+  // be read, replacing the one that can't (SaveSlots::open).
+  void startRole(int index, bool replaceUnreadable = false) {
     roleIndex = index;
     const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
     chosenRole = info.id;
@@ -193,7 +201,7 @@ struct Game::Impl {
       saves.refresh();
     }
     PortableState saved;
-    const SaveSlots::Found found = slots.open(adventure.id, info.id, saved);
+    const SaveSlots::Found found = slots.open(adventure.id, info.id, saved, replaceUnreadable);
     if (found == SaveSlots::Found::Unavailable) {
       // Not playable, so nothing can be saved over the slot it couldn't
       // read; a retry opens the slots again.
@@ -538,6 +546,23 @@ struct Game::Impl {
     return done;
   }
 
+  // The saves error's "Play from the last readable save", confirmed: the
+  // role loads from the slot that can be read, and its next save replaces
+  // the one that can't. Like a restart from that error, it remounts the card
+  // first, so a card put back since is read afresh.
+  void playFromReadable() {
+    // The entry is offered only on this role's saves error, so the role is
+    // there; a card that can't be remounted is reported as for a restart.
+    const int index = adventureLoaded ? adventure.findRole(chosenRole) : -1;
+    if (index < 0 || !saves.refresh()) {
+      error = kSavesUnavailable;
+      showError();
+      return;
+    }
+    savesStale = false;  // just remounted
+    startRole(index, true);
+  }
+
   // After a write to the saves failed (a save, or a restart), the card may
   // have been pulled and put back, which leaves a stale mount: the next
   // attempt refreshes the saves storage once first. One refresh per attempt,
@@ -618,6 +643,11 @@ struct Game::Impl {
     confirming = false;
     menuCount = 0;
     menu[menuCount++] = MenuEntry::Continue;
+    // A save that can't be read beside one that can: the player may choose
+    // to give up the first and play on from the second (review round 4, R1).
+    if (menuReturn == ScreenId::Error && savesError && slots.hasReadableRecord()) {
+      menu[menuCount++] = MenuEntry::PlayReadable;
+    }
     // From the error screen, Restart only for saves that can't be read: it
     // is the way out of a damaged save file. A content error has nothing to
     // restart.
@@ -640,7 +670,10 @@ struct Game::Impl {
 
   void onMenu(Command command, std::uint8_t number) {
     if (confirming) {
-      if (command == Command::Confirm && confirmEntry != MenuEntry::Restart) {
+      if (command == Command::Confirm && confirmEntry == MenuEntry::PlayReadable) {
+        confirming = false;
+        playFromReadable();
+      } else if (command == Command::Confirm && confirmEntry != MenuEntry::Restart) {
         confirming = false;
         leave(confirmEntry);  // without the progress that couldn't be saved
       } else if (command == Command::Confirm) {
@@ -672,6 +705,13 @@ struct Game::Impl {
     switch (menu[static_cast<std::size_t>(index)]) {
       case MenuEntry::Continue:
         closeMenu();
+        break;
+      case MenuEntry::PlayReadable:
+        // So does giving up a save that can't be read: it names the file.
+        confirming = true;
+        confirmEntry = MenuEntry::PlayReadable;
+        confirmText = std::string(kConfirmPlayReadable) + slots.unreadablePath() + std::string(kConfirmPlayReadableEnd);
+        rebuild();
         break;
       case MenuEntry::Restart:
         // Losing progress takes a second, deliberate key press.
@@ -1130,10 +1170,11 @@ struct Game::Impl {
           entry.entry = static_cast<std::int16_t>(k);
           entry.number = static_cast<std::uint8_t>(k + 1);
           const MenuEntry e = menu[static_cast<std::size_t>(k)];
-          appendText(e == MenuEntry::Continue     ? (menuReturn == ScreenId::Error ? kMenuBack : kMenuContinue)
-                     : e == MenuEntry::Restart    ? kMenuRestart
-                     : e == MenuEntry::ChooseRole ? kMenuChooseRole
-                                                  : kMenuChooseAdventure,
+          appendText(e == MenuEntry::Continue       ? (menuReturn == ScreenId::Error ? kMenuBack : kMenuContinue)
+                     : e == MenuEntry::PlayReadable ? kMenuPlayReadable
+                     : e == MenuEntry::Restart      ? kMenuRestart
+                     : e == MenuEntry::ChooseRole   ? kMenuChooseRole
+                                                    : kMenuChooseAdventure,
                      entry, lines);
         }
         break;
@@ -1209,10 +1250,11 @@ struct Game::Impl {
       case ScreenId::Error:
         return savesError || options.library ? hints::kErrorMenu : hints::kError;
       case ScreenId::Menu:
-        return !confirming                                ? hints::kMenu
-               : confirmEntry != MenuEntry::Restart         ? hints::kConfirmLeave
-               : menuReturn == ScreenId::Error              ? hints::kConfirmFromError
-                                                            : hints::kConfirm;
+        return !confirming                                  ? hints::kMenu
+               : confirmEntry == MenuEntry::PlayReadable      ? hints::kConfirmReadable
+               : confirmEntry != MenuEntry::Restart           ? hints::kConfirmLeave
+               : menuReturn == ScreenId::Error                ? hints::kConfirmFromError
+                                                              : hints::kConfirm;
     }
     return "";
   }
@@ -1421,7 +1463,7 @@ struct Game::Impl {
   ScreenId screen = ScreenId::Error;
   ScreenId inventoryReturn = ScreenId::Scene;
   ScreenId menuReturn = ScreenId::Scene;
-  MenuEntry menu[4] = {};
+  MenuEntry menu[5] = {};
   int menuCount = 0;
   bool confirming = false;  // the menu asks to confirm a restart or a leave
   MenuEntry confirmEntry = MenuEntry::Restart;  // what is being confirmed

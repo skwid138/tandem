@@ -491,7 +491,7 @@ TEST_CASE("a write that claims success but didn't stick is caught by reading it 
   CHECK(sameState(loaded, stepState(1)));
 }
 
-TEST_CASE("flaky reads at start fall back to the other slot or a fresh start") {
+TEST_CASE("bad bytes at start fall back to the other slot or a fresh start") {
   MemoryStorage card;
   {
     SaveSlots slots(card);
@@ -521,14 +521,13 @@ TEST_CASE("flaky reads at start fall back to the other slot or a fresh start") {
   const Filter missingNewest = [](const std::string& p, const ReadResult& d) {
     return p == kSlot1 ? statusRead(ReadResult::Status::Missing) : d;
   };
-  const Filter failedNewest = [](const std::string& p, const ReadResult& d) {
-    return p == kSlot1 ? statusRead(ReadResult::Status::Failed) : d;
-  };
   const Filter tooLargeNewest = [](const std::string& p, const ReadResult& d) {
     return p == kSlot1 ? statusRead(ReadResult::Status::TooLarge) : d;
   };
   const Filter garbageBoth = [](const std::string&, const ReadResult&) { return okRead("tandem-save 1\nseq 9\n"); };
-  for (const Filter& f : {truncateNewest, corruptNewest, garbageNewest, missingNewest, failedNewest, tooLargeNewest}) {
+  // A newest slot that can't be read at all is another matter (review
+  // round 4, R1): see "a slot that can't be read beside a readable one".
+  for (const Filter& f : {truncateNewest, corruptNewest, garbageNewest, missingNewest, tooLargeNewest}) {
     FaultyStorage storage(card);
     storage.readFilter = f;
     SaveSlots slots(storage);
@@ -899,6 +898,18 @@ namespace {
 using tandem::ReadResult;
 using tandem::test::statusRead;
 
+// Two verified saves: slot 0 holds stepState(1) (sequence 1), slot 1 the
+// newest, stepState(2) (sequence 2).
+MemoryStorage twoSaves() {
+  MemoryStorage card;
+  SaveSlots slots(card);
+  PortableState ignored;
+  slots.open("mini", "solo", ignored);
+  slots.save(stepState(1));
+  slots.save(stepState(2));
+  return card;
+}
+
 }  // namespace
 
 TEST_CASE("a second restart over unreadable saves can't leave older progress to come back") {
@@ -950,4 +961,82 @@ TEST_CASE("a second restart over unreadable saves can't leave older progress to 
     CHECK(sameState(loaded, stepState(3)));  // not done: the progress is as it was
   }
   CHECK_FALSE(done);  // slot 1 still held old progress, unread
+}
+
+TEST_CASE("a slot that can't be read beside a readable one holds the role: nothing loads or is saved over it") {
+  MemoryStorage card = twoSaves();
+  const auto before = card.files;
+  for (const std::string& failing : {kSlot0, kSlot1}) {
+    CAPTURE(failing);
+    FaultyStorage storage(card);
+    storage.readFilter = [failing](const std::string& p, const ReadResult& d) {
+      return p == failing ? statusRead(ReadResult::Status::Failed) : d;
+    };
+    SaveSlots slots(storage);
+    PortableState loaded;
+    loaded.scene = "untouched";
+    // The slot that can't be read may hold the newest progress (slot 1
+    // does): loading the other would go back, and the next save would
+    // overwrite it.
+    CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+    CHECK(loaded.scene == "untouched");
+    CHECK(slots.unreadablePath() == failing);
+    CHECK_FALSE(slots.isFor("mini", "solo"));
+    CHECK_FALSE(slots.save(stepState(3)));
+    CHECK_FALSE(slots.reset(stepState(0)));
+    CHECK(storage.writes == 0);
+    CHECK(card.files == before);
+  }
+}
+
+TEST_CASE("with the player's consent the readable record loads, and the next save replaces the unreadable slot") {
+  MemoryStorage card = twoSaves();
+  const std::string bad = card.files[kSlot1];
+  FaultyStorage storage(card);
+  storage.readFilter = [&card, bad](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 && card.files[kSlot1] == bad ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  SaveSlots slots(storage);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  CHECK(slots.hasReadableRecord());
+  REQUIRE(slots.open("mini", "solo", loaded, true) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(1)));
+  CHECK(slots.isFor("mini", "solo"));
+  CHECK_FALSE(slots.hasReadableRecord());
+  CHECK(storage.writes == 0);  // consenting writes nothing; the next save does
+  REQUIRE(slots.save(stepState(3)));
+  SaveRecord r;
+  REQUIRE(decodeSaveRecord(card.files[kSlot1], "mini", "solo", r));
+  CHECK(r.sequence == 2);
+  CHECK(sameState(r.state, stepState(3)));
+  REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(3)));
+}
+
+TEST_CASE("consent without a readable record loads nothing, and with both slots readable it changes nothing") {
+  MemoryStorage card = twoSaves();
+  card.files.erase(kSlot1);  // slot 0 only, and it can't be read
+  FaultyStorage storage(card);
+  storage.readFilter = [](const std::string& p, const ReadResult& d) {
+    return p == kSlot0 ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  SaveSlots slots(storage);
+  PortableState loaded;
+  loaded.scene = "untouched";
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  CHECK_FALSE(slots.hasReadableRecord());
+  CHECK(slots.open("mini", "solo", loaded, true) == SaveSlots::Found::Unavailable);
+  CHECK(loaded.scene == "untouched");
+  CHECK_FALSE(slots.save(stepState(3)));
+  CHECK(storage.writes == 0);
+
+  MemoryStorage both = twoSaves();
+  SaveSlots readable(both);
+  REQUIRE(readable.open("mini", "solo", loaded, true) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(2)));
+  REQUIRE(readable.save(stepState(3)));
+  SaveRecord r;
+  REQUIRE(decodeSaveRecord(both.files[kSlot0], "mini", "solo", r));
+  CHECK(r.sequence == 3);
 }

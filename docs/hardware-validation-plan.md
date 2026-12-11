@@ -123,7 +123,7 @@ The engine's error screen tries again on Enter, after the firmware remounts the 
 - **Do, a card pulled mid-game:**
   1. Pull the card and make a state change. **Expect** "Saving failed! Progress may be lost."
   2. Put the card back and make another state change. **Expect** no "Saving failed": one refresh, then a successful save. On the computer, the role's newer slot holds the latest state.
-- **Saves that can't be read:** if the engine ever shows "Save file ... can't be read", its footer is `Enter: try again  Esc: menu  ;/.`, and Escape opens the menu. There is no reliable way to cause it on purpose: record it if it happens [HW].
+- **Saves that can't be read:** if the engine ever shows "Save file ... can't be read", its footer is `Enter: try again  Esc: menu  ;/.`, and Escape opens the menu: Back, then Play from the last readable save if the other save file can be read, then Restart this role. There is no reliable way to cause it on purpose: record it, and which file it names, if it happens [HW].
 - **Record:** the `ev=slow` status lines for each Enter (`key_us` is the remount plus the reload). Also record which error appears when the card is pulled *without* an Enter, for example while choosing another role. A stale FatFs mount must read as Failed, never Missing: a Missing save would start the role over [HW].
 - **Failure:**
   - Enter does nothing;

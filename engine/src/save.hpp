@@ -61,10 +61,13 @@ class SaveSlots {
     Record,      // a valid record was loaded
     Nothing,     // no slot file exists: a first start
     Unreadable,  // slot files exist but none is valid: starting fresh
-    // No valid record, and a slot file couldn't be read at all (an I/O
-    // failure, not bad bytes): it may hold the newest progress. Starting
-    // fresh would soon save over it, so these slots refuse to save until an
-    // open() can read them.
+    // A slot file couldn't be read at all (an I/O failure, not bad bytes):
+    // it may hold the newest progress. Starting fresh, or playing on from
+    // the other slot, would soon save over it, so these slots load nothing
+    // and refuse to save until an open() can read them, or the player
+    // agrees to replace it (open() with replaceUnreadable). Torn, corrupt
+    // or oversized files, and records of another adventure or role, are
+    // not this: they hold nothing to keep.
     Unavailable,
   };
 
@@ -72,8 +75,17 @@ class SaveSlots {
 
   // Reads both slots of this role and loads the valid one with the higher
   // sequence into `out`. Remembers which slot that is: the next save goes to
-  // the other one.
-  Found open(const std::string& adventureId, const std::string& roleId, PortableState& out);
+  // the other one. If a slot can't be read, it returns Found::Unavailable,
+  // even beside a valid one (review round 4, R1), unless `replaceUnreadable`:
+  // the player's confirmed choice to play on from the slot that can be read.
+  // Then the valid record loads, and the next save replaces the slot that
+  // couldn't be read, whatever it holds.
+  Found open(const std::string& adventureId, const std::string& roleId, PortableState& out,
+             bool replaceUnreadable = false);
+
+  // After Found::Unavailable: whether the other slot holds a valid record,
+  // so open() with replaceUnreadable could load it.
+  bool hasReadableRecord() const { return readable_; }
 
   // Writes `state` to the slot that doesn't hold the newest known-good record,
   // with the next sequence number, then reads it back, decodes it and
@@ -131,6 +143,8 @@ class SaveSlots {
   // The last open() could read the slots, so saving is allowed. False before
   // any open() and after Found::Unavailable.
   bool usable_ = false;
+  // Found::Unavailable, beside a valid record (hasReadableRecord()).
+  bool readable_ = false;
   Failure lastFailure_ = Failure::None;
 };
 

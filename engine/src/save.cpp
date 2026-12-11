@@ -232,12 +232,14 @@ std::string slotPath(std::string_view adventureId, std::string_view roleId, int 
   return p;
 }
 
-SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::string& roleId, PortableState& out) {
+SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::string& roleId, PortableState& out,
+                                 bool replaceUnreadable) {
   adventureId_ = adventureId;
   roleId_ = roleId;
   newestSlot_ = -1;
   newestSequence_ = 0;
   usable_ = false;
+  readable_ = false;
   unreadablePath_.clear();
   bool anyFile = false;
   SaveRecord newest;
@@ -265,20 +267,23 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
       newest = std::move(record);
     }
   }
-  if (newestSlot_ >= 0) {
-    // A slot that couldn't be read beside a valid one costs at most the
-    // one save that slot may hold, and the next save repairs it; refusing
-    // would lock the player out over a card with one bad file.
-    usable_ = true;
-    out = std::move(newest.state);
-    return Found::Record;
-  }
-  // Nothing valid, and a slot that couldn't be read: starting fresh would
-  // save over both slots within two moves. Wait until it can be read.
-  if (!unreadablePath_.empty()) {
+  // A slot that couldn't be read may hold the newest progress: saves
+  // alternate, so it may be the newer of the two. Starting fresh would save
+  // over both slots within two moves; playing on from the other slot would
+  // go back silently, and its next save would overwrite that slot (review
+  // round 4, R1). So wait until it can be read, unless the player chose to
+  // replace it.
+  if (!unreadablePath_.empty() && !(replaceUnreadable && newestSlot_ >= 0)) {
+    readable_ = newestSlot_ >= 0;
+    newestSlot_ = -1;
+    newestSequence_ = 0;
     return Found::Unavailable;
   }
   usable_ = true;
+  if (newestSlot_ >= 0) {
+    out = std::move(newest.state);
+    return Found::Record;
+  }
   return anyFile ? Found::Unreadable : Found::Nothing;
 }
 
@@ -388,6 +393,7 @@ bool SaveSlots::resetDespiteUnreadable(const PortableState& fresh) {
   }
   if (!clear || newest < 0) {
     // Not started over: the slots stay closed, and a retry opens them again.
+    readable_ = false;
     newestSlot_ = -1;
     newestSequence_ = 0;
     lastFailure_ = Failure::Storage;

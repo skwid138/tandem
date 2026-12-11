@@ -559,6 +559,16 @@ TEST_CASE("a slot that never reads, even rewritten, can't be restarted over: the
         "The card or folder holding the saves has a problem: mini/slot0/solo.sav can't be read or written, so "
         "this role can't start over. Check it on a computer.");
   CHECK(g.snapshot().sceneId.empty());
+  // Not a lock-out: slot 1 took the fresh state, so once the error is
+  // retried the player may play on from it.
+  press(g, Key::Enter);
+  REQUIRE(onError(g));
+  press(g, Key::Escape);
+  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Play from the last readable save\n3. Restart this role\n\n", 0) == 0);
+  type(g, "2");
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items.empty());
 }
 
 TEST_CASE("a restart over unreadable saves is done only when no old progress is left to come back") {
@@ -677,4 +687,152 @@ TEST_CASE("the menu on an unreadable-saves error offers no other role, and a con
   press(e, Key::Escape);
   CHECK(onError(e));
   CHECK(e.screenText().find("Esc: menu") == std::string::npos);
+}
+
+// ---- a save that can't be read beside one that can (review round 4, R1) ------
+
+namespace {
+
+// The lamp (slot 0, sequence 1), then the door to the ending (slot 1,
+// sequence 2): the newest save is in slot 1.
+MemoryStorage endingSaved(const MemoryStorage& content) {
+  MemoryStorage card;
+  MemoryStorage c = content;
+  Game g(c, card, kMini);
+  chooseAction(g, "Take the lamp");
+  chooseAction(g, "Open the door");
+  answerPrompt(g, "open");
+  return card;
+}
+
+}  // namespace
+
+TEST_CASE("a newest save that can't be read holds the role; the older one doesn't load in its place") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card = endingSaved(content);
+  const std::map<std::string, std::string> before = card.files;
+  FaultyStorage saves(card);
+  saves.readFilter = failWhileUnchanged(card, kSlot1, before.at(kSlot1));
+  Game g(content, saves, kMini);
+  REQUIRE(onError(g));
+  CHECK(g.snapshot().error ==
+        "Save file mini/slot1/solo.sav can't be read. Your saved progress is left untouched until it can be.");
+  CHECK(g.snapshot().sceneId.empty());
+  press(g, Key::Enter);  // still can't be read
+  CHECK(onError(g));
+  CHECK(saves.writes == 0);
+
+  saves.readFilter = nullptr;  // it reads again: the newest progress resumes
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "ending");
+  CHECK(card.files == before);
+}
+
+TEST_CASE("Play from the last readable save asks, names the file, then plays on and replaces it") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card = endingSaved(content);
+  const std::map<std::string, std::string> before = card.files;
+  // Slot 1 can't be read until it is written again (the replay below writes
+  // the very same bytes); refreshes are counted.
+  struct DamagedSlot1 : Storage {
+    MemoryStorage& card;
+    bool replaced = false;
+    int refreshes = 0;
+    int writes = 0;
+    explicit DamagedSlot1(MemoryStorage& c) : card(c) {}
+    ReadResult read(const std::string& p, std::size_t n) override {
+      return p == kSlot1 && !replaced ? statusRead(ReadResult::Status::Failed) : card.read(p, n);
+    }
+    bool write(const std::string& p, const std::string& d) override {
+      ++writes;
+      replaced = replaced || p == kSlot1;
+      return card.write(p, d);
+    }
+    bool refresh() override {
+      ++refreshes;
+      return true;
+    }
+  } saves(card);
+  Game g(content, saves, kMini);
+  REQUIRE(onError(g));
+  press(g, Key::Escape);
+  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Play from the last readable save\n3. Restart this role\n\n", 0) == 0);
+  type(g, "2");
+  CHECK(shows(g, "Play on from the last save that can be read? mini/slot1/solo.sav can't be read: it will be "
+                 "replaced, and any progress it holds will be lost."));
+  CHECK(g.screenText().find("Enter: play from it  Esc: back") != std::string::npos);
+  press(g, Key::Escape);  // not confirmed
+  CHECK(g.snapshot().screen == "menu");
+  CHECK(saves.writes == 0);
+
+  type(g, "2");
+  press(g, Key::Enter);  // confirmed: the card is remounted, then read
+  CHECK(saves.refreshes == 1);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().sceneId == "hall");
+  CHECK(g.snapshot().items == kLamp);  // slot 0's save
+  CHECK(saves.writes == 0);  // nothing replaced until the next save
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");
+  CHECK(g.screenText().find("Saving failed") == std::string::npos);
+  CHECK(card.files[kSlot0] == before.at(kSlot0));
+  CHECK(sequenceIn(card.files[kSlot1]) == 2);  // the unreadable file, replaced
+  Game later(content, card, kMini);
+  CHECK(later.snapshot().screen == "ending");
+}
+
+TEST_CASE("the readable save is offered only when there is one") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card = endingSaved(content);
+  FaultyStorage saves(card);
+  saves.readFilter = [](const std::string&, const ReadResult&) { return statusRead(ReadResult::Status::Failed); };
+  Game g(content, saves, kMini);
+  REQUIRE(onError(g));
+  press(g, Key::Escape);
+  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Restart this role\n\n", 0) == 0);
+}
+
+TEST_CASE("Restart this role from that error starts over in both slots") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card = endingSaved(content);
+  FaultyStorage saves(card);
+  saves.readFilter = failWhileUnchanged(card, kSlot1, card.files[kSlot1]);
+  Game g(content, saves, kMini);
+  REQUIRE(onError(g));
+  press(g, Key::Escape);
+  type(g, "3");
+  CHECK(shows(g, "Start this role over from the beginning?"));
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items.empty());
+  Game later(content, card, kMini);
+  CHECK(later.snapshot().sceneId == "hall");
+  CHECK(later.snapshot().items.empty());
+}
+
+
+TEST_CASE("after a restart that isn't done, a retry reads the slots again before offering a readable save") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card = endingSaved(content);
+  FaultyStorage saves(card);
+  saves.readFilter = [](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 ? statusRead(ReadResult::Status::Failed) : d;  // even once rewritten
+  };
+  Game g(content, saves, kMini);
+  REQUIRE(onError(g));
+  press(g, Key::Escape);
+  type(g, "3");
+  press(g, Key::Enter);  // Restart: slot 1 still can't be read, so not done
+  REQUIRE(onError(g));
+  CHECK(g.snapshot().error.find("has a problem: mini/slot1/solo.sav can't be read or written") != std::string::npos);
+  press(g, Key::Escape);
+  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Restart this role\n\n", 0) == 0);
+  press(g, Key::Escape);
+  press(g, Key::Enter);  // a retry: slot 0 now holds the fresh state
+  REQUIRE(onError(g));
+  press(g, Key::Escape);
+  type(g, "2");
+  press(g, Key::Enter);  // Play from the last readable save
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items.empty());
 }

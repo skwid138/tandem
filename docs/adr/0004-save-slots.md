@@ -15,7 +15,7 @@ The usual desktop pattern, writing a temporary file and renaming it over the old
 - Each role has two slot files, `<adventure>/slot0/<role>.sav` and `<adventure>/slot1/<role>.sav`, relative to the saves `Storage` root. The platform chooses that root: `/tandem/saves` on the SD card, and one directory per simulated player on the desktop. The slots sit in separate directories, so their directory entries never share a directory sector. A torn write of that sector, while a file is closed, then can't damage both slots at once [I; ESP-IDF v5.5.5 FatFs source, embedded research]. (Corrected 2026-12-10: this sentence first said "FAT sector". The two files can still share a sector of the FAT itself; see the residual risks.)
 - A save record is text: a format line, a sequence number, the adventure and role, the scene, the flags and the items, then a CRC-32 over everything before it.
 - **Saving** overwrites the slot that does *not* hold the newest valid record, with the sequence number one higher.
-- **Loading** reads both slots, keeps those that parse, have a matching CRC, a known format and the right adventure and role, and uses the one with the higher sequence. If neither is valid, the role starts fresh, and the screen says so if a save file existed. (Amended 2026-12-10, #1: if a slot's read *fails* and no slot is valid, the role doesn't start fresh; see [Unreadable slots fail closed](#unreadable-slots-fail-closed-2026-12-10-1).)
+- **Loading** reads both slots, keeps those that parse, have a matching CRC, a known format and the right adventure and role, and uses the one with the higher sequence. If neither is valid, the role starts fresh, and the screen says so if a save file existed. (Amended 2026-12-10, #1: if a slot's read *fails* and no slot is valid, the role doesn't start fresh; see [Unreadable slots fail closed](#unreadable-slots-fail-closed-2026-12-10-1). Amended again in review round 4, [R1](#a-slot-that-cant-be-read-holds-the-role-even-beside-a-valid-one-r1): a slot whose read fails holds the role even beside a valid one.)
 - **Content that changed since the save** (an updated game on the card): unknown items are dropped, flags are kept, and if the saved scene no longer exists the role goes back to its start scene.
 
 - **A save counts only once it is verified:** the record is read back, decoded, and compared with the state that was saved. Only then is that slot the newest. Otherwise the next save goes to the same slot again.
@@ -105,9 +105,9 @@ The slot layout itself is unchanged.
 
 A slot whose read *fails* (an I/O error, as opposed to bytes that don't decode) may still hold the newest progress.
 - **With no other valid slot:** the role no longer starts fresh. Starting fresh would overwrite both slots within two saves. Instead the game shows an error naming the file, and waits for a retry. Refreshing the storage first (`Storage::refresh()`, which may remount the card) lets a re-inserted card recover.
-- **While the slots are unavailable:** `SaveSlots` refuses `save()` and `reset()`.
+- **While the slots are unavailable:** `SaveSlots` loads nothing and refuses `save()` and `reset()`.
 - **Explicit override:** the player can choose "Restart this role" (with its confirmation) from that error. It writes the fresh state to both slots and reads them back. It is done only when neither slot holds anything old; otherwise the error says the card itself has a problem and names the file (amended in review round 4, R3).
-- **Beside a valid slot,** a failing slot is ignored as before. At most the one save it may hold is at risk, and refusing would lock the player out over one bad file.
+- **Beside a valid slot** (amended in review round 4, R1): the role is held as well, because the failing slot may hold the newest progress. The same error offers "Play from the last readable save", which, after a confirmation naming the file, plays on from the valid slot and lets the next save replace the one that can't be read.
 - **After a failed save,** the next save attempt refreshes the saves storage once first. That covers a card pulled and re-inserted mid-game, without any loop or timer.
 - **Proven as logic only:** host tests and a targeted mutation check (`engine/tests/test_recovery.cpp`, `mutation_check.py`). Whether a stale FatFs mount reports a failed read rather than a missing file is [HW].
 
@@ -121,4 +121,11 @@ An external review of PR #14 (at `b47bff7`) found four ways the slots could act 
 - **Now:** the override writes both slots, reads both back, and reports success only if each holds the fresh state or no record at all. The special sequence is gone. A slot that still can't be read, or still holds a record of the role, means not done: the slots stay closed, and the error names that file. A slot that never reads, even rewritten, therefore can't be restarted over; the error tells the player to check the card on a computer.
 - **Both slots are written even if the first write fails:** the player has agreed to lose what they hold, and each slot cleared is one less old record.
 - **The ordinary reset is unchanged:** both slots were read, so the first verified write decides.
+
+### A slot that can't be read holds the role, even beside a valid one (R1)
+
+- **Before:** when one slot decoded and the other's read *failed* (an I/O error, not bad bytes), `open()` loaded the valid one and the next save went to the failing slot. Saves alternate, so that slot may have held the newest progress: the player silently went back one save, and the next save destroyed the newer one.
+- **Now:** a failing slot beside a valid one is treated like a failing slot alone (`Found::Unavailable`): nothing loads, nothing is saved, and the error names the file; Enter retries (refresh, then reopen).
+- **The way out:** that error's menu adds "Play from the last readable save", only when the other slot holds a valid record. Its confirmation names the file that can't be read and says it will be replaced and whatever it holds lost. Confirmed, the card is refreshed, the slots are opened again with the player's consent (`open(..., replaceUnreadable)`), and the valid record loads; the next save goes to the failing slot, as it always would. Without this, the only way out would be Restart, which discards everything.
+- **Unchanged:** a torn, corrupt or oversized file, or a record of another adventure or role, holds nothing to keep, so it is still ignored and overwritten. Restart this role stays on the menu.
 

@@ -187,6 +187,8 @@ TEST_CASE("a card that loses every write: the game plays on and a restart starts
   CHECK(resumed.snapshot().screen == "scene");
 }
 
+constexpr std::size_t kNothingLoaded = 99;
+
 TEST_CASE("corrupt, truncated, garbage or unreadable slots at start") {
   MemoryStorage content = exampleContent();
   const History h = cleanHistory(content);
@@ -220,11 +222,13 @@ TEST_CASE("corrupt, truncated, garbage or unreadable slots at start") {
          return okRead(x);
        },
        4, "scene"},
+      // Review round 4, R1: playing on from save 4 would go back silently,
+      // and its next save would overwrite save 5. Nothing loads.
       {"newest unreadable",
        [&](const std::string& p, const ReadResult& d) {
          return p == newest ? statusRead(ReadResult::Status::Failed) : d;
        },
-       4, "scene"},
+       kNothingLoaded, "error"},
       {"both garbage",
        [&](const std::string&, const ReadResult&) { return okRead(std::string("\x89PNG\r\n\x1a\n", 8)); }, 0,
        "message"},
@@ -236,7 +240,7 @@ TEST_CASE("corrupt, truncated, garbage or unreadable slots at start") {
     FaultyStorage storage(played);
     storage.readFilter = c.filter;
     Game g(content, storage, kOptions);
-    CHECK(stateOf(g) == h.afterSave[c.expectedSave]);
+    CHECK(stateOf(g) == (c.expectedSave == kNothingLoaded ? State{} : h.afterSave[c.expectedSave]));
     CHECK(g.snapshot().screen == c.screen);
   }
 }
