@@ -33,9 +33,12 @@ on:
 permissions:
   contents: read
 
+# One group per pull request, so a newer push cancels its older run; any other
+# run (a push to main, a manual dispatch) gets a group of its own and is never
+# cancelled or replaced while it waits (see ci.yml).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 defaults:
   run:

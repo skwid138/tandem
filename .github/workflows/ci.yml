@@ -15,10 +15,14 @@ on:
 permissions:
   contents: read
 
+# One group per pull request, so a newer push cancels its older run. Any
+# other run (a push to main) gets a group of its own (run_id): GitHub keeps at
+# most one pending run per group and cancels the one it replaces, so a shared
+# main group could drop runs. `queue: max` would avoid that, but it can't be
+# combined with cancel-in-progress and actionlint 1.7.12 doesn't know it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  # Supersede a pull request's older runs; let every push to main finish.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 defaults:
   run:
