@@ -133,7 +133,8 @@ Errors make the adventure invalid. Warnings do not.
 | `clue-format` | error | `clue`, or a `derived_from` entry, is neither `"role_id:scene_id"` nor `"role_id:item:item_id"` |
 | `clue-conflict` | error | A prompt has both `clue` and `derived_from` |
 | `clue-answer-not-found` | error | The clue's scene (text, details, action texts) or item (name, description) never shows any accepted answer. `derived_from` is never searched for the answer |
-| `clue-same-role` | warning | A clue points into the asking role itself, or every `derived_from` entry does |
+| `clue-same-role` | warning | A clue points into the asking role itself, or every `derived_from` entry does (not when an entry is malformed: it has its own error) |
+| `clue-duplicate` | warning | A `derived_from` entry repeats an earlier one |
 | `char-not-displayable` | warning | A displayed string has a character outside printable ASCII after the spec's conversions; names the character and where |
 | `image-not-supported` | warning | `image` is reserved and not displayed yet |
 | `walkthrough-role-missing` | warning | A role has no walkthrough section |
@@ -194,7 +195,9 @@ Errors make the adventure invalid. Warnings do not.
   playtest shows that the deduction is fair, and only the walkthrough shows that the engine accepts
   the answer. A prompt with both `clue` and `derived_from` is an error whatever the values hold,
   as in the engine. The same-role warning fires only when every entry points into the asking
-  role, because combining one's own information with the other player's is the point.
+  role, because combining one's own information with the other player's is the point, and not
+  when an entry is malformed, since that entry may have been meant for the other role. A repeated
+  entry is a warning (`clue-duplicate`), not an error: it is harmless, and the engine accepts it.
 - **Example id:** the warning is skipped only when the directory is named `example` inside a
   directory named `content`.
 - **Extras beyond the spec's list:** `scene-dead-end`, `file-unlisted`, `clue-same-role`,

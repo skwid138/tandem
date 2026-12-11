@@ -33,8 +33,11 @@ class Action:
     clear_flags: list[tuple[int, str]]
     take: list[tuple[int, str]]
     give: list[tuple[int, str]]
-    # The well-formed `derived_from` references, parsed, with their index in the list.
+    # The well-formed `derived_from` references, parsed, with their index in the list; a repeat
+    # is listed once.
     derived_from: list[tuple[int, Reference]]
+    # False when some `derived_from` entry was not a well-formed reference (already reported).
+    derived_from_well_formed: bool
 
 
 @dataclass
