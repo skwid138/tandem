@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "content.hpp"
+#include "draw.hpp"
+#include "layout.hpp"
 #include "library.hpp"
 #include "support.hpp"
 #include "tandem/cue.hpp"
@@ -717,13 +719,60 @@ TEST_CASE("a long library scrolls with the selection, and numbers pick the first
   for (int i = 0; i < 13; ++i) {
     press(g, Key::Down);
   }
-  CHECK(bodyRow(g, 10) == "14.Adventure 23");
+  CHECK(bodyRow(g, 10) == "14. Adventure 23");
   press(g, Key::Enter);
   CHECK(g.snapshot().adventureDir == "adv23");
   press(g, Key::Escape);
-  CHECK(bodyRow(g, 10) == "14.Adventure 23");  // still selected and in view
+  CHECK(bodyRow(g, 10) == "14. Adventure 23");  // still selected and in view
   type(g, "9");
   CHECK(g.snapshot().adventureDir == "adv18");
+}
+
+TEST_CASE("ten or more entries widen the number column, so two-digit numbers keep their gap") {
+  MemoryStorage s;
+  for (int i = 0; i < 10; ++i) {
+    addAdventure(s, "adv" + std::to_string(10 + i), "adv" + std::to_string(10 + i), "Adventure " + std::to_string(10 + i));
+  }
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  CHECK(bodyRow(g, 1) == " 1. Adventure 10");
+  CHECK(bodyRow(g, 10) == "10. Adventure 19");
+  // Nine or fewer keep the narrow column.
+  MemoryStorage few = twoAdventures();
+  Game h(few, saves, kLibrary);
+  CHECK(bodyRow(h, 1) == "1. The Two Keys");
+}
+
+TEST_CASE("a selected unplayable entry stays dimmed") {
+  MemoryStorage s = twoAdventures();
+  s.files["broken/adventure.toml"] = "id = [";
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  REQUIRE(bodyRow(g, 1) == "1. broken (can't be loaded)");
+  Framebuffer frame;
+  g.render(frame);
+  const int top = detail::kBodyTop + detail::kLineHeight;  // row 1, selected
+  int dim = 0;
+  int bright = 0;
+  for (int y = top; y < top + detail::kLineHeight; ++y) {
+    for (int x = 0; x < detail::kScrollBarX - 1; ++x) {
+      dim += frame.pixel(x, y) == detail::palette::kSelectedDim ? 1 : 0;
+      bright += frame.pixel(x, y) == detail::palette::kSelectedText ? 1 : 0;
+    }
+  }
+  CHECK(frame.pixel(1, top) == detail::palette::kSelectedBack);
+  CHECK(dim > 20);
+  CHECK(bright == 0);
+  press(g, Key::Down);  // a playable entry, selected: bright as before
+  g.render(frame);
+  const int next = detail::kBodyTop + 2 * detail::kLineHeight;
+  int nextBright = 0;
+  for (int y = next; y < next + detail::kLineHeight; ++y) {
+    for (int x = 0; x < detail::kScrollBarX - 1; ++x) {
+      nextBright += frame.pixel(x, y) == detail::palette::kSelectedText ? 1 : 0;
+    }
+  }
+  CHECK(nextBright > 20);
 }
 
 // ---- cues on the library's screens (tandem/cue.hpp) -------------------------

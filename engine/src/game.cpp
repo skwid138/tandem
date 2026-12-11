@@ -117,18 +117,25 @@ constexpr std::string_view kSavesDamagedEnd =
 // Enough rows for typical screens; a longer one grows the vector once.
 constexpr std::size_t kReservedLines = 128;
 
-// "N. " or "NN." for numbered entries.
-void formatNumber(std::uint8_t n, char out[kNumberColumns]) {
-  if (n < 10) {
-    out[0] = static_cast<char>('0' + n);
-    out[1] = '.';
-    out[2] = ' ';
-  } else {
-    out[0] = static_cast<char>('0' + (n / 10) % 10);
-    out[1] = static_cast<char>('0' + n % 10);
-    out[2] = '.';
+// A numbered entry's number in `width` columns: "N. " or "NN." in three,
+// " N. " or "NN. " in four.
+void formatNumber(std::uint8_t n, int width, char out[kWideNumberColumns]) {
+  int i = 0;
+  if (width == kWideNumberColumns && n < 10) {
+    out[i++] = ' ';
+  }
+  if (n >= 10) {
+    out[i++] = static_cast<char>('0' + (n / 10) % 10);
+  }
+  out[i++] = static_cast<char>('0' + n % 10);
+  out[i++] = '.';
+  while (i < width) {
+    out[i++] = ' ';
   }
 }
+
+// The number column for a list of `count` entries.
+int numberColumns(std::size_t count) { return count >= 10 ? kWideNumberColumns : kNumberColumns; }
 
 }  // namespace
 
@@ -1025,7 +1032,7 @@ struct Game::Impl {
           // unplayable entry is dimmed, and its label says why.
           Line entry;
           entry.style = library.entries[i].playable() ? Style::Heading : Style::Dim;
-          entry.indent = kNumberColumns;
+          entry.indent = static_cast<std::uint8_t>(numberColumns(library.entries.size()));
           entry.entry = static_cast<std::int16_t>(i);
           entry.number = static_cast<std::uint8_t>(std::min<std::size_t>(i + 1, 99));
           appendText(library.entries[i].label, entry, lines);
@@ -1037,7 +1044,7 @@ struct Game::Impl {
           appendBlank(lines);
           Line name;
           name.style = Style::Heading;
-          name.indent = kNumberColumns;
+          name.indent = static_cast<std::uint8_t>(numberColumns(adventure.roles.size()));
           name.entry = static_cast<std::int16_t>(i);
           name.number = static_cast<std::uint8_t>(std::min<std::size_t>(i + 1, 99));
           appendText(adventure.roles[i].name, name, lines);
@@ -1063,7 +1070,7 @@ struct Game::Impl {
         }
         for (std::size_t k = 0; k < visible.size(); ++k) {
           Line entry;
-          entry.indent = kNumberColumns;
+          entry.indent = static_cast<std::uint8_t>(numberColumns(visible.size()));
           entry.entry = static_cast<std::int16_t>(k);
           entry.number = static_cast<std::uint8_t>(std::min<std::size_t>(k + 1, 99));
           appendText(scene().actions[visible[k]].label, entry, lines);
@@ -1279,12 +1286,13 @@ struct Game::Impl {
       }
       if (isSelected(line)) {
         fillRect(frame, 0, y, kScrollBarX - 1, kLineHeight, palette::kSelectedBack);
-        color = palette::kSelectedText;
+        // A dimmed entry (an adventure that can't be played) stays dimmed.
+        color = line.style == Style::Dim ? palette::kSelectedDim : palette::kSelectedText;
       }
       if (line.number != 0) {
-        char number[kNumberColumns];
-        formatNumber(line.number, number);
-        drawText(frame, kMarginX, y, std::string_view(number, kNumberColumns), color);
+        char number[kWideNumberColumns];
+        formatNumber(line.number, line.indent, number);
+        drawText(frame, kMarginX, y, std::string_view(number, line.indent), color);
       }
       drawText(frame, kMarginX + line.indent * kGlyphWidth, y, std::string_view(line.text, len), color);
     });
@@ -1319,9 +1327,9 @@ struct Game::Impl {
       std::string& r = rows[row];
       r.assign(line.indent, ' ');
       if (line.number != 0) {
-        char number[kNumberColumns];
-        formatNumber(line.number, number);
-        r.replace(0, kNumberColumns, number, kNumberColumns);
+        char number[kWideNumberColumns];
+        formatNumber(line.number, line.indent, number);
+        r.replace(0, line.indent, number, line.indent);
       }
       r.append(line.text, len);
     });
