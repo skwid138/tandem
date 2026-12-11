@@ -209,22 +209,45 @@ jobs:
           --title "Firmware host tests: Linux, GCC"
           --doctest tandem_firmware_host_tests
           --note "the firmware image itself: the separate 'firmware' workflow (PlatformIO)"
-      # The post-build image check and link-map audit, on synthetic images.
-      - name: Image check tests
+      # The firmware's Python tools on synthetic input, every
+      # scripts/test_*.py: the post-build image check and link-map audit, the
+      # wrong-device gate that runs before every flash write (against a fake
+      # esptool), and the serial status summary. Each must end in a plain
+      # "OK" after running at least one test: "OK (skipped=...)", expected
+      # failures or "NO TESTS RAN" fail the job.
+      - name: Firmware script tests
         run: |
-          log="$RUNNER_TEMP/image-check-tests.log"
-          python3 -I firmware/cardputer/scripts/test_image_check.py 2>&1 | tee "$log"
-          ran=$(grep -E '^Ran [0-9]+ tests? in' "$log" || true)
-          if [ -z "$ran" ] || grep -Eq '^(OK|FAILED) \(.*skipped=' "$log"; then
-            echo "::error title=Image check tests::a test was skipped, or the run was not reported"
-            exit 1
-          fi
           {
-            echo "### Image check tests"
-            echo
-            echo "${ran}: all passed, none skipped (unittest)."
+            echo "### Firmware script tests (unittest)"
             echo
           } >>"$GITHUB_STEP_SUMMARY"
+          failed=""
+          found=0
+          for test in firmware/cardputer/scripts/test_*.py; do
+            [ -f "$test" ] || continue
+            found=$((found + 1))
+            name=$(basename "$test")
+            log="$RUNNER_TEMP/$name.log"
+            echo "::group::$name"
+            rc=0
+            python3 -I "$test" >"$log" 2>&1 || rc=$?
+            cat "$log"
+            echo "::endgroup::"
+            ran=$(grep -E '^Ran [0-9]+ tests? in' "$log" | tail -n 1 || true)
+            last=$(grep -v '^[[:space:]]*$' "$log" | tail -n 1 || true)
+            if [ "$rc" -ne 0 ] || [ -z "$ran" ] || [ "${ran#Ran 0 }" != "$ran" ] || [ "$last" != OK ]; then
+              echo "::error title=Firmware script tests::$name: exit $rc, '${ran:-no Ran line}', last line '$last'"
+              echo "- \`$name\`: **failed, skipped or not run** (exit $rc; ${ran:-no tests reported}; last line: $last)" >>"$GITHUB_STEP_SUMMARY"
+              failed="$failed $name"
+            else
+              echo "- \`$name\`: ${ran% in *}, all passed, none skipped" >>"$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "::error title=Firmware script tests::no firmware/cardputer/scripts/test_*.py found"
+            exit 1
+          fi
+          [ -z "$failed" ]
 
   validator:
     name: content validator (Python ${{ matrix.python }})
