@@ -27,6 +27,9 @@ An action that asks the player to type an answer and takes effect only when the 
 **Clue**:
 Information shown to one role that the other role needs, passed on by the players talking.
 
+**Derived answer**:
+A prompt's answer that the players work out together from clues, by combining, calculating or decoding, rather than read anywhere; its sources are named with `derived_from`, and validation checks only that they exist.
+
 **Flag**:
 A named true/false fact about one role's progress.
 
@@ -53,6 +56,9 @@ One attempt, from one key press on the error screen, to load the content again a
 
 **Storage refresh**:
 A platform backend re-establishing access to its storage, such as remounting a re-inserted SD card, just before the engine reads it again at the player's request or saves again after a failed save.
+
+**Cue**:
+A neutral sound event the engine reports, such as select or rejected, that always goes with something visible on screen; a platform may play it or ignore it.
 
 **Simulator**:
 The desktop program that runs two independent games side by side, one per role.

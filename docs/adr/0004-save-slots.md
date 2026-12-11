@@ -92,3 +92,13 @@ These are proven only as logic, by host tests: injected torn, failed, short and 
 ### Multiple adventures
 
 Saves are keyed by adventure `id` and role. Two adventures that share an `id` would share saves. The adventure library ([#2](https://github.com/skwid138/tandem/issues/2)) must prevent that, which keeps this layout valid for several adventures on one card.
+
+### Unreadable slots fail closed (2026-12-10, [#1](https://github.com/skwid138/tandem/issues/1))
+
+A slot whose read *fails* (an I/O error, as opposed to bytes that don't decode) may still hold the newest progress.
+- **With no other valid slot:** the role no longer starts fresh. Starting fresh would overwrite both slots within two saves. Instead the game shows an error naming the file, and waits for a retry. Refreshing the storage first (`Storage::refresh()`, which may remount the card) lets a re-inserted card recover.
+- **While the slots are unavailable:** `SaveSlots` refuses `save()` and `reset()`.
+- **Explicit override:** the player can choose "Restart this role" (with its confirmation) from that error. It writes the fresh state to both slots, and both writes must verify, or the error says the card itself has a problem.
+- **Beside a valid slot,** a failing slot is ignored as before. At most the one save it may hold is at risk, and refusing would lock the player out over one bad file.
+- **After a failed save,** the next save attempt refreshes the saves storage once first. That covers a card pulled and re-inserted mid-game, without any loop or timer.
+- **Proven as logic only:** host tests and a targeted mutation check (`engine/tests/test_recovery.cpp`, `mutation_check.py`). Whether a stale FatFs mount reports a failed read rather than a missing file is [HW].
