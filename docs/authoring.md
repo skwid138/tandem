@@ -78,11 +78,12 @@ Game keys, provisional until the Cardputer keyboard is verified (`engine/src/key
 | `i` | inventory |
 | Esc or Backspace | back |
 | Enter on the error screen | try again (reads the files again) |
-| at a prompt: type, Backspace, Enter, Esc | type an answer, erase, try it, cancel |
+| at a prompt: type, Backspace, Enter | type an answer, erase, try it |
+| at a prompt: Enter with nothing typed, or Esc | go back to the actions (nothing is tried) |
 
 The screen shows 39 characters per line, with 11 lines of text below the title bar.
 
-**On the Cardputer** (designed, not yet validated on the device [HW]): an error screen names the file and the problem. Switch nothing off: take the SD card out, fix the file on a computer, put the card back and press Enter. The game remounts the card and loads again. Saved progress is never changed by a failed load or a retry; if the save files themselves can't be read, the game waits on the error screen instead of starting the role over. If a save file stays unreadable, Escape on that screen offers Restart this role: after a confirmation it starts the role over and writes fresh saves. A card pulled mid-game makes saving fail ("Saving failed! Progress may be lost."); put it back, and the next action saves again.
+**On the Cardputer** (designed, not yet validated on the device [HW]): an error screen names the file and the problem. Switch nothing off: take the SD card out, fix the file on a computer, put the card back and press Enter. The game remounts the card and loads again. Saved progress is never changed by a failed load or a retry; if the save files themselves can't be read, the game waits on the error screen instead of starting the role over. If a save file stays unreadable, Escape on that screen offers Restart this role: after a confirmation it starts the role over and writes fresh saves. A card pulled mid-game makes saving fail ("Saving failed! Progress may be lost."); put it back, and the next action saves again. Choosing another role or adventure while a save is failing asks first: put the card back and the progress is saved on the way out, or choose "leave anyway" to drop what wasn't saved.
 
 ## Several adventures
 
@@ -93,7 +94,7 @@ build/platform/desktop/tandem-sim --library --content private/adventures --saves
 ```
 
 - `--library` starts every view on a list of the adventures in `--content`, by directory name. Choose one with its number (or `;` `.` and Enter), then a role. Escape on the role selection goes back to the list, and the in-game menu (Escape on a scene) has **Choose another adventure**. Progress is kept: each adventure and each role resumes where it was.
-- Saves are kept under the adventure's `id`, not its directory. **Give every adventure its own `id`.** If two directories share one, the library shows both as unplayable ("same id as …") until one is changed, so their saves never mix. Changing an `id` starts that adventure's saves afresh, under the new id.
+- Saves are kept under the adventure's `id`, not its directory. **Give every adventure its own `id`**, of at most 32 characters (role ids too). If two directories share one, the library shows both as unplayable ("same id as …") until one is changed, so their saves never mix. Changing an `id` moves the adventure to new saves under the new id; the old id's saves stay on the card, unused. Opened afresh, the adventure then starts from the beginning. But if the id changes while the adventure is being played and its files are read again (F5 in the simulator, or Enter on an error screen), the progress being played carries over and is saved under the new id.
 - A directory whose `adventure.toml` doesn't load is listed as "(can't be loaded)". Choosing it shows the error; fix the file and press Enter.
 - Hidden directories (names starting with `.`) are ignored. More than 16 directories in the content folder is an error.
 

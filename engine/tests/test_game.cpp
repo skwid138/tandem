@@ -6,6 +6,7 @@
 #include "draw.hpp"
 #include "layout.hpp"
 #include "support.hpp"
+#include "tandem/cue.hpp"
 #include "tandem/game.hpp"
 
 using namespace tandem;
@@ -292,11 +293,47 @@ TEST_CASE("a wrong answer shows wrong_text, changes nothing and saves nothing") 
   CHECK(bodyRow(p.g(), 2) == "> _");
 }
 
-TEST_CASE("Enter on an empty answer does nothing; Escape cancels") {
+// On the Cardputer the bare ` types at a prompt and only Fn+` is Escape, so
+// a player who can't answer yet needs a way out that any keyboard has.
+TEST_CASE("Enter on an empty answer leaves the prompt, like Escape: nothing tried, nothing saved") {
   Play p(miniContent());
   REQUIRE(chooseAction(p.g(), "Open the door"));
+  REQUIRE(p.screen() == "prompt");
+  CHECK(p.g().screenText().find("Enter: try it  Empty Enter: back") != std::string::npos);
+  const GameSnapshot before = p.snap();
+  const int writes = p.saves.writes;
+  Cue cue[8];
+  while (p.g().takeCues(cue, 8) > 0) {
+  }
+
   press(p.g(), Key::Enter);
-  CHECK(p.screen() == "prompt");
+  CHECK(p.screen() == "actions");
+  CHECK(menuNumber(p.g(), "Open the door") == 2);
+  CHECK(p.g().screenText().find("2. Open the door") != std::string::npos);
+  REQUIRE(p.g().takeCues(cue, 8) == 1);
+  CHECK(cue[0] == Cue::Back);  // leaving, not a wrong answer
+  CHECK(p.snap().flags == before.flags);
+  CHECK(p.snap().items == before.items);
+  CHECK(p.saves.writes == writes);
+
+  // Typed, then erased: empty again, so Enter leaves.
+  press(p.g(), Key::Enter);  // the prompt's action is still selected
+  REQUIRE(p.screen() == "prompt");
+  type(p.g(), "op");
+  press(p.g(), Key::Backspace);
+  press(p.g(), Key::Backspace);
+  press(p.g(), Key::Enter);
+  CHECK(p.screen() == "actions");
+
+  // A space is an answer: Enter tries it (and it is wrong).
+  press(p.g(), Key::Enter);
+  type(p.g(), " ");
+  press(p.g(), Key::Enter);
+  CHECK(p.screen() == "message");
+  CHECK(bodyRow(p.g(), 0) == "Nothing happens.");
+
+  // Escape still cancels, with or without an answer typed.
+  press(p.g(), Key::Enter);  // back to the prompt
   type(p.g(), "op");
   press(p.g(), Key::Escape);
   CHECK(p.screen() == "actions");
@@ -585,6 +622,30 @@ TEST_CASE("a failed save is shown in the footer until a save succeeds") {
   Framebuffer frame;
   g.render(frame);
   CHECK(countColor(frame, 0, detail::kFooterTop, 240, 135, palette::kWarning) > 50);
+  saves.failAllWrites = false;
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");
+  CHECK(g.screenText().find("Saving failed") == std::string::npos);
+}
+
+TEST_CASE("a failed save shows on the action's message at once, as its Problem cue sounds") {
+  MemoryStorage content = miniContent(withSpeed(10));  // the message is revealed
+  MemoryStorage card;
+  FaultyStorage saves(card);
+  saves.failAllWrites = true;
+  Game g(content, saves, Game::Options{"mini", "solo"});
+  g.tick(1000000);
+  press(g, Key::Enter);
+  type(g, "1");  // Take the lamp: "You take the lamp."
+  REQUIRE(g.snapshot().screen == "message");
+  CHECK(g.screenText().find("Saving failed! Progress may be lost.") != std::string::npos);  // mid-reveal
+  Framebuffer frame;
+  g.render(frame);
+  CHECK(countColor(frame, 0, detail::kFooterTop, 240, 135, palette::kWarning) > 50);
+  g.tick(1000000);
+  CHECK(bodyRow(g, 0) == "You take the lamp.");
+  CHECK(g.screenText().find("Saving failed! Progress may be lost.") != std::string::npos);
+  // Until a save succeeds, the warning stays, on messages too.
   saves.failAllWrites = false;
   REQUIRE(chooseAction(g, "Open the door"));
   answerPrompt(g, "open");

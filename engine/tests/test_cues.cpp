@@ -314,8 +314,12 @@ TEST_CASE("a prompt: Keystroke per change, Rejected, then Accepted and Ending") 
   REQUIRE(chooseAction(p.g(), "Open the door"));
   CHECK(drained(p.g()) == "select select");
   REQUIRE(p.screen() == "prompt");
-  press(p.g(), Key::Enter);  // nothing typed: nothing happens
-  CHECK(drained(p.g()) == "");
+  press(p.g(), Key::Enter);  // nothing typed: leaves the prompt, like Escape
+  CHECK(drained(p.g()) == "back");
+  REQUIRE(p.screen() == "actions");
+  press(p.g(), Key::Enter);  // its action is still selected: the prompt again
+  CHECK(drained(p.g()) == "select");
+  REQUIRE(p.screen() == "prompt");
   type(p.g(), "no");
   press(p.g(), Key::Backspace);
   CHECK(drained(p.g()) == "keystroke keystroke keystroke");

@@ -9,6 +9,8 @@
 #include <vector>
 
 #include "content.hpp"
+#include "draw.hpp"
+#include "layout.hpp"
 #include "library.hpp"
 #include "support.hpp"
 #include "tandem/cue.hpp"
@@ -19,6 +21,8 @@ using namespace tandem::detail;
 using namespace tandem::test;
 
 namespace {
+
+const Game::Options kLibrary{"", "", true};
 
 std::vector<std::string> dirsOf(const Library& lib) {
   std::vector<std::string> out;
@@ -69,7 +73,9 @@ TEST_CASE("hidden directories are skipped; one without a loadable adventure.toml
     const std::string name(dir);
     const LibraryEntry& e = entry(lib, name);
     CHECK(e.state == LibraryEntry::State::Broken);
-    CHECK(e.id.empty());
+    // An id that parses is kept even though the file fails, so it still
+    // counts in the duplicate check (noformat's); the others have none.
+    CHECK(e.id == (name == "noformat" ? "noformat" : ""));
     CHECK(e.label == std::string(dir) + " (can't be loaded)");
   }
   CHECK(entry(lib, "good").playable());
@@ -114,6 +120,123 @@ TEST_CASE("an id can't be a reserved name: the firmware's _diag folder or a hidd
     CAPTURE(e.dir);
     CHECK(e.state == LibraryEntry::State::Broken);
   }
+}
+
+TEST_CASE("an adventure or role id over 32 characters is an error: saves are kept under them") {
+  const std::string id32 = "a" + std::string(31, 'b');
+  const std::string id33 = id32 + "c";
+  MemoryStorage s;
+  addAdventure(s, "ok", id32, "Fits");
+  addAdventure(s, "long", id33, "Too Long");
+  s.files["longrole/adventure.toml"] = replaced(kMiniAdventure, "id = \"solo\"", "id = \"" + id33 + "\"");
+  s.files["longrole/solo.toml"] = kMiniRole;
+  const Library lib = scanLibrary(s);
+  REQUIRE(lib.status == Library::Status::Ok);
+  const std::string ok = "ok";
+  const std::string longDir = "long";
+  const std::string longRole = "longrole";
+  CHECK(entry(lib, ok).playable());
+  CHECK(entry(lib, longDir).state == LibraryEntry::State::Broken);
+  CHECK(entry(lib, longDir).id.empty());  // too long to reserve: it can never play anyway
+  CHECK(entry(lib, longRole).state == LibraryEntry::State::Broken);
+
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  type(g, "1");  // long
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error == "long/adventure.toml, line 2: 'id' is 33 characters long; at most 32, because the "
+                              "saves are kept under it");
+  press(g, Key::Escape);
+  type(g, "2");
+  type(g, "2");  // longrole
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error.find("longrole/adventure.toml, line 7: role 1: 'id' is 33 characters long; at most 32") ==
+        0);
+}
+
+TEST_CASE("what the library keeps is bounded: 16 entries, short ids and titles, directory names as the medium allows") {
+  MemoryStorage s;
+  for (int i = 0; i < 16; ++i) {
+    // The longest of everything: a 255-byte directory name (the FAT and
+    // POSIX limit), a 32-character id, a 38-character title.
+    const std::string dir = std::to_string(10 + i) + std::string(253, 'd');
+    addAdventure(s, dir, "a" + std::to_string(10 + i) + std::string(29, 'x'), std::string(38, 'T'));
+  }
+  const Library lib = scanLibrary(s);
+  REQUIRE(lib.status == Library::Status::Ok);
+  REQUIRE(lib.entries.size() == 16);
+  std::size_t bytes = 0;
+  for (const LibraryEntry& e : lib.entries) {
+    bytes += e.dir.size() + e.id.size() + e.title.size() + e.label.size() + e.sameIdAs.size();
+  }
+  CHECK(bytes < 16 * 1024);  // docs/architecture.md, "RAM"
+}
+
+TEST_CASE("a twin whose adventure.toml parses but fails validation still reserves its id") {
+  MemoryStorage s;
+  addAdventure(s, "a", "same", "A");
+  addAdventure(s, "b", "same", "B");
+  // b's title is one character too long: b can't play, but its id is known.
+  s.files["b/adventure.toml"] = replaced(s.files["b/adventure.toml"], "title = \"B\"", "title = \"" + std::string(39, 'B') + "\"");
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  CHECK(bodyRow(g, 1) == "1. A (same id as b)");
+  CHECK(bodyRow(g, 2) == "2. b (can't be loaded)");
+  type(g, "1");
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error.find("a/adventure.toml: the id 'same' is also used by b/adventure.toml.") == 0);
+  CHECK(saves.readPaths.empty());
+}
+
+TEST_CASE("the duplicate check reads the card again when an adventure is chosen, not the list on screen") {
+  MemoryStorage s;
+  addAdventure(s, "a", "foo", "Original");
+  addAdventure(s, "b", "bar", "Other");
+  MemoryStorage saves;
+  {
+    Game g(s, saves, kLibrary);
+    type(g, "1");
+    type(g, "1");
+    REQUIRE(chooseAction(g, "Take the lamp"));  // foo/slot0/solo.sav
+  }
+  Game g(s, saves, kLibrary);  // the list on screen: a is foo, b is bar
+  // While it is shown, the original is copied to z-old, which keeps the id.
+  s.files["z-old/adventure.toml"] = s.files["a/adventure.toml"];
+  s.files["z-old/solo.toml"] = s.files["a/solo.toml"];
+  type(g, "1");
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error.find("a/adventure.toml: the id 'foo' is also used by z-old/adventure.toml.") == 0);
+}
+
+TEST_CASE("if the card can't be scanned when an adventure is chosen, nothing plays") {
+  MemoryStorage s = exampleContent();
+  addAdventure(s, "mini", "mini", "Mini");
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  REQUIRE(g.snapshot().screen == "library");
+  s.listStatus = ListResult::Status::Failed;  // the duplicate check has nothing to go on
+  type(g, "1");
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error == "The content folder can't be listed.");
+  CHECK(saves.readPaths.empty());
+  s.listStatus = ListResult::Status::Ok;
+  press(g, Key::Enter);  // a retry scans again, and plays
+  CHECK(g.snapshot().screen == "title");
+}
+
+TEST_CASE("hidden directories don't count toward the 16, up to a headroom of 8") {
+  MemoryStorage s;
+  for (int i = 0; i < 16; ++i) {
+    addAdventure(s, "adv" + std::to_string(10 + i), "adv" + std::to_string(10 + i), "A");
+  }
+  s.emptyDirs = {".Trashes", ".fseventsd", ".Spotlight-V100"};
+  Library lib = scanLibrary(s);
+  CHECK(lib.status == Library::Status::Ok);
+  CHECK(lib.entries.size() == 16);
+  for (int i = 0; i < 6; ++i) {
+    s.emptyDirs.insert(".hidden" + std::to_string(i));
+  }
+  CHECK(scanLibrary(s).status == Library::Status::TooMany);  // 16 + 9 hidden: past the headroom
 }
 
 TEST_CASE("scanning reads only each adventure.toml, once, under its size limit") {
@@ -169,7 +292,6 @@ TEST_CASE("an empty, missing, crowded or unreadable content folder") {
 
 namespace {
 
-const Game::Options kLibrary{"", "", true};
 
 bool shows(const Game& g, const std::string& text) { return flatText(g).find(text) != std::string::npos; }
 
@@ -283,8 +405,8 @@ TEST_CASE("an unplayable entry shows its error; Enter retries; the menu leads ba
   press(g, Key::Enter);
   CHECK(shows(g, "Still failing after 1 retry."));
   press(g, Key::Escape);
-  CHECK(g.screenText().rfind("Menu\n1. Continue\n2. Choose another adventure\n\n", 0) == 0);
-  type(g, "1");  // Continue: back to the error
+  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Choose another adventure\n\n", 0) == 0);
+  type(g, "1");  // Back: to the error
   CHECK(g.snapshot().screen == "error");
   press(g, Key::Escape);
   type(g, "2");
@@ -375,7 +497,7 @@ TEST_CASE("no adventures, a missing, crowded or unreadable folder: an error, and
   }
 }
 
-TEST_CASE("leaving with progress that isn't saved tries once more, and stays if the card still fails") {
+TEST_CASE("leaving with progress that isn't saved tries once more, then asks before leaving without it") {
   MemoryStorage s = twoAdventures();
   MemoryStorage card;
   RemovableStorage saves(card);
@@ -385,21 +507,41 @@ TEST_CASE("leaving with progress that isn't saved tries once more, and stays if 
   saves.pull();
   REQUIRE(chooseAction(g, "Take the lamp"));  // the save fails: in memory only
   menuPick(g, "Choose another adventure");
-  CHECK(g.snapshot().screen == "message");
-  g.tick(1000000);
-  CHECK(shows(g, "Your latest progress isn't saved yet, so you can't leave this role."));
-  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "menu");
+  CHECK(shows(g, "Your latest progress isn't saved: the saves can't be written right now. Leave without it? It "
+                 "will be lost."));
+  CHECK(g.screenText().find("Enter: leave anyway  Esc: stay") != std::string::npos);
+  press(g, Key::Escape);  // stay
+  CHECK(g.snapshot().screen == "menu");
+  press(g, Key::Escape);
   CHECK(g.snapshot().screen == "scene");
   CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});
+
   saves.insert();  // back in, stale until the next attempt refreshes it
   menuPick(g, "Choose another adventure");
   CHECK(g.snapshot().screen == "library");
   type(g, "2");
   type(g, "1");
   CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});  // it was saved on the way out
+
+  // Out again; this time the player leaves without the unsaved ending.
+  saves.pull();
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");
+  REQUIRE(g.snapshot().screen == "ending");
+  menuPick(g, "Choose another adventure");
+  REQUIRE(shows(g, "Leave without it?"));
+  press(g, Key::Enter);  // leave anyway
+  CHECK(g.snapshot().screen == "library");
+  saves.insert();
+  type(g, "2");
+  type(g, "1");  // the card was put back: the role remounts it to read
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().sceneId == "hall");  // the ending wasn't saved
+  CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});
 }
 
-TEST_CASE("Choose another role keeps progress that isn't saved, too") {
+TEST_CASE("Choose another role asks before leaving progress that isn't saved, too") {
   MemoryStorage s = exampleContent();
   MemoryStorage card;
   RemovableStorage saves(card);
@@ -408,14 +550,163 @@ TEST_CASE("Choose another role keeps progress that isn't saved, too") {
   saves.pull();
   REQUIRE(chooseAction(g, "Walk to the stacks"));  // fails
   menuPick(g, "Choose another role");
-  CHECK(g.snapshot().screen == "message");
-  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "menu");
+  CHECK(shows(g, "Leave without it?"));
+  press(g, Key::Escape);
+  press(g, Key::Escape);
   CHECK(g.snapshot().sceneId == "stacks");
   saves.insert();
   menuPick(g, "Choose another role");
   CHECK(g.snapshot().screen == "title");
   type(g, "1");
   CHECK(g.snapshot().sceneId == "stacks");
+}
+
+TEST_CASE("a card that never takes a save can't trap the player: leave anyway, in either mode") {
+  for (const bool library : {false, true}) {
+    CAPTURE(library);
+    MemoryStorage s = twoAdventures();
+    MemoryStorage card;
+    FaultyStorage saves(card);
+    saves.failAllWrites = true;  // read-only, full or failing
+    Game g(s, saves, library ? kLibrary : Game::Options{"example", ""});
+    if (library) {
+      type(g, "1");
+    }
+    type(g, "1");
+    REQUIRE(chooseAction(g, "Walk to the stacks"));
+    const std::string leave = library ? "Choose another adventure" : "Choose another role";
+    menuPick(g, leave);
+    REQUIRE(shows(g, "Leave without it?"));
+    press(g, Key::Enter);
+    CHECK(g.snapshot().screen == (library ? "library" : "title"));
+  }
+}
+
+TEST_CASE("progress too large to save is blamed on the adventure, not the card") {
+  std::string flags;
+  for (int i = 0; i < 150; ++i) {
+    flags += std::string(flags.empty() ? "" : ", ") + "\"flag_with_a_rather_long_name_" + std::to_string(100 + i) + "\"";
+  }
+  const std::string role = replaced(kMiniRole, "[[scenes.hall.actions]]\nlabel = \"Take the lamp\"",
+                                    "[[scenes.hall.actions]]\nlabel = \"Note everything\"\nset = [" + flags +
+                                        "]\n\n[[scenes.hall.actions]]\nlabel = \"Take the lamp\"");
+  MemoryStorage s = miniContent(kMiniAdventure, role);
+  addAdventure(s, "other", "other", "Other");
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  type(g, "1");
+  type(g, "1");
+  REQUIRE(chooseAction(g, "Note everything"));  // the record would exceed the save limit
+  menuPick(g, "Choose another adventure");
+  CHECK(shows(g, "Your latest progress can't be saved: this adventure records more than a save can hold. Leave "
+                 "without it? It will be lost."));
+  CHECK_FALSE(shows(g, "card"));
+  CHECK(saves.writes == 0);
+}
+
+TEST_CASE("leaving from the error screen saves the progress held in memory first, or asks") {
+  MemoryStorage s = twoAdventures();
+  MemoryStorage card;
+  RemovableStorage saves(card);
+  Game g(s, saves, kLibrary);
+  type(g, "2");
+  type(g, "1");
+  saves.pull();
+  REQUIRE(chooseAction(g, "Take the lamp"));  // fails: the lamp is in memory only
+  const std::string role = s.files["mini/solo.toml"];
+  s.files["mini/solo.toml"] = "[";
+  g.reloadContent();  // the card is still out: the error says so, and the lamp is kept
+  REQUIRE(g.snapshot().screen == "error");
+  press(g, Key::Escape);
+  REQUIRE(menuNumber(g, "Choose another adventure") > 0);
+  g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another adventure"))));
+  CHECK(g.snapshot().screen == "menu");
+  CHECK(shows(g, "Leave without it?"));
+  press(g, Key::Escape);
+  press(g, Key::Escape);
+  REQUIRE(g.snapshot().screen == "error");  // stayed, with the lamp still held
+  saves.insert();
+  s.files["mini/solo.toml"] = role;
+  press(g, Key::Enter);  // retry: remounted, loaded
+  REQUIRE(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});
+
+  // The card is fine now, the role file breaks again: leaving from the
+  // error screen saves the lamp on the way out.
+  s.files["mini/solo.toml"] = "[";
+  g.reloadContent();
+  REQUIRE(g.snapshot().screen == "error");
+  const int writes = saves.writes;
+  press(g, Key::Escape);
+  g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another adventure"))));
+  CHECK(g.snapshot().screen == "library");
+  CHECK(saves.writes == writes + 1);
+  s.files["mini/solo.toml"] = role;
+  type(g, "2");
+  type(g, "1");
+  CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});
+}
+
+TEST_CASE("progress held in memory for one adventure never reaches another") {
+  MemoryStorage s;
+  addAdventure(s, "mini", "mini", "Mini");
+  addAdventure(s, "twin", "twin", "Twin");
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  type(g, "1");
+  type(g, "1");
+  REQUIRE(chooseAction(g, "Take the lamp"));
+  const std::string role = s.files["mini/solo.toml"];
+  s.files["mini/solo.toml"] = "[";
+  g.reloadContent();  // fails: the lamp is held in memory
+  REQUIRE(g.snapshot().screen == "error");
+  press(g, Key::Escape);
+  g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another adventure"))));
+  REQUIRE(g.snapshot().screen == "library");
+  s.files["mini/solo.toml"] = role;
+  const std::string twinRole = s.files["twin/solo.toml"];
+  s.files["twin/solo.toml"] = "[";
+  type(g, "2");
+  type(g, "1");
+  REQUIRE(g.snapshot().screen == "error");
+  s.files["twin/solo.toml"] = twinRole;
+  press(g, Key::Enter);  // twin loads: it never had a lamp
+  REQUIRE(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items.empty());
+}
+
+TEST_CASE("a reset writes nothing from a duplicate's error or from the library screen (a fixed role)") {
+  MemoryStorage s;
+  addAdventure(s, "a", "same", "A");
+  addAdventure(s, "b", "same", "B");
+  addAdventure(s, "c", "own", "C");
+  MemoryStorage saves;
+  Game g(s, saves, Game::Options{"", "solo", true});
+  type(g, "3");  // C, its fixed role: straight to its scene
+  REQUIRE(g.snapshot().screen == "scene");
+  menuPick(g, "Choose another adventure");
+  REQUIRE(g.snapshot().screen == "library");
+  const auto before = saves.files;
+  CHECK_FALSE(g.resetProgress());  // F6 on the library screen: no adventure chosen
+  CHECK(saves.files == before);
+  type(g, "1");  // A: its id is duplicated
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK_FALSE(g.resetProgress());
+  CHECK(saves.files == before);
+}
+
+TEST_CASE("the library's error screen remounts the card before listing again") {
+  MemoryStorage backing;
+  addAdventure(backing, "mini", "mini", "Mini");
+  RemovableStorage card(backing);
+  card.pull();
+  MemoryStorage saves;
+  Game g(card, saves, kLibrary);
+  REQUIRE(g.snapshot().screen == "error");
+  card.insert();  // back in, stale until refreshed
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "library");
 }
 
 TEST_CASE("a single adventure is unchanged: no library, no Choose another adventure") {
@@ -444,13 +735,60 @@ TEST_CASE("a long library scrolls with the selection, and numbers pick the first
   for (int i = 0; i < 13; ++i) {
     press(g, Key::Down);
   }
-  CHECK(bodyRow(g, 10) == "14.Adventure 23");
+  CHECK(bodyRow(g, 10) == "14. Adventure 23");
   press(g, Key::Enter);
   CHECK(g.snapshot().adventureDir == "adv23");
   press(g, Key::Escape);
-  CHECK(bodyRow(g, 10) == "14.Adventure 23");  // still selected and in view
+  CHECK(bodyRow(g, 10) == "14. Adventure 23");  // still selected and in view
   type(g, "9");
   CHECK(g.snapshot().adventureDir == "adv18");
+}
+
+TEST_CASE("ten or more entries widen the number column, so two-digit numbers keep their gap") {
+  MemoryStorage s;
+  for (int i = 0; i < 10; ++i) {
+    addAdventure(s, "adv" + std::to_string(10 + i), "adv" + std::to_string(10 + i), "Adventure " + std::to_string(10 + i));
+  }
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  CHECK(bodyRow(g, 1) == " 1. Adventure 10");
+  CHECK(bodyRow(g, 10) == "10. Adventure 19");
+  // Nine or fewer keep the narrow column.
+  MemoryStorage few = twoAdventures();
+  Game h(few, saves, kLibrary);
+  CHECK(bodyRow(h, 1) == "1. The Two Keys");
+}
+
+TEST_CASE("a selected unplayable entry stays dimmed") {
+  MemoryStorage s = twoAdventures();
+  s.files["broken/adventure.toml"] = "id = [";
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  REQUIRE(bodyRow(g, 1) == "1. broken (can't be loaded)");
+  Framebuffer frame;
+  g.render(frame);
+  const int top = detail::kBodyTop + detail::kLineHeight;  // row 1, selected
+  int dim = 0;
+  int bright = 0;
+  for (int y = top; y < top + detail::kLineHeight; ++y) {
+    for (int x = 0; x < detail::kScrollBarX - 1; ++x) {
+      dim += frame.pixel(x, y) == detail::palette::kSelectedDim ? 1 : 0;
+      bright += frame.pixel(x, y) == detail::palette::kSelectedText ? 1 : 0;
+    }
+  }
+  CHECK(frame.pixel(1, top) == detail::palette::kSelectedBack);
+  CHECK(dim > 20);
+  CHECK(bright == 0);
+  press(g, Key::Down);  // a playable entry, selected: bright as before
+  g.render(frame);
+  const int next = detail::kBodyTop + 2 * detail::kLineHeight;
+  int nextBright = 0;
+  for (int y = next; y < next + detail::kLineHeight; ++y) {
+    for (int x = 0; x < detail::kScrollBarX - 1; ++x) {
+      nextBright += frame.pixel(x, y) == detail::palette::kSelectedText ? 1 : 0;
+    }
+  }
+  CHECK(nextBright > 20);
 }
 
 // ---- cues on the library's screens (tandem/cue.hpp) -------------------------
@@ -535,7 +873,7 @@ TEST_CASE("library cues: a duplicated id and a library that can't be listed are 
   CHECK(drainedCues(e) == "select");
 }
 
-TEST_CASE("library cues: leaving refused because a save failed is a notice, like a refused restart") {
+TEST_CASE("library cues: leaving with progress that isn't saved asks first, like a restart") {
   MemoryStorage s = twoAdventures();
   MemoryStorage card;
   RemovableStorage saves(card);
@@ -548,7 +886,10 @@ TEST_CASE("library cues: leaving refused because a save failed is a notice, like
   press(g, Key::Enter);  // past the message
   drainedCues(g);
   press(g, Key::Escape);
-  type(g, "4");  // Choose another adventure: refused, the save fails again
-  REQUIRE(g.snapshot().screen == "message");
+  type(g, "4");  // Choose another adventure: the save fails again, so it asks
+  REQUIRE(g.snapshot().screen == "menu");
   CHECK(drainedCues(g) == "back select");
+  press(g, Key::Enter);  // leave anyway
+  REQUIRE(g.snapshot().screen == "library");
+  CHECK(drainedCues(g) == "select");
 }

@@ -74,6 +74,9 @@ constexpr std::string_view kUnreadableSave =
     "Your saved progress could not be read, so this role starts from the beginning.";
 constexpr std::string_view kMenuTitle = "Menu";
 constexpr std::string_view kMenuContinue = "Continue";
+// The same entry when the menu was opened from the error screen, where
+// nothing is being played.
+constexpr std::string_view kMenuBack = "Back";
 constexpr std::string_view kMenuRestart = "Restart this role";
 constexpr std::string_view kMenuChooseRole = "Choose another role";
 constexpr std::string_view kMenuChooseAdventure = "Choose another adventure";
@@ -84,8 +87,16 @@ constexpr std::string_view kLibraryMissing = "The content folder is missing.";
 constexpr std::string_view kLibraryTooMany =
     "The content folder holds more than 16 folders: remove some, then try again.";
 constexpr std::string_view kLibraryUnreadable = "The content folder can't be listed.";
-constexpr std::string_view kLeaveUnsaved =
-    "Your latest progress isn't saved yet, so you can't leave this role. Check the card, then try again.";
+// Leaving a role whose latest progress isn't saved: why, then the question.
+// The reason comes from the save itself, so content too large to save isn't
+// blamed on the card.
+constexpr std::string_view kUnsavedStorage = "Your latest progress isn't saved: the saves can't be written right now.";
+constexpr std::string_view kUnsavedClosed = "Your latest progress isn't saved: the saves can't be read right now.";
+constexpr std::string_view kUnsavedTooLarge =
+    "Your latest progress can't be saved: this adventure records more than a save can hold.";
+constexpr std::string_view kUnsavedExhausted =
+    "Your latest progress can't be saved: its save files have run out of numbers.";
+constexpr std::string_view kLeaveWithout = " Leave without it? It will be lost.";
 constexpr std::string_view kConfirmRestart =
     "Start this role over from the beginning? All of its progress will be lost.";
 constexpr std::string_view kResetFailed =
@@ -106,18 +117,25 @@ constexpr std::string_view kSavesDamagedEnd =
 // Enough rows for typical screens; a longer one grows the vector once.
 constexpr std::size_t kReservedLines = 128;
 
-// "N. " or "NN." for numbered entries.
-void formatNumber(std::uint8_t n, char out[kNumberColumns]) {
-  if (n < 10) {
-    out[0] = static_cast<char>('0' + n);
-    out[1] = '.';
-    out[2] = ' ';
-  } else {
-    out[0] = static_cast<char>('0' + (n / 10) % 10);
-    out[1] = static_cast<char>('0' + n % 10);
-    out[2] = '.';
+// A numbered entry's number in `width` columns: "N. " or "NN." in three,
+// " N. " or "NN. " in four.
+void formatNumber(std::uint8_t n, int width, char out[kWideNumberColumns]) {
+  int i = 0;
+  if (width == kWideNumberColumns && n < 10) {
+    out[i++] = ' ';
+  }
+  if (n >= 10) {
+    out[i++] = static_cast<char>('0' + (n / 10) % 10);
+  }
+  out[i++] = static_cast<char>('0' + n % 10);
+  out[i++] = '.';
+  while (i < width) {
+    out[i++] = ' ';
   }
 }
+
+// The number column for a list of `count` entries.
+int numberColumns(std::size_t count) { return count >= 10 ? kWideNumberColumns : kNumberColumns; }
 
 }  // namespace
 
@@ -169,6 +187,11 @@ struct Game::Impl {
       showError();
       return;
     }
+    // After a failed write the card may have been put back since: remount it
+    // before reading, or the slots read as damaged.
+    if (savesStale) {
+      saves.refresh();
+    }
     PortableState saved;
     const SaveSlots::Found found = slots.open(adventure.id, info.id, saved);
     if (found == SaveSlots::Found::Unavailable) {
@@ -206,6 +229,14 @@ struct Game::Impl {
       return false;
     }
     if (options.library) {
+      // A fresh scan, not the list on screen: the card may have changed
+      // since (a copy that kept the id), and the check must see it. Without
+      // a scan to check against, nothing plays.
+      library = scanLibrary(content);
+      if (library.status != Library::Status::Ok) {
+        error = libraryProblem();
+        return false;
+      }
       if (const LibraryEntry* other = library.otherWithId(adventure.id, adventureDir)) {
         error = contentPath(adventureDir, "adventure.toml") + ": the id '" + adventure.id + "' is also used by " +
                 contentPath(other->dir, "adventure.toml") +
@@ -220,29 +251,31 @@ struct Game::Impl {
   // them, with `select` selected if it is still there.
   void showLibrary(std::string_view select) {
     library = scanLibrary(content);
+    if (library.status == Library::Status::Ok) {
+      screen = ScreenId::Library;
+      const int index = library.find(select);
+      selected = index >= 0 ? index : 0;
+      scroll = 0;
+      rebuild();
+      return;
+    }
+    error = libraryProblem();
+    showError();
+  }
+
+  std::string libraryProblem() const {
     switch (library.status) {
-      case Library::Status::Ok: {
-        screen = ScreenId::Library;
-        const int index = library.find(select);
-        selected = index >= 0 ? index : 0;
-        scroll = 0;
-        rebuild();
-        return;
-      }
       case Library::Status::Empty:
-        error = kLibraryEmpty;
-        break;
+        return std::string(kLibraryEmpty);
       case Library::Status::Missing:
-        error = kLibraryMissing;
-        break;
+        return std::string(kLibraryMissing);
       case Library::Status::TooMany:
-        error = kLibraryTooMany;
-        break;
+        return std::string(kLibraryTooMany);
+      case Library::Status::Ok:
       case Library::Status::Unreadable:
-        error = kLibraryUnreadable;
         break;
     }
-    showError();
+    return std::string(kLibraryUnreadable);
   }
 
   void chooseAdventure(int index) {
@@ -260,29 +293,64 @@ struct Game::Impl {
     showLibrary(left);
   }
 
-  // Leaving this role, for another role or adventure. Its progress is on the
-  // card after every state change; if the last save failed, it tries once
-  // more (refreshing first), and if that fails too it stays and says so,
-  // rather than drop the progress held only in memory.
-  bool leaveRole() {
+  // Whether this role's progress is on the card: after a failed save, one
+  // more attempt (refreshing the card first), of the state being played or,
+  // on the error screen, of the progress held in memory (`carried`, which
+  // belongs to the role the slots are open for).
+  bool progressSaved() {
     if (saveFailed && roleLoaded) {
       persist();
+    } else if (saveFailed && carried) {
+      saveFailed = !(savesReachable() && slots.save(*carried));
+      savesStale = saveFailed;
     }
-    if (saveFailed) {
-      if (menuReturn == ScreenId::Error) {
-        errorNotice = kLeaveUnsaved;
-        closeMenu();
-      } else {
-        showMessage(kLeaveUnsaved, scene().title, ScreenId::Scene, false);
-      }
-      return false;
+    return !saveFailed;
+  }
+
+  // Choose another role or adventure. Progress is on the card after every
+  // state change; if it still can't be saved, the menu says why and asks
+  // before leaving without it, so a card that won't take saves (or content
+  // too large to save) never traps the player.
+  void leaveTo(MenuEntry entry) {
+    if (!progressSaved()) {
+      confirming = true;
+      confirmEntry = entry;
+      confirmText = std::string(unsavedReason()) + std::string(kLeaveWithout);
+      rebuild();
+      return;
     }
+    leave(entry);
+  }
+
+  std::string_view unsavedReason() const {
+    switch (slots.lastFailure()) {
+      case SaveSlots::Failure::TooLarge:
+        return kUnsavedTooLarge;
+      case SaveSlots::Failure::Exhausted:
+        return kUnsavedExhausted;
+      case SaveSlots::Failure::Closed:
+        return kUnsavedClosed;
+      case SaveSlots::Failure::None:
+      case SaveSlots::Failure::Storage:
+        break;
+    }
+    return kUnsavedStorage;
+  }
+
+  // Leaves this role (what wasn't saved is dropped: the player chose to).
+  void leave(MenuEntry entry) {
     roleLoaded = false;
     roleIndex = -1;
     role = RoleContent{};
     chosenRole = options.roleId;
     carried.reset();
-    return true;
+    saveFailed = false;
+    if (entry == MenuEntry::ChooseAdventure) {
+      returnToLibrary();
+    } else {
+      selected = 0;
+      showTitle();
+    }
   }
 
   void showUnreadableSaves() {
@@ -413,12 +481,14 @@ struct Game::Impl {
     if (roleLoaded) {
       const RoleState fresh = freshState(role);
       if (!savesReachable() || !slots.reset(toPortable(role, fresh))) {
+        savesStale = true;  // a write failed: refresh before the next one
         notice = kResetFailed;
         showMessage(notice, scene().title, ScreenId::Scene, false);
         return false;
       }
       state = fresh;
       saveFailed = false;
+      savesStale = false;
       enterScene(true);
       return true;
     }
@@ -430,6 +500,13 @@ struct Game::Impl {
     const int index = adventureLoaded ? adventure.findRole(chosenRole) : -1;
     bool done = false;
     bool unreadable = false;
+    // A restart from here reads and writes the slots: a card put back since
+    // the error was shown must be remounted first, or it reads as damaged.
+    if (index >= 0 && !saves.refresh()) {
+      error = kSavesUnavailable;
+      showError();
+      return false;
+    }
     if (index >= 0) {
       const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
       if (!slots.isFor(adventure.id, info.id)) {
@@ -461,13 +538,17 @@ struct Game::Impl {
     return done;
   }
 
-  // After a failed save the card may have been pulled and put back, which
-  // leaves a stale mount: the next save attempt refreshes the saves storage
-  // once first. One refresh per attempt, never a loop or a timer; if the
-  // storage still can't be reached, nothing is written.
-  bool savesReachable() { return !saveFailed || saves.refresh(); }
+  // After a write to the saves failed (a save, or a restart), the card may
+  // have been pulled and put back, which leaves a stale mount: the next
+  // attempt refreshes the saves storage once first. One refresh per attempt,
+  // never a loop or a timer; if the storage still can't be reached, nothing
+  // is written.
+  bool savesReachable() { return !savesStale || saves.refresh(); }
 
-  void persist() { saveFailed = !(savesReachable() && slots.save(toPortable(role, state))); }
+  void persist() {
+    saveFailed = !(savesReachable() && slots.save(toPortable(role, state)));
+    savesStale = saveFailed;
+  }
 
   const Scene& scene() const { return role.scenes[state.scene]; }
 
@@ -559,7 +640,10 @@ struct Game::Impl {
 
   void onMenu(Command command, std::uint8_t number) {
     if (confirming) {
-      if (command == Command::Confirm) {
+      if (command == Command::Confirm && confirmEntry != MenuEntry::Restart) {
+        confirming = false;
+        leave(confirmEntry);  // without the progress that couldn't be saved
+      } else if (command == Command::Confirm) {
         confirming = false;
         resetProgress();  // enters the start scene, or says why it couldn't
       } else if (command == Command::Back) {
@@ -592,19 +676,12 @@ struct Game::Impl {
       case MenuEntry::Restart:
         // Losing progress takes a second, deliberate key press.
         confirming = true;
+        confirmEntry = MenuEntry::Restart;
         rebuild();
         break;
       case MenuEntry::ChooseRole:
-        // This role's progress is saved; its own slots keep it.
-        if (leaveRole()) {
-          selected = 0;
-          showTitle();
-        }
-        break;
       case MenuEntry::ChooseAdventure:
-        if (leaveRole()) {
-          returnToLibrary();
-        }
+        leaveTo(menu[static_cast<std::size_t>(index)]);  // its own slots keep its progress
         break;
     }
   }
@@ -661,10 +738,8 @@ struct Game::Impl {
     }
   }
 
+  // An empty answer never gets here: Enter on it goes back (goesBack).
   void submitAnswer() {
-    if (inputLength == 0) {
-      return;  // Enter on an empty line is a slip, not a wrong answer
-    }
     const Action& action = scene().actions[static_cast<std::size_t>(promptAction)];
     if (answerAccepted(action, std::string_view(input, inputLength))) {
       cues.push(Cue::Accepted);
@@ -818,7 +893,11 @@ struct Game::Impl {
         }
         break;
       case Command::Confirm:
-        submitAnswer();
+        if (goesBack(command)) {
+          openActions(true);
+        } else {
+          submitAnswer();
+        }
         break;
       case Command::Back:
         openActions(true);
@@ -827,6 +906,15 @@ struct Game::Impl {
         scrollBy(command);
         break;
     }
+  }
+
+  // Whether `command` leaves this screen the way Back does: Escape, or Enter
+  // on an empty answer. On the Cardputer the bare ` types at a prompt and
+  // only Fn+` is Escape, so a player who can't answer yet needs a way out
+  // that any keyboard has; the footer says so. Also tells the cues Back
+  // from the rest.
+  bool goesBack(Command command) const {
+    return command == Command::Back || (screen == ScreenId::Prompt && command == Command::Confirm && inputLength == 0);
   }
 
   void scrollBy(Command command) {
@@ -944,7 +1032,7 @@ struct Game::Impl {
           // unplayable entry is dimmed, and its label says why.
           Line entry;
           entry.style = library.entries[i].playable() ? Style::Heading : Style::Dim;
-          entry.indent = kNumberColumns;
+          entry.indent = static_cast<std::uint8_t>(numberColumns(library.entries.size()));
           entry.entry = static_cast<std::int16_t>(i);
           entry.number = static_cast<std::uint8_t>(std::min<std::size_t>(i + 1, 99));
           appendText(library.entries[i].label, entry, lines);
@@ -956,7 +1044,7 @@ struct Game::Impl {
           appendBlank(lines);
           Line name;
           name.style = Style::Heading;
-          name.indent = kNumberColumns;
+          name.indent = static_cast<std::uint8_t>(numberColumns(adventure.roles.size()));
           name.entry = static_cast<std::int16_t>(i);
           name.number = static_cast<std::uint8_t>(std::min<std::size_t>(i + 1, 99));
           appendText(adventure.roles[i].name, name, lines);
@@ -982,7 +1070,7 @@ struct Game::Impl {
         }
         for (std::size_t k = 0; k < visible.size(); ++k) {
           Line entry;
-          entry.indent = kNumberColumns;
+          entry.indent = static_cast<std::uint8_t>(numberColumns(visible.size()));
           entry.entry = static_cast<std::int16_t>(k);
           entry.number = static_cast<std::uint8_t>(std::min<std::size_t>(k + 1, 99));
           appendText(scene().actions[visible[k]].label, entry, lines);
@@ -1032,7 +1120,8 @@ struct Game::Impl {
       }
       case ScreenId::Menu:
         if (confirming) {
-          appendText(kConfirmRestart, text, lines);
+          appendText(confirmEntry == MenuEntry::Restart ? kConfirmRestart : std::string_view(confirmText), text,
+                     lines);
           break;
         }
         for (int k = 0; k < menuCount; ++k) {
@@ -1041,7 +1130,7 @@ struct Game::Impl {
           entry.entry = static_cast<std::int16_t>(k);
           entry.number = static_cast<std::uint8_t>(k + 1);
           const MenuEntry e = menu[static_cast<std::size_t>(k)];
-          appendText(e == MenuEntry::Continue     ? kMenuContinue
+          appendText(e == MenuEntry::Continue     ? (menuReturn == ScreenId::Error ? kMenuBack : kMenuContinue)
                      : e == MenuEntry::Restart    ? kMenuRestart
                      : e == MenuEntry::ChooseRole ? kMenuChooseRole
                                                   : kMenuChooseAdventure,
@@ -1089,12 +1178,16 @@ struct Game::Impl {
 
   const char* footerText(bool& warning) const {
     warning = false;
-    if (revealing) {
-      return hints::kRevealing;
-    }
-    if (saveFailed && (screen == ScreenId::Scene || screen == ScreenId::Actions || screen == ScreenId::Ending)) {
+    // A failed save shows at once, before a reveal's hint and on the
+    // action's own message, as its Problem cue sounds; and until a save
+    // succeeds.
+    if (saveFailed && (screen == ScreenId::Scene || screen == ScreenId::Actions || screen == ScreenId::Ending ||
+                       screen == ScreenId::Message)) {
       warning = true;
       return hints::kSaveFailed;
+    }
+    if (revealing) {
+      return hints::kRevealing;
     }
     switch (screen) {
       case ScreenId::Library:
@@ -1116,7 +1209,10 @@ struct Game::Impl {
       case ScreenId::Error:
         return savesError || options.library ? hints::kErrorMenu : hints::kError;
       case ScreenId::Menu:
-        return confirming ? hints::kConfirm : hints::kMenu;
+        return !confirming                                ? hints::kMenu
+               : confirmEntry != MenuEntry::Restart         ? hints::kConfirmLeave
+               : menuReturn == ScreenId::Error              ? hints::kConfirmFromError
+                                                            : hints::kConfirm;
     }
     return "";
   }
@@ -1190,12 +1286,13 @@ struct Game::Impl {
       }
       if (isSelected(line)) {
         fillRect(frame, 0, y, kScrollBarX - 1, kLineHeight, palette::kSelectedBack);
-        color = palette::kSelectedText;
+        // A dimmed entry (an adventure that can't be played) stays dimmed.
+        color = line.style == Style::Dim ? palette::kSelectedDim : palette::kSelectedText;
       }
       if (line.number != 0) {
-        char number[kNumberColumns];
-        formatNumber(line.number, number);
-        drawText(frame, kMarginX, y, std::string_view(number, kNumberColumns), color);
+        char number[kWideNumberColumns];
+        formatNumber(line.number, line.indent, number);
+        drawText(frame, kMarginX, y, std::string_view(number, line.indent), color);
       }
       drawText(frame, kMarginX + line.indent * kGlyphWidth, y, std::string_view(line.text, len), color);
     });
@@ -1230,9 +1327,9 @@ struct Game::Impl {
       std::string& r = rows[row];
       r.assign(line.indent, ' ');
       if (line.number != 0) {
-        char number[kNumberColumns];
-        formatNumber(line.number, number);
-        r.replace(0, kNumberColumns, number, kNumberColumns);
+        char number[kWideNumberColumns];
+        formatNumber(line.number, line.indent, number);
+        r.replace(0, line.indent, number, line.indent);
       }
       r.append(line.text, len);
     });
@@ -1272,7 +1369,7 @@ struct Game::Impl {
     // handleKey's own reading of the key, only to tell Back from the rest.
     std::uint8_t number = 0;
     const InputMode mode = screen == ScreenId::Prompt ? InputMode::TextEntry : InputMode::Navigate;
-    const bool backKey = !revealing && commandFor(mode, event, number) == Command::Back;
+    const bool backKey = !revealing && goesBack(commandFor(mode, event, number));
     const std::uint32_t offered = cues.offered();
     handleKey(event);
     Cue out[kMaxKeyCues];
@@ -1326,7 +1423,9 @@ struct Game::Impl {
   ScreenId menuReturn = ScreenId::Scene;
   MenuEntry menu[4] = {};
   int menuCount = 0;
-  bool confirming = false;  // the menu asks to confirm a restart
+  bool confirming = false;  // the menu asks to confirm a restart or a leave
+  MenuEntry confirmEntry = MenuEntry::Restart;  // what is being confirmed
+  std::string confirmText;  // a leave's question, with the reason the save failed
   int selected = 0;
   std::vector<std::uint16_t> visible;
 
@@ -1348,6 +1447,8 @@ struct Game::Impl {
   std::string_view errorNotice;
   // The error is about the saves (Escape opens the menu), not the content.
   bool savesError = false;
+  // The last write to the saves failed: refresh them before the next one.
+  bool savesStale = false;
   // Attempts from the error screen that failed in a row, and what it says.
   int failedRetries = 0;
   std::string retryNotice;

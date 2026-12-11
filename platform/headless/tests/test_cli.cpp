@@ -288,6 +288,25 @@ TEST_CASE("play --library chooses the adventure and the role with keys") {
   }
 }
 
+TEST_CASE("an error quoting hidden controls reaches stdout's JSON escaped, as it reaches stderr") {
+  TempDir dir;
+  dir.write("adv/adventure.toml",
+            "format = 1\nid = \"adv\"\ntitle = \"Probe\"\n"
+            "[[roles]]\nid = \"first\"\nname = \"First\"\ndescription = \"One.\"\nstart = \"a\"\nfile = \"first.toml\"\n");
+  // A CSI and a right-to-left override in a value the loader quotes back.
+  dir.write("adv/first.toml",
+            "[scenes.a]\ntitle = \"A\"\ntext = \"Start.\"\n[[scenes.a.actions]]\nlabel = \"Try\"\n"
+            "prompt = \"Say it.\"\nderived_from = [\"\\u009b2J\\u202epilot:buoy\"]\nanswers = [\"x\"]\n");
+  const Run r = run({"play", "--content", dir.path.string(), "--adventure", "adv", "--role", "first"});
+  CHECK(r.code == 1);
+  CHECK(contains(r.out, "\"screen\": \"error\""));
+  CHECK_FALSE(contains(r.out, "\xC2\x9B"));
+  CHECK_FALSE(contains(r.out, "\xE2\x80\xAE"));
+  CHECK(contains(r.out, "'\\u009b2J\\u202epilot:buoy'"));
+  CHECK_FALSE(contains(r.err, "\xC2\x9B"));
+  CHECK(contains(r.err, "\\u009b2J\\u202epilot:buoy"));
+}
+
 TEST_CASE("play reports the final snapshot and writes the screenshots it was asked for") {
   TempDir dir;
   const fs::path shots = dir.path / "shots";

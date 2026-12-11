@@ -205,8 +205,8 @@ MUTANTS = [
      "    if (false) {",
      "a slot that couldn't be read counts as corrupt: the role starts fresh"),
     ("S2", "engine/src/save.cpp",
-     "  if (!usable_) {\n    return false;\n  }",
-     "  if (false) {\n    return false;\n  }",
+     "  if (!usable_) {\n    lastFailure_ = Failure::Closed;\n    return false;\n  }",
+     "  if (false) {\n    lastFailure_ = Failure::Closed;\n    return false;\n  }",
      "unavailable slots still save"),
     ("S3", "engine/src/save.cpp",
      "  return usable_ && adventureId_ == adventureId && roleId_ == roleId;",
@@ -230,20 +230,20 @@ MUTANTS = [
      "a reload plays on over new slots it couldn't read"),
     # A card put back mid-game: the save after a failed one refreshes first.
     ("P1", "engine/src/game.cpp",
-     "  bool savesReachable() { return !saveFailed || saves.refresh(); }",
+     "  bool savesReachable() { return !savesStale || saves.refresh(); }",
      "  bool savesReachable() { return true; }",
      "a save after a failed one doesn't refresh the card"),
     ("P2", "engine/src/game.cpp",
-     "  bool savesReachable() { return !saveFailed || saves.refresh(); }",
-     "  bool savesReachable() { return saves.refresh() || !saveFailed; }",
+     "  bool savesReachable() { return !savesStale || saves.refresh(); }",
+     "  bool savesReachable() { return saves.refresh() || !savesStale; }",
      "every save refreshes the card"),
     ("P3", "engine/src/game.cpp",
-     "  bool savesReachable() { return !saveFailed || saves.refresh(); }",
-     "  bool savesReachable() { return !saveFailed || (saves.refresh(), true); }",
+     "  bool savesReachable() { return !savesStale || saves.refresh(); }",
+     "  bool savesReachable() { return !savesStale || (saves.refresh(), true); }",
      "a failed refresh is ignored: the save is written anyway"),
     ("P4", "engine/src/game.cpp",
-     "  void persist() { saveFailed = !(savesReachable() && slots.save(toPortable(role, state))); }",
-     "  void persist() { saveFailed = !slots.save(toPortable(role, state)); }",
+     "    saveFailed = !(savesReachable() && slots.save(toPortable(role, state)));",
+     "    saveFailed = !slots.save(toPortable(role, state));",
      "saving after a failed save doesn't refresh"),
     ("P5", "engine/src/game.cpp",
      "      if (!savesReachable() || !slots.reset(toPortable(role, fresh))) {",
@@ -263,12 +263,12 @@ MUTANTS = [
      "      done = slots.reset(fresh);",
      "a confirmed restart can't write over unreadable slots (locked out)"),
     ("U4", "engine/src/save.cpp",
-     "  if (save(fresh) && save(fresh)) {\n    return true;",
-     "  if (save(fresh)) {\n    save(fresh);\n    return true;",
-     "the override counts with only one slot written"),
+     "      save(fresh);  // the other slot too, if it takes it\n      return true;",
+     "      return save(fresh);  // the other slot too, if it takes it",
+     "a restart over unreadable slots needs both writes (says it failed though one took)"),
     ("U5", "engine/src/save.cpp",
-     "  usable_ = false;\n  return false;\n}",
-     "  return false;\n}",
+     "  usable_ = false;\n  newestSlot_ = -1;\n  newestSequence_ = 0;\n  return false;\n}",
+     "  newestSlot_ = -1;\n  newestSequence_ = 0;\n  return false;\n}",
      "a failed override leaves the slots open to saves"),
     ("U6", "engine/src/save.cpp",
      "  if (usable_) {\n    return reset(fresh);\n  }\n",
@@ -301,16 +301,16 @@ MUTANTS = [
      "",
      "the library keeps the medium's order"),
     ("L2", "engine/src/library.cpp",
-     "    if (name.empty() || name[0] == '.') {",
-     "    if (name.empty()) {",
+     "[](const std::string& name) { return name.empty() || name[0] == '.'; }",
+     "[](const std::string& name) { return name.empty(); }",
      "hidden directories are listed"),
     ("L3", "engine/src/library.cpp",
-     "    if (const LibraryEntry* other = library.otherWithId(e.id, e.dir)) {",
-     "    if (const LibraryEntry* other = library.otherWithId(e.id, e.dir); other != nullptr && other < &e) {",
+     "    if (e.playable() && other != nullptr) {",
+     "    if (e.playable() && other != nullptr && other < &e) {",
      "the first of the duplicates stays playable"),
     ("L4", "engine/src/library.cpp",
-     "    if (const LibraryEntry* other = library.otherWithId(e.id, e.dir)) {",
-     "    if (const LibraryEntry* other = (library.otherWithId(e.id, e.dir), nullptr)) {",
+     "    if (e.playable() && other != nullptr) {",
+     "    if (e.playable() && other != nullptr && false) {",
      "duplicate ids aren't marked"),
     ("L5", "engine/src/library.cpp",
      "    if (e.dir != dir && !e.id.empty() && e.id == id) {",
@@ -325,8 +325,8 @@ MUTANTS = [
      "      if (const LibraryEntry* other = (library.otherWithId(adventure.id, adventureDir), nullptr)) {",
      "a duplicated id loads and plays (shared saves)"),
     ("G2", "engine/src/game.cpp",
-     "    if (options.library) {\n      if (const LibraryEntry* other",
-     "    if (!options.library) {\n      if (const LibraryEntry* other",
+     "    if (options.library) {\n      // A fresh scan, not the list on screen",
+     "    if (!options.library) {\n      // A fresh scan, not the list on screen",
      "the duplicate check runs outside the library only"),
     ("G3", "engine/src/game.cpp",
      "    adventureDir = library.entries[static_cast<std::size_t>(index)].dir;",
@@ -337,12 +337,12 @@ MUTANTS = [
      "    if (false) {\n      persist();",
      "leaving after a failed save doesn't try to save again"),
     ("G5", "engine/src/game.cpp",
-     "    if (saveFailed) {\n      if (menuReturn == ScreenId::Error) {",
-     "    if (false) {\n      if (menuReturn == ScreenId::Error) {",
-     "leaving drops progress that isn't saved"),
+     "    if (!progressSaved()) {\n      confirming = true;",
+     "    if ((progressSaved(), false)) {\n      confirming = true;",
+     "leaving drops unsaved progress without asking"),
     ("G6", "engine/src/game.cpp",
-     "        const int index = library.find(select);",
-     "        const int index = -1;\n        (void)select;",
+     "      const int index = library.find(select);",
+     "      const int index = -1;\n      (void)select;",
      "back in the library, the adventure just left isn't selected"),
     ("G7", "engine/src/game.cpp",
      "        if (command == Command::Back && options.library) {\n          returnToLibrary();",
@@ -376,6 +376,118 @@ MUTANTS = [
      "  p.append(roleId);\n  p += \".sav\";",
      "  p.append(\"role\");\n  (void)roleId;\n  p += \".sav\";",
      "every role's saves in one file"),
+    # Review round 3: leaving a prompt without Escape (P5), the error menu's
+    # wording (P10), a failed save shown at once (P11).
+    ("E1", "engine/src/game.cpp",
+     "    return command == Command::Back || (screen == ScreenId::Prompt && command == Command::Confirm && inputLength == 0);",
+     "    return command == Command::Back;",
+     "Enter on an empty answer doesn't leave the prompt"),
+    ("E2", "engine/src/game.cpp",
+     "    return command == Command::Back || (screen == ScreenId::Prompt && command == Command::Confirm && inputLength == 0);",
+     "    return command == Command::Back || (screen == ScreenId::Prompt && command == Command::Confirm);",
+     "Enter leaves the prompt even with an answer typed"),
+    ("E3", "engine/src/game.cpp",
+     "    return command == Command::Back || (screen == ScreenId::Prompt && command == Command::Confirm && inputLength == 0);",
+     "    return command == Command::Back || (command == Command::Confirm && inputLength == 0);",
+     "Enter counts as going back on every screen"),
+    ("E4", "engine/src/game.cpp",
+     "    const bool backKey = !revealing && goesBack(commandFor(mode, event, number));",
+     "    const bool backKey = !revealing && commandFor(mode, event, number) == Command::Back;",
+     "leaving a prompt with Enter cues Select, not Back"),
+    ("B1", "engine/src/game.cpp",
+     "? (menuReturn == ScreenId::Error ? kMenuBack : kMenuContinue)",
+     "? (false ? kMenuBack : kMenuContinue)",
+     "the error's menu says Continue"),
+    ("B2", "engine/src/game.cpp",
+     "               : menuReturn == ScreenId::Error              ? hints::kConfirmFromError",
+     "               : false                                      ? hints::kConfirmFromError",
+     "the error's restart confirmation says keep playing"),
+    ("W1", "engine/src/game.cpp",
+     " ||\n                       screen == ScreenId::Message)) {",
+     ")) {",
+     "a failed save isn't shown on the action's message"),
+    ("W2", "engine/src/game.cpp",
+     "    if (saveFailed && (screen == ScreenId::Scene ||",
+     "    if (!revealing && saveFailed && (screen == ScreenId::Scene ||",
+     "a failed save waits until the reveal ends"),
+    # Review round 3, persistence (T1, T4, T5) and the library (L1-L9),
+    # with the reviewers' surviving mutants X1-X3.
+    ("T1a", "engine/src/save.cpp",
+     "    newestSequence_ = kRestartSequence - 1;",
+     "    newestSequence_ = kRestartSequence * 0;",
+     "a restart's fresh state can be outranked by the unread slot's old progress"),
+    ("T1b", "engine/src/save.cpp",
+     "  for (int first = 0; first < 2; ++first) {",
+     "  for (int first = 0; first < 1; ++first) {",
+     "a restart gives up when slot 0 won't take it"),
+    ("T4", "engine/src/game.cpp",
+     "        savesStale = true;  // a write failed: refresh before the next one\n",
+     "",
+     "a restart refused for a missing card doesn't refresh before the next save"),
+    ("T5", "engine/src/game.cpp",
+     "    if (index >= 0 && !saves.refresh()) {",
+     "    if (false) {",
+     "a restart from the error reads and writes a stale card"),
+    ("T6", "engine/src/game.cpp",
+     "    if (savesStale) {\n      saves.refresh();\n    }",
+     "",
+     "after a failed write, a role's slots are read without remounting"),
+    ("X1", "engine/src/game.cpp",
+     "    carried.reset();\n    saveFailed = false;\n    if (entry == MenuEntry::ChooseAdventure) {",
+     "    saveFailed = false;\n    if (entry == MenuEntry::ChooseAdventure) {",
+     "progress held for one adventure follows the player to another"),
+    ("X2", "engine/src/game.cpp",
+     "    adventureLoaded = false;\n    chosenRole = options.roleId;\n    showLibrary(left);",
+     "    chosenRole = options.roleId;\n    showLibrary(left);",
+     "a reset on the library screen reaches the adventure just left"),
+    ("X3", "engine/src/game.cpp",
+     "      // No adventure chosen: list them again.\n      if (refreshStorage()) {",
+     "      // No adventure chosen: list them again.\n      if (true) {",
+     "the library lists a stale card again without remounting it"),
+    ("X4", "engine/src/game.cpp",
+     "    } else if (saveFailed && carried) {",
+     "    } else if (false) {",
+     "leaving from the error screen doesn't save the progress held in memory"),
+    ("X5", "engine/src/game.cpp",
+     "      if (command == Command::Confirm && confirmEntry != MenuEntry::Restart) {",
+     "      if (false) {",
+     "Leave anyway doesn't leave"),
+    ("X6", "engine/src/game.cpp",
+     "      case SaveSlots::Failure::TooLarge:\n        return kUnsavedTooLarge;",
+     "      case SaveSlots::Failure::TooLarge:\n        return kUnsavedTooLarge.empty() ? kUnsavedTooLarge : kUnsavedStorage;",
+     "content too large to save is blamed on the card"),
+    ("L12", "engine/src/loader.cpp",
+     "      out.id = raw;\n",
+     "      (void)raw;\n",
+     "a twin that fails validation frees its id"),
+    ("L7", "engine/src/library.cpp",
+     "  ListResult listed = content.listDirectories(\"\", kMaxLibraryEntries + kHiddenHeadroom);",
+     "  ListResult listed = content.listDirectories(\"\", kMaxLibraryEntries);",
+     "hidden directories count toward the 16"),
+    ("L8", "engine/src/game.cpp",
+     "      library = scanLibrary(content);\n      if (library.status != Library::Status::Ok) {",
+     "      if (library.status != Library::Status::Ok) {",
+     "the duplicate check uses the list on screen, not a fresh scan"),
+    ("L9", "engine/src/game.cpp",
+     "      if (library.status != Library::Status::Ok) {\n        error = libraryProblem();\n        return false;\n      }\n      if (const",
+     "      if (const",
+     "an adventure plays when the card couldn't be scanned"),
+    ("L10", "engine/src/loader.cpp",
+     "  if (id.size() > kMaxSaveIdChars) {",
+     "  if (false) {",
+     "an id too long for a save loads"),
+    ("L11", "engine/src/loader.cpp",
+     "    if (isIdentifier(raw) && raw.size() <= kMaxSaveIdChars) {",
+     "    if (isIdentifier(raw)) {",
+     "an id too long to play still reserves itself"),
+    ("N1", "engine/src/game.cpp",
+     "int numberColumns(std::size_t count) { return count >= 10 ? kWideNumberColumns : kNumberColumns; }",
+     "int numberColumns(std::size_t count) { return (void)count, kNumberColumns; }",
+     "two-digit numbers run into their entry"),
+    ("N2", "engine/src/game.cpp",
+     "        color = line.style == Style::Dim ? palette::kSelectedDim : palette::kSelectedText;",
+     "        color = palette::kSelectedText;",
+     "a selected unplayable entry looks playable"),
     ("M18", "engine/src/save.cpp",
      "  if (!lines.field(\"seq\", v) || !parseSequence(v, record.sequence)) {\n    return false;\n  }",
      "  if (!lines.field(\"seq\", v)) {\n    return false;\n  }\n  if (!parseSequence(v, record.sequence)) {\n    record.sequence = 0;\n  }",
@@ -388,6 +500,10 @@ MUTANTS = [
 # byte leaves a well-formed CRC line, and the single-byte-change test
 # catches it.
 EQUIVALENT: dict[str, str] = {
+    "L6": "Only a playable entry is marked as a duplicate, and a playable entry "
+          "always has an id; the Game asks only about a loaded adventure's id. "
+          "An empty id therefore never meets otherWithId with an empty id whose "
+          "answer matters; the guard is defence in depth.",
     "M10b": "decodeSaveRecord leaves `check` untouched when it fails, so its "
             "sequence stays 0, and the sequence comparison rejects it: the "
             "encoder never writes sequence 0.",
@@ -396,6 +512,42 @@ EQUIVALENT: dict[str, str] = {
 
 def run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
+
+
+# make compares modification times, which can leak one mutant into the next
+# build (seen on macOS with GNU Make 3.81, /usr/bin/ar and ranlib): a restored
+# source can look no newer than the object compiled from its mutant, and a
+# rebuilt object no newer than the static library archived a moment before.
+# The two helpers below are the defence; other harnesses (the cue and clue
+# checks) should use them rather than copy them.
+
+
+class FreshWriter:
+    """Writes a source with a modification time newer than anything built so
+    far. A fixed step from a fixed start isn't enough: once the builds have
+    taken longer than the head start, real time overtakes the stamps and a
+    restored source looks older than its mutant's object. So each stamp is
+    the later of the last stamp and now, plus two seconds (make 3.81 compares
+    whole seconds)."""
+
+    def __init__(self) -> None:
+        self.last = time.time()
+
+    def write(self, path: Path, text: str) -> None:
+        path.write_text(text)
+        self.last = max(self.last, time.time()) + 2
+        os.utime(path, (self.last, self.last))
+
+
+def discard_objects(build: Path, rel: str) -> None:
+    """Deletes what was compiled from the source `rel`, so the next build
+    compiles it again whatever the clocks say: its own object files (CMake
+    names them <file>.o, in every target) for a .cpp, or every object of the
+    engine and its tests for a header, whose dependents aren't known here."""
+    name = Path(rel).name
+    pattern = name + ".o" if name.endswith(".cpp") else "*.o"
+    for obj in build.rglob(pattern):
+        obj.unlink()
 
 
 def main() -> int:
@@ -420,24 +572,18 @@ def main() -> int:
         return 2
     tests = build / "engine" / "tandem_engine_tests"
 
-    # make compares modification times, which leaks one mutant into the next
-    # in two ways seen on macOS (GNU Make 3.81, /usr/bin/ar and ranlib): a
-    # restored source can look no newer than the object built from its
-    # mutant, and a rebuilt object can look no newer than the static library
-    # archived a moment before, so the library keeps the mutant's object.
-    # Every write therefore gets a strictly increasing time in the future,
-    # and the library and test binary are deleted before every build.
-    clock = [time.time() + 60]
-
-    def write(path: Path, text: str) -> None:
-        path.write_text(text)
-        clock[0] += 2
-        os.utime(path, (clock[0], clock[0]))
+    # See FreshWriter and discard_objects: every write is newer than any
+    # object, what the written file compiled to is deleted before the build,
+    # and so are the library and the test binary.
+    writer = FreshWriter()
+    write = writer.write
 
     failing: list[str] = []
 
-    def build_and_test() -> str:
+    def build_and_test(changed: str | None = None) -> str:
         failing.clear()
+        if changed is not None:
+            discard_objects(build, changed)
         for stale in (build / "engine" / "libtandem_engine.a", tests):
             stale.unlink(missing_ok=True)
         b = run(["cmake", "--build", str(build), "-j", "--target", "tandem_engine_tests"], scratch)
@@ -466,7 +612,7 @@ def main() -> int:
             return 2
         write(path, text.replace(original, mutant))
         try:
-            result = build_and_test()
+            result = build_and_test(rel)
         finally:
             write(path, text)
         if result == "survived" and mid in EQUIVALENT:
@@ -480,6 +626,9 @@ def main() -> int:
             shown = "; ".join(failing[:3]) + (f"; +{len(failing) - 3} more" if len(failing) > 3 else "")
             print(f"     by: {shown}")
     # Every file is restored: the tree must pass again, or a mutant leaked.
+    # Everything the mutants touched compiles afresh first.
+    for rel in sorted({m[1] for m in MUTANTS}):
+        discard_objects(build, rel)
     final = build_and_test()
     print(f"restored tree: {'passes' if final == 'survived' else final}")
     if final != "survived":

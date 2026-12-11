@@ -36,23 +36,24 @@ One firmware can offer every adventure on the card; each adventure and role keep
   - `Storage::listDirectories(path, maxEntries)` returns the names of the directories directly inside `path` (`""` is the root), or `Missing`, `TooMany` or `Failed`. Its default returns `Failed`, so existing backends compile and behave as before.
   - `Game::Options::library` (default false) turns the library on. `adventureDir` is then unused, and `roleId`, if set, applies to whichever adventure is chosen.
   - `GameSnapshot` gains `adventureDir` and the screen name `"library"`.
-  - A game without `library` is exactly the single-adventure game of before.
+  - A game without `library` offers no library. One change reaches single-adventure games too: leaving a role whose latest progress can't be saved asks first (below), where it used to drop that progress silently.
 - **Discovery:**
   - The library lists the content root and skips hidden names (starting with `.`).
   - It reads each remaining directory's `adventure.toml` with the ordinary loader, under its size and value limits; it never reads a role file. It keeps only the directory, `id` and `title`, then drops the parsed file.
   - The order is by directory name (byte order), whatever order the medium lists them in.
-  - More than 16 directories is an error, not an arbitrary subset.
+  - More than 16 directories is an error, not an arbitrary subset. Hidden ones don't count, up to 8 of them (the listing asks for at most 24 names).
   - A directory whose `adventure.toml` doesn't load stays listed, marked as unplayable. Choosing it shows its error screen, and Enter retries as usual.
 - **Saves stay apart:**
   - Saves are kept under the adventure's `id` (ADR-0004), so two directories with the same `id` would share them. Every directory with a duplicated `id` is unplayable: all of them, not all but the first, so adding a copy can never hand an existing adventure's saves to another directory.
-  - The check runs on every load in library mode (a choice, a retry, a reload), against the latest scan.
-  - An `id` is an identifier (`[a-z][a-z0-9_]*`), so it can never be a reserved name such as the firmware diagnostics' `_diag` folder or a hidden one.
+  - The check runs on every load in library mode (a choice, a retry, a reload), against a fresh scan of the card, not the list on screen: a copy made while the list was shown is seen. If the card can't be scanned, nothing plays.
+  - A directory whose `adventure.toml` parses but fails later checks (a title too long, a typo in a key) still reserves its `id`, so a twin that is broken today can't free the id for the other. The residual: a file that doesn't parse at all (a syntax error) or can't be read reserves nothing.
+  - An `id` is an identifier (`[a-z][a-z0-9_]*`) of at most 32 characters, so it can never be a reserved name such as the firmware diagnostics' `_diag` folder or a hidden one. Role ids have the same cap: both name save files and go into every save record.
 - **Screens and menu:**
   - A **library** screen lists the titles, numbered; unplayable entries are dimmed with the reason. Choosing one opens the adventure's role selection (or its fixed role), where each role resumes its own saves.
   - In library mode the in-game menu adds **Choose another adventure**. The error screen's Escape opens the menu too (Continue, Restart this role for a saves error, Choose another adventure), so a broken adventure is never a dead end.
-  - Leaving a role or an adventure keeps its progress, which is on the card after every state change. If the last save failed, leaving first tries to save once more (refreshing the storage). If that fails too, the game stays and says so, rather than drop progress held only in memory.
+  - Leaving a role or an adventure keeps its progress, which is on the card after every state change. If the last save failed, leaving first tries to save once more (refreshing the storage), from the error screen too, where it saves the progress held in memory. If that fails as well, the menu says why (the saves can't be written or read, or the adventure records more than a save can hold) and asks "Leave without it? It will be lost." (Enter: leave anyway, Escape: stay). A card that won't take saves can't trap the player, and nothing is dropped without that choice.
 - **RAM:**
-  - The listing holds at most 16 names. The library keeps three short strings per entry plus a display line, a few KB at most.
+  - The listing holds at most 24 names. The library keeps at most 16 entries, each with its directory name (up to 255 bytes, the FAT and POSIX limit), its `id` (up to 32), its title (up to 38) and a display line: under 16 KB in the worst case (a test measures it), a few hundred bytes for ordinary names.
   - The scan parses one `adventure.toml` at a time, the same peak as loading one adventure today.
   - Nothing is allocated per frame or key; scanning allocates like loading.
 - **Platforms:**
@@ -77,12 +78,12 @@ The layout is a title bar, 11 body rows of 39 columns (X.org misc-fixed 6×10), 
 | Title / role selection | the adventure title and each role's name and description; pick a role (skipped when the platform fixes the role). In the library, Escape goes back to it |
 | Scene | title bar; scene text and details, revealed by the typewriter and scrollable; a footer with key hints |
 | Actions | the visible actions, numbered; pick one with its number or move and confirm |
-| Prompt | the prompt text and a one-line input; Enter submits, Escape cancels |
-| Message | the result text of an action; any key continues |
+| Prompt | the prompt text and a one-line input; Enter tries the answer. Enter on an empty answer goes back, like Escape: on the Cardputer the bare `` ` `` types here, so this is the way out any keyboard has |
+| Message | the result text of an action; any key continues. If the action's save failed, the footer says so at once |
 | Inventory | items carried and their descriptions |
 | Ending | the ending scene; the role's story is over |
 | Error | what failed to load and where; Enter tries again (refreshing the storage first), and a failed attempt says how many have failed. When the saves can't be read, or in the library, Escape opens the menu (Continue; Restart this role for the saves; Choose another adventure in the library) |
-| Menu | Escape from a scene or an ending: Continue, Restart this role, Choose another role (when the role isn't fixed), Choose another adventure (in the library). Leaving a role whose last save failed tries to save once more, and stays if that fails |
+| Menu | Escape from a scene or an ending: Continue, Restart this role, Choose another role (when the role isn't fixed), Choose another adventure (in the library). Opened from the error screen, Continue reads Back and the restart's confirmation offers "Esc: back". Leaving a role whose last save failed tries to save once more; if that fails, it asks before leaving without the unsaved progress |
 
 The interaction principles are fixed even though the exact keys are not:
 - Any key finishes a typewriter reveal at once. That key does nothing else.

@@ -259,9 +259,18 @@ ListResult HostStorage::listDirectories(const std::string& path, std::size_t max
       continue;
     }
     // lstat, not d_type: some file systems leave d_type unknown, and a
-    // symlink must never count as a directory.
+    // symlink must never count as a directory. An entry that can't be
+    // examined fails the listing rather than vanish from it (a hidden twin
+    // would free its adventure's id); one removed meanwhile is just gone.
     struct stat st {};
-    if (::fstatat(::dirfd(listing), entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode)) {
+    if (::fstatat(::dirfd(listing), entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+      if (errno == ENOENT) {
+        continue;
+      }
+      result.names.clear();
+      return result;  // Failed
+    }
+    if (!S_ISDIR(st.st_mode)) {
       continue;
     }
     if (result.names.size() == maxEntries) {
