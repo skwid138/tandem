@@ -6,15 +6,29 @@ esptool commands only, and refuses unless it is the intended target:
 
   identify  First contact, before anything is written. Records the target:
             chip, MAC, flash size and ID, security state, flash status
-            register. Refuses (and records nothing) unless the chip is an
-            ESP32-S3 with exactly one MAC, 8 MB of flash, secure boot and
-            flash encryption off, the MAC on no deny list, and a partition
-            table with no filesystem partition (FAT, SPIFFS, LittleFS). A
-            new Cardputer ADV's factory layout has none; the lab device's
-            MeshCore identity lives in one. That refuses a provisioned device
-            taken for the new one. An erased table proves nothing about the
-            rest of the flash, so it refuses that too unless
-            --accept-erased-table says the device is known to be blank.
+            register, the partition table. Refuses (and records nothing)
+            unless the chip is an ESP32-S3 with exactly one MAC, 8 MB of
+            flash, secure boot and flash encryption off, the MAC on no deny
+            list, and the partition table at 0x8000 is:
+            - well formed by ESP-IDF's rules: entries then an end marker
+              within 0xC00 bytes, a matching MD5 entry if there is one and
+              nothing after it, offsets aligned (apps to 64 KiB), app sizes
+              in 4 KiB, nothing below 0x9000, beyond 8 MB or overlapping;
+            - free of filesystem partitions (FAT, SPIFFS, LittleFS). The lab
+              device's MeshCore identity lives in one, so this refuses a
+              provisioned device taken for the new one;
+            - M5Stack's factory layout, exactly (FACTORY_LAYOUT below: the
+              Cardputer-Adv UserDemo's nvs, otadata, phy_init, factory, with
+              its MD5). Another layout is refused unless the owner, having
+              read the printed partitions, passes --accept-unexpected-layout;
+              the record then says so. That flag never gets past any other
+              refusal.
+            An erased table proves nothing about the rest of the flash, so it
+            is refused too unless --accept-erased-table says the device is
+            known to be blank.
+            What identify can't establish: that a device whose table matches
+            is new (any device running the factory demo matches), or that the
+            flash beyond the table holds only what the layout says.
   check     Before every write, chained as `check ... && esptool write-flash
             ...`: the same reads again, and the MAC must equal the recorded
             target's. The partition table is not checked here, because the
@@ -40,6 +54,7 @@ Stdlib only. Run with python3 -I.
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -53,10 +68,42 @@ DEFAULT_ESPTOOL = REPO_ROOT / ".cache" / "platformio" / "packages" / "tool-espto
 
 EXPECTED_CHIP = "ESP32-S3"
 EXPECTED_FLASH_SIZE = "8MB"
+FLASH_BYTES = 8 * 1024 * 1024
+
+# The ESP-IDF partition table format and the rules ESP-IDF itself applies to
+# it [V]: v5.5.5 (b774170) and v5.4.2 (f5c3654, the factory demo's IDF),
+# components/partition_table/gen_esp32part.py (from_binary, to_binary, verify,
+# ALIGNMENT) and components/bootloader_support/src/flash_partitions.c
+# (esp_partition_table_verify), include/esp_flash_partitions.h.
 PARTITION_TABLE_OFFSET = 0x8000
-PARTITION_TABLE_SIZE = 0x1000
+PARTITION_TABLE_SIZE = 0x1000  # one sector; partitions start after it
+PARTITION_TABLE_MAX_LEN = 0xC00  # ESP_PARTITION_TABLE_MAX_LEN: 96 entries incl. MD5 and end
+ENTRY_MAGIC = b"\xaa\x50"  # ESP_PARTITION_MAGIC 0x50AA, little-endian
+MD5_MAGIC = b"\xeb\xeb"  # ESP_PARTITION_MAGIC_MD5; the digest is at byte 16
+END_MARKER = b"\xff" * 32  # gen_esp32part.py's end of table
+APP_TYPE = 0x00
+DATA_TYPE = 0x01
+# Types 0x02/0x03 subtype 0 (primary bootloader, primary partition table) may
+# sit below the table (IDF 5.5); nothing else may.
+BELOW_TABLE_TYPES = {(0x02, 0x00), (0x03, 0x00)}
+APP_ALIGN = 0x10000
+SECTOR = 0x1000
 # ESP-IDF partition data subtypes that hold a filesystem.
 FILESYSTEM_SUBTYPES = {0x81: "fat", 0x82: "spiffs", 0x83: "littlefs"}
+# A new Cardputer ADV's layout as M5Stack publishes it: the Cardputer-Adv
+# UserDemo's partitions.csv, identical at tags ADV-V0.2 and ADV-V0.3
+# (452db44) and on branch CardputerADV at 9d71903, unchanged since f0a0d5b
+# (2025-08-29) [V]. The sector at 0x8000 of the published ADV-V0.3 image is
+# exactly these entries, the MD5 entry and FF [V, digest in
+# test_device_gate.py]. That a unit ships with this layout is [I][HW]: M5Stack
+# doesn't say which build a unit leaves the factory with.
+# (label, type, subtype, offset, size, flags)
+FACTORY_LAYOUT = (
+    ("nvs", DATA_TYPE, 0x02, 0x9000, 0x4000, 0),
+    ("otadata", DATA_TYPE, 0x00, 0xD000, 0x2000, 0),
+    ("phy_init", DATA_TYPE, 0x01, 0xF000, 0x1000, 0),
+    ("factory", APP_TYPE, 0x00, 0x10000, 0x400000, 0),
+)
 # JEDEC manufacturer ID of GigaDevice, the ADV's flash maker per the lab's
 # records. Its Quad Enable bit is status register 2 bit 1: bit 9 of the
 # two-byte value esptool reads.
@@ -122,20 +169,30 @@ def parse_flash_status(text):
 
 
 def parse_partition_table(data):
-    """Entries of an ESP-IDF partition table, or [] for an erased one.
+    """(entries, md5) of an ESP-IDF partition table: md5 is "valid" or "absent".
 
-    Raises ValueError for anything else, so an unreadable table refuses.
+    An erased table gives ([], "absent"). Raises ValueError for anything
+    gen_esp32part.py or the bootloader would reject, and for an entry after
+    the MD5 entry (the checksum wouldn't cover it), so such a table refuses.
     """
     entries = []
-    for at in range(0, len(data) - 31, 32):
+    md5_seen = False
+    for at in range(0, PARTITION_TABLE_MAX_LEN, 32):
         entry = data[at:at + 32]
+        where = PARTITION_TABLE_OFFSET + at
+        if entry == END_MARKER:
+            return entries, "valid" if md5_seen else "absent"
+        if md5_seen:
+            raise ValueError(f"an entry at 0x{where:x} comes after the MD5 entry, which doesn't cover it")
         magic = entry[:2]
-        if magic == b"\xff\xff":
-            return entries  # end of table (or an erased sector)
-        if magic == b"\xeb\xeb":
-            continue  # the MD5 entry
-        if magic != b"\xaa\x50":
-            raise ValueError(f"unknown entry magic {magic.hex()} at 0x{PARTITION_TABLE_OFFSET + at:x}")
+        if magic == MD5_MAGIC:
+            # The digest covers every byte before this entry (both verifiers).
+            if entry[16:32] != hashlib.md5(data[:at]).digest():
+                raise ValueError(f"the MD5 entry at 0x{where:x} doesn't match the entries before it")
+            md5_seen = True
+            continue
+        if magic != ENTRY_MAGIC or len(entry) != 32:
+            raise ValueError(f"unknown entry magic {magic.hex()} at 0x{where:x}")
         label = entry[12:28].split(b"\x00", 1)[0].decode("ascii", errors="replace")
         entries.append({
             "label": label,
@@ -143,8 +200,54 @@ def parse_partition_table(data):
             "subtype": entry[3],
             "offset": int.from_bytes(entry[4:8], "little"),
             "size": int.from_bytes(entry[8:12], "little"),
+            "flags": int.from_bytes(entry[28:32], "little"),
         })
-    raise ValueError("partition table has no end marker")
+    raise ValueError(f"no end marker in the first 0x{PARTITION_TABLE_MAX_LEN:x} bytes")
+
+
+def structure_refusals(entries):
+    """Where a parsed table breaks ESP-IDF's placement rules (gen_esp32part.py verify, the bootloader)."""
+    reasons = []
+    for e in entries:
+        name = f"partition '{e['label']}' at 0x{e['offset']:x}"
+        align = APP_ALIGN if e["type"] == APP_TYPE else SECTOR
+        if e["offset"] % align:
+            reasons.append(f"{name}: offset not aligned to 0x{align:x}")
+        if e["type"] == APP_TYPE and e["size"] % SECTOR:
+            reasons.append(f"{name}: app size 0x{e['size']:x} is not a multiple of 0x{SECTOR:x}")
+        if e["offset"] + e["size"] > FLASH_BYTES:
+            reasons.append(f"{name}: ends at 0x{e['offset'] + e['size']:x}, beyond the 8 MB flash")
+        if (e["offset"] < PARTITION_TABLE_OFFSET + PARTITION_TABLE_SIZE
+                and (e["type"], e["subtype"]) not in BELOW_TABLE_TYPES):
+            reasons.append(f"{name}: below 0x{PARTITION_TABLE_OFFSET + PARTITION_TABLE_SIZE:x}, over the bootloader "
+                           "or the table")
+    last = None
+    for e in sorted(entries, key=lambda e: e["offset"]):
+        if last is not None and e["offset"] < last["offset"] + last["size"]:
+            reasons.append(f"partition '{e['label']}' at 0x{e['offset']:x} overlaps '{last['label']}' "
+                           f"(0x{last['offset']:x}-0x{last['offset'] + last['size'] - 1:x})")
+        last = e
+    return reasons
+
+
+def describe(t):
+    label, ptype, subtype, offset, size, flags = t
+    return f"{label} {ptype:#04x}/{subtype:#04x} at 0x{offset:x} size 0x{size:x} flags 0x{flags:x}"
+
+
+def factory_differences(entries, md5):
+    """How a parsed table differs from FACTORY_LAYOUT, as readable lines; [] if it is that layout."""
+    actual = [(e["label"], e["type"], e["subtype"], e["offset"], e["size"], e["flags"]) for e in entries]
+    expected = list(FACTORY_LAYOUT)
+    diffs = []
+    if actual != expected:
+        diffs += [f"missing: {describe(t)}" for t in expected if t not in actual]
+        diffs += [f"not in the factory layout: {describe(t)}" for t in actual if t not in expected]
+        if not diffs:
+            diffs.append("the factory entries, in another order")
+    if md5 != "valid":
+        diffs.append("no MD5 entry (the factory table has one)")
+    return diffs
 
 
 def filesystem_partitions(entries):
@@ -241,21 +344,52 @@ def refusals_for(facts, deny):
     return reasons
 
 
-def table_refusals(table, accept_erased=False):
+def table_facts(table, accept_erased=False, accept_unexpected=False):
+    """(facts, refusals) for the partition table sector read at identify.
+
+    --accept-unexpected-layout only waives the factory-layout match; every
+    other refusal here (malformed, filesystem partition, erased) stands.
+    """
+    facts = {
+        "partition_table_sha256": hashlib.sha256(table).hexdigest(),
+        "partition_table_md5": None,
+        "layout": None,
+        "layout_differences": [],
+        "erased_table_accepted": False,
+        "unexpected_layout_accepted": False,
+        "partitions": [],
+    }
     try:
-        entries = parse_partition_table(table)
+        entries, md5 = parse_partition_table(table)
     except ValueError as e:
-        return [], [f"partition table at 0x8000 not recognised ({e})"]
-    if not entries and not accept_erased:
-        return entries, ["the partition table at 0x8000 is erased: that proves nothing about the rest of the "
-                         "flash; pass --accept-erased-table only if this device is known to be blank"]
-    found = filesystem_partitions(entries)
-    reasons = [
+        return facts, [f"partition table at 0x8000 not recognised ({e})"]
+    facts["partition_table_md5"] = md5
+    facts["partitions"] = [
+        {"label": e["label"], "type": e["type"], "subtype": e["subtype"], "offset": f"0x{e['offset']:x}",
+         "size": f"0x{e['size']:x}", "flags": f"0x{e['flags']:x}"} for e in entries]
+    if not entries:
+        facts["layout"] = "erased"
+        if not accept_erased:
+            return facts, ["the partition table at 0x8000 is erased: that proves nothing about the rest of the "
+                           "flash; pass --accept-erased-table only if this device is known to be blank"]
+        facts["erased_table_accepted"] = True
+        return facts, []
+    reasons = structure_refusals(entries)
+    reasons += [
         f"filesystem partition '{e['label']}' ({FILESYSTEM_SUBTYPES[e['subtype']]}) at 0x{e['offset']:x}: "
         "this device has been provisioned; a new Cardputer ADV's factory layout has none"
-        for e in found
+        for e in filesystem_partitions(entries)
     ]
-    return entries, reasons
+    diffs = factory_differences(entries, md5)
+    facts["layout"] = "unexpected" if diffs else "factory"
+    facts["layout_differences"] = diffs
+    if diffs and accept_unexpected:
+        facts["unexpected_layout_accepted"] = True
+    elif diffs:
+        reasons.append("the partition table is not the known factory layout (M5Stack's Cardputer-Adv UserDemo: "
+                       "nvs, otadata, phy_init, factory): " + "; ".join(diffs) + ". Only if the device is new and the "
+                       "printed partitions look legitimate may the owner pass --accept-unexpected-layout")
+    return facts, reasons
 
 
 # --- Commands ---
@@ -269,12 +403,9 @@ def cmd_identify(args, deny):
         raise UsageError(f"{out.parent} is not a directory")
     facts, table = read_device(args.esptool, args.port, with_table=True)
     reasons = refusals_for(facts, deny)
-    entries, more = table_refusals(table, args.accept_erased_table)
+    more_facts, more = table_facts(table, args.accept_erased_table, args.accept_unexpected_layout)
+    facts.update(more_facts)
     reasons += more
-    facts["erased_table_accepted"] = bool(args.accept_erased_table and not entries and not more)
-    facts["partitions"] = [
-        {"label": e["label"], "type": e["type"], "subtype": e["subtype"], "offset": f"0x{e['offset']:x}",
-         "size": f"0x{e['size']:x}"} for e in entries]
     result = {"version": 1, "command": "identify", "ok": not reasons, "refusals": reasons, "device": facts}
     if not reasons:
         result["mac"] = facts["macs"][0]
@@ -324,6 +455,9 @@ def main(argv=None):
             p.add_argument("--out", required=True, help="target record to create (never overwritten)")
             p.add_argument("--accept-erased-table", action="store_true",
                            help="accept an erased partition table (only for a device known to be blank)")
+            p.add_argument("--accept-unexpected-layout", action="store_true",
+                           help="the owner accepts a well-formed table that isn't the factory layout, after reading "
+                                "it; recorded in the target record. Never waives any other refusal")
         else:
             p.add_argument("--target", required=True, help="target record written by identify")
     args = parser.parse_args(argv)
@@ -351,6 +485,8 @@ def main(argv=None):
     sys.stdout.write("\n")
     if result["ok"]:
         log(f"{args.command}: OK, target {result['device']['macs'][0]} on {args.port}")
+        if result["device"].get("unexpected_layout_accepted"):
+            log("unexpected layout accepted by the owner (recorded): " + "; ".join(result["device"]["layout_differences"]))
         return 0
     for reason in result["refusals"]:
         log(f"REFUSED: {reason}")

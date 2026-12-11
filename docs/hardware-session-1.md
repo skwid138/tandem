@@ -93,12 +93,17 @@ The owner's lab Cardputer, which holds a real MeshCore identity, may be on the s
 1. **Physical:** unplug the lab device from the Mac for the whole session. Its MAC goes on a deny list instead.
 2. **Download mode only:** every esptool call in this runbook uses `--before no-reset --after no-reset`, so esptool never runs its reset sequence [V esptool v5.4.0 `loader.py`], and a device running firmware should not answer. Whether merely opening the port (macOS asserts DTR and RTS on open) can reset a running chip through its USB-Serial/JTAG controller is not established [I]. Layer 1, unplugging every other device, stays the primary protection.
 3. **Port:** the target's port is the one that appears when the new device is plugged in (stage 1).
-4. **`identify`** ([`firmware/cardputer/scripts/device_gate.py`](../firmware/cardputer/scripts/device_gate.py), read-only): records the target only if it is an ESP32-S3 with exactly one MAC, 8 MB of flash, and secure boot and flash encryption off. Its MAC must be on no deny list, and its partition table must have **no filesystem partition**. The factory layout has none; the lab's MeshCore identity lives in one (`mcdata`, SPIFFS). The record is never overwritten.
+4. **`identify`** ([`firmware/cardputer/scripts/device_gate.py`](../firmware/cardputer/scripts/device_gate.py), read-only): records the target only if it is an ESP32-S3 with exactly one MAC, 8 MB of flash, and secure boot and flash encryption off. Its MAC must be on no deny list. Its partition table at 0x8000 must be:
+   - **well formed** by ESP-IDF's own rules: entries, then an end marker within 0xC00 bytes; an MD5 entry, if present, that matches the entries before it, with nothing after it; offsets aligned (app partitions to 64 KiB, the rest to 4 KiB), app sizes in 4 KiB steps; nothing below 0x9000, past 8 MB, or overlapping [V ESP-IDF v5.5.5 and v5.4.2 `gen_esp32part.py`, `flash_partitions.c`];
+   - **free of filesystem partitions.** The lab's MeshCore identity lives in one (`mcdata`, SPIFFS);
+   - **M5Stack's factory layout, exactly:** `nvs` 0x9000/0x4000, `otadata` 0xD000/0x2000, `phy_init` 0xF000/0x1000, `factory` 0x10000/4 MB, flags 0, with its MD5 entry [V UserDemo `partitions.csv` at `ADV-V0.2`, `ADV-V0.3` and `CardputerADV` `9d71903`; the published `ADV-V0.3` image's table sector is exactly that]. Whether a unit leaves the factory with this layout is [I][HW]. Any other well-formed table without a filesystem partition is refused unless the owner reads it and accepts it with `--accept-unexpected-layout`, which the record keeps (`unexpected_layout_accepted`, `layout_differences`). That flag never waives the deny list, chip, flash size, security, filesystem-partition, erased-table or malformed-table refusals.
+
+   The record is never overwritten. What `identify` can't establish: that a device with the factory layout is new (any unit still running the factory demo has it), or anything about the flash beyond the table.
 5. **`check` before every write,** chained with `&&`: the same reads, and the MAC must equal the recorded target's. A refusal or an esptool failure stops the chain, so nothing is written.
 
 **Why not the lab's gates:** cardputer-lab's `rgate`, `fgate`, `pgate` and `egate` bind each write to a verified backup image and a recovery session of a provisioned device (`tools/recovery/recovery.sh`, `docs/guides/meshcore-identity-backup.md`). A new device with no backup has nothing to bind. The part that applies is mirrored here without depending on the lab: `macrec` (exactly one MAC), `security_ok`, and the `gate && write` pattern. Additions: the partition-table test and `--before no-reset`.
 
-**Limits:** checks run at fixed points. Each esptool call is its own connection, so a device swapped between `check` and the write is not excluded; physical separation covers that. The gate is tested against a fake esptool that prints esptool v5.4.0's output (36 tests; mutation check: 24 of 25 mutants killed, the other equivalent) [V], not against hardware [HW].
+**Limits:** checks run at fixed points. Each esptool call is its own connection, so a device swapped between `check` and the write is not excluded; physical separation covers that. The gate is tested against a fake esptool that prints esptool v5.4.0's output, and its table checks against the published factory table sector and synthetic tables (57 tests; mutation checks: review 3, 24 of 25 mutants killed, the other equivalent; review 4's table checks, see [docs/research/embedded-platform.md](research/embedded-platform.md#verification-performed)) [V], not against hardware [HW].
 
 ## How to run the command blocks
 
@@ -227,9 +232,19 @@ python3 -I -c 'import sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() a
    echo "exit $?"
    ```
 
-   - **Expect:** `device_gate: identify: OK, target <MAC> on <PORT>` and `exit 0`. `$EV/identify.json` shows `"chip"` starting `ESP32-S3`, `"flash_size": "8MB"`, `"flash_manufacturer": "c8"` (GigaDevice, per the lab's records [S]), and partitions `nvs`, `otadata`, `phy_init`, `factory`. An erased table is refused: it proves nothing about the rest of the flash. Only for a device known to be blank, and as the owner's decision, add `--accept-erased-table` (recorded as `erased_table_accepted`).
-   - **Record:** `flash_status` and `quad_enable`. QE is bit 9 of the two-byte status value (status register 2, bit 1, on GigaDevice parts): `0x0200` means set, `0x0000` clear. Either is fine before the first write: the factory demo is built for DIO [V UserDemo `sdkconfig.defaults`] and may never have set it.
-   - **Stop on** `exit 1`: read the `REFUSED:` lines. A filesystem partition or a deny-listed MAC means this is not the new device. **Stop on** `exit 5`: no device in download mode on that port. Never edit the gate or its inputs to get past a refusal.
+   - **Expect:** `device_gate: identify: OK, target <MAC> on <PORT>` and `exit 0`. `$EV/identify.json` shows `"chip"` starting `ESP32-S3`, `"flash_size": "8MB"`, `"flash_manufacturer": "c8"` (GigaDevice, per the lab's records [S]), `"layout": "factory"`, `"partition_table_md5": "valid"`, and partitions `nvs`, `otadata`, `phy_init`, `factory`.
+   - **Record:** `flash_status` and `quad_enable`. QE is bit 9 of the two-byte status value (status register 2, bit 1, on GigaDevice parts): `0x0200` means set, `0x0000` clear. Either is fine before the first write: the factory demo is built for DIO [V UserDemo `sdkconfig.defaults`] and may never have set it. Also `partition_table_sha256`: the published `ADV-V0.3` image's table sector is `45243667c992f4a759d67ddd21c52b130d7fec406b337d2dba24377a599e7f5f`.
+   - **Stop on** `exit 1`: read the `REFUSED:` lines. A filesystem partition or a deny-listed MAC means this is not the new device. A malformed table (`not recognised`, `MD5`, `aligned`, `overlaps`, `beyond the 8 MB flash`, `below 0x9000`) is never accepted: report it. **Stop on** `exit 5`: no device in download mode on that port. Never edit the gate or its inputs to get past a refusal.
+   - **Only two refusals have an owner override, each the owner's decision after reading `$EV/identify.json`,** and each a re-run of this read-only step:
+     - `not the known factory layout` alone: the table is well formed and has no filesystem partition, but it isn't M5Stack's factory layout (`layout_differences` lists how). If the device is new and the listed partitions look legitimate (for example a newer factory demo), the owner may accept it:
+
+       ```sh
+       python3 -I "$GATE" identify --port "${PORT:?set PORT first}" --deny-mac-file "$EV/deny-macs.txt" --accept-unexpected-layout --out "$EV/target.json" > "$EV/identify-accepted.json"
+       echo "exit $?"
+       ```
+
+       **Expect:** `exit 0` and `unexpected layout accepted by the owner (recorded)`. The record carries `"unexpected_layout_accepted": true` and the differences; the stage 11 report mentions them. Any other refusal still stops the session.
+     - `erased` alone: only for a device known to be blank, the same block with `--accept-erased-table` in place of `--accept-unexpected-layout` (recorded as `erased_table_accepted`). An erased table proves nothing about the rest of the flash.
 
 5. **Optional (the owner waived it):** keep the factory flash. 8 MiB, about 30 s, read-only. It holds no personal data, but keep it in `private/` only:
 
@@ -473,7 +488,7 @@ grep -E '"flash_status"|"quad_enable"' "$EV/identify.json" "$EV/check-close.json
 - **Expect:** `exit 0`. `quad_enable` is `true` at the close. It was either already `true` at identify, or went from `false` to `true` once. It is never `false` after a QIO boot [HW]. Anything else is a finding for the flash-mode note.
 - Then unplug USB. List the evidence with `ls -l "$EV" "$EV/logs"`.
 
-**Report** (in the issue: results only; no MAC, serial number, port name or personal path): the commit and digests, which stages passed, the figures from stage 9, the QE values from stages 1 and 11, every failure with its photo or log line, and anything that surprised you.
+**Report** (in the issue: results only; no MAC, serial number, port name or personal path): the commit and digests, which stages passed, the figures from stage 9, the QE values from stages 1 and 11, the identified `layout` (and, if the owner accepted an unexpected one, its `layout_differences`), every failure with its photo or log line, and anything that surprised you.
 
 ## Reading the status lines
 
@@ -626,6 +641,8 @@ Read 2026-12-10.
 - M5Stack docs: [Cardputer-Adv](https://docs.m5stack.com/en/core/Cardputer-Adv) (download mode) and the [factory restore guide](https://docs.m5stack.com/en/guide/restore_factory/cardputer_adv).
 - [m5stack/M5Cardputer-UserDemo](https://github.com/m5stack/M5Cardputer-UserDemo) releases `ADV-V0.2` and `ADV-V0.3` (digests from the GitHub API); source at `ADV-V0.3`: `partitions.csv`, `sdkconfig.defaults`, `main/main.cpp`, `main/hal/hal.cpp`, `main/hal/utils/settings/settings.cc`.
 - esptool v5.4.0 (tag object `f3272c0`, the pinned `tool-esptool 2.50400.0`): `esptool/__init__.py`, `cmds.py`, `loader.py`.
+- ESP-IDF partition table format and rules: v5.5.5 (`b774170`) and v5.4.2 (`f5c3654`, the factory demo's IDF per its app description), `components/partition_table/gen_esp32part.py` (`from_binary`, `to_binary`, `verify`, `ALIGNMENT`), `components/bootloader_support/src/flash_partitions.c` (`esp_partition_table_verify`), `include/esp_flash_partitions.h`; [partition tables guide](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-guides/partition-tables.html) (v5.5: app offsets 64 KiB aligned, app sizes 4 KiB, 0xC00 bytes of table, the MD5 entry).
+- The factory layout: `m5stack/M5Cardputer-UserDemo` `partitions.csv` (SHA-256 `dab03132…5cb2`, identical at `ADV-V0.2`, `ADV-V0.3` `452db44` and branch `CardputerADV` `9d71903`, last changed in `f0a0d5b`); bytes 0x8000–0x8FFF of the `ADV-V0.3` release image (SHA-256 `45243667…7e5f`).
 - ESP-IDF v5.5.5: `components/soc/esp32s3/include/soc/soc.h`, `components/heap/port/esp32s3/memory_layout.c`; v5.5 guides: [USB-Serial/JTAG console](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-guides/usb-serial-jtag-console.html), [memory types](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-guides/memory-types.html), [heap allocation](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-reference/system/mem_alloc.html), [RF calibration](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-guides/RF_calibration.html).
 - Arduino-ESP32 3.3.12 `cores/esp32/HWCDC.cpp`; `framework-arduinoespressif32-esp32s3-libs 3.3.12` `qio_qspi/include/sdkconfig.h` and `bin/bootloader_qio_80m.elf`; `platform-espressif32` 8.0.0 `builder/main.py`; PlatformIO 6.2.0 `device/monitor`.
 - cardputer-lab (read only): `docs/hardware/cardputer-adv-cap-lora-1262.md`, `docs/guides/meshcore-identity-backup.md`, `tools/recovery/recovery.sh`, `research/firmware-catalog/` (UserDemo image layout), `docs/research/flash-endurance.md` (PHY calibration storage).

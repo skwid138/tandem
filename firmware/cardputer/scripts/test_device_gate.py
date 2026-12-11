@@ -79,21 +79,38 @@ else:
 READ_ONLY = {"flash-id", "get-security-info", "read-flash-status", "read-flash"}
 
 
-def entry(label, ptype, subtype, offset, size):
+def entry(label, ptype, subtype, offset, size, flags=0):
     name = label.encode().ljust(16, b"\x00")
     return (b"\xaa\x50" + bytes([ptype, subtype]) + offset.to_bytes(4, "little") + size.to_bytes(4, "little")
-            + name + b"\x00" * 4)
+            + name + flags.to_bytes(4, "little"))
+
+
+def md5_entry(body):
+    """ESP-IDF's checksum entry: EB EB, 14 bytes of FF, the MD5 of the entries before it (gen_esp32part.py)."""
+    return b"\xeb\xeb" + b"\xff" * 14 + hashlib.md5(body).digest()
+
+
+def raw_table(data):
+    return data.ljust(4096, b"\xff")
 
 
 def table(*entries):
     body = b"".join(entries)
-    md5 = b"\xeb\xeb" + b"\xff" * 14 + hashlib.md5(body).digest()
-    return (body + md5).ljust(4096, b"\xff")
+    return raw_table(body + md5_entry(body))
 
 
-# The M5Stack UserDemo ADV-V0.3 layout (cardputer-lab firmware catalog).
-FACTORY = table(entry("nvs", 1, 0x02, 0x9000, 0x4000), entry("otadata", 1, 0x00, 0xD000, 0x2000),
-                entry("phy_init", 1, 0x01, 0xF000, 0x1000), entry("factory", 0, 0x00, 0x10000, 0x400000))
+FACTORY_ENTRIES = (entry("nvs", 1, 0x02, 0x9000, 0x4000), entry("otadata", 1, 0x00, 0xD000, 0x2000),
+                   entry("phy_init", 1, 0x01, 0xF000, 0x1000), entry("factory", 0, 0x00, 0x10000, 0x400000))
+# M5Stack's Cardputer-Adv UserDemo layout (partitions.csv, identical at ADV-V0.2, ADV-V0.3 and the
+# CardputerADV branch at 9d71903). The 4 KiB sector at 0x8000 of the published ADV-V0.3 merged image
+# is this fixture byte for byte: see test_the_factory_fixture_is_the_published_sector.
+FACTORY = table(*FACTORY_ENTRIES)
+# SHA-256 of bytes 0x8000-0x8FFF of K132-Adv-Cardputer-Adv-UserDemo-V0.3_0x0.bin (release ADV-V0.3,
+# commit 452db44; image SHA-256 7bb15324...883b74), computed 2026-12-10.
+PUBLISHED_FACTORY_SECTOR_SHA256 = "45243667c992f4a759d67ddd21c52b130d7fec406b337d2dba24377a599e7f5f"
+# Well formed, no filesystem partition, but not the factory layout.
+UNEXPECTED = table(entry("nvs", 1, 0x02, 0x9000, 0x6000), entry("phy_init", 1, 0x01, 0xF000, 0x1000),
+                   entry("factory", 0, 0x00, 0x10000, 0x300000))
 # A Launcher layout with MeshCore's identity partition (cardputer-lab docs).
 LAB = table(entry("nvs", 1, 0x02, 0x9000, 0x5000), entry("otadata", 1, 0x00, 0xE000, 0x2000),
             entry("app0", 0, 0x20, 0x10000, 0x160000), entry("meshco", 0, 0x10, 0x170000, 0x170000),
@@ -151,6 +168,13 @@ class GateTest(unittest.TestCase):
                                         "no-reset"], call)
             self.assertIn(call[8], READ_ONLY, call)
 
+    def assert_refused(self, code, result, text):
+        self.assertEqual(code, 1)
+        self.assertFalse(result["ok"])
+        self.assertTrue(any(text in r for r in result["refusals"]), result["refusals"])
+        self.assertFalse((self.dir / "target.json").exists())
+        self.assert_read_only_calls()
+
 
 class IdentifyTest(GateTest):
     def test_new_device_is_recorded(self):
@@ -200,13 +224,6 @@ class IdentifyTest(GateTest):
         code, result, _ = self.identify()
         self.assertEqual(code, 0)
         self.assertIsNone(result["device"]["quad_enable"])
-
-    def assert_refused(self, code, result, text):
-        self.assertEqual(code, 1)
-        self.assertFalse(result["ok"])
-        self.assertTrue(any(text in r for r in result["refusals"]), result["refusals"])
-        self.assertFalse((self.dir / "target.json").exists())
-        self.assert_read_only_calls()
 
     def test_lab_layout_is_refused(self):
         self.use_table(LAB)
@@ -331,6 +348,167 @@ class IdentifyTest(GateTest):
         self.assertEqual(self.calls(), [])
 
 
+class TableIntegrityTest(GateTest):
+    """Review 4, R6: the table must be well formed by ESP-IDF's own rules before identify trusts it.
+
+    Rules from ESP-IDF v5.5.5 (b774170) and v5.4.2 (f5c3654), the factory app's IDF:
+    components/partition_table/gen_esp32part.py (from_binary, verify) and
+    components/bootloader_support/src/flash_partitions.c (esp_partition_table_verify).
+    """
+
+    def refused_even_when_accepted(self, data, text):
+        # No flag gets past a malformed table.
+        self.use_table(data)
+        for extra in ([], ["--accept-unexpected-layout"], ["--accept-unexpected-layout", "--accept-erased-table"]):
+            with self.subTest(extra=extra):
+                code, result, _ = self.identify(extra=extra)
+                self.assert_refused(code, result, text)
+
+    def test_the_factory_fixture_is_the_published_sector(self):
+        self.assertEqual(hashlib.sha256(FACTORY).hexdigest(), PUBLISHED_FACTORY_SECTOR_SHA256)
+
+    def test_an_md5_mismatch_is_refused(self):
+        body = b"".join(FACTORY_ENTRIES)
+        stale = md5_entry(body)
+        changed = body.replace(entry("factory", 0, 0x00, 0x10000, 0x400000), entry("factory", 0, 0x00, 0x10000,
+                                                                                   0x300000))
+        self.refused_even_when_accepted(raw_table(changed + stale), "MD5")
+
+    def test_a_corrupt_digest_is_refused(self):
+        bad = bytearray(FACTORY)
+        bad[4 * 32 + 31] ^= 0x01  # last byte of the digest
+        self.refused_even_when_accepted(bytes(bad), "MD5")
+
+    def test_an_entry_after_the_md5_entry_is_refused(self):
+        # The checksum covers only the entries before it (both IDF verifiers).
+        extra = entry("extra", 1, 0x02, 0x500000, 0x1000)
+        self.refused_even_when_accepted(raw_table(FACTORY[:5 * 32] + extra), "after the MD5 entry")
+        body = b"".join(FACTORY_ENTRIES)
+        self.refused_even_when_accepted(raw_table(body + md5_entry(body) + md5_entry(body)), "after the MD5 entry")
+
+    def test_the_end_marker_must_be_within_0xc00(self):
+        # ESP_PARTITION_TABLE_MAX_LEN: the bootloader reads 96 entries at most.
+        full = b"".join(entry(f"d{i}", 1, 0x40, 0x9000 + i * 0x1000, 0x1000) for i in range(96))
+        self.refused_even_when_accepted(raw_table(full), "no end marker")
+
+    def test_an_end_marker_must_be_32_bytes_of_ff(self):
+        # gen_esp32part.py's end marker is a whole entry of FF; anything else is an entry with a bad magic.
+        body = b"".join(FACTORY_ENTRIES)
+        self.refused_even_when_accepted(raw_table(body + b"\xff\xff" + b"\x00" * 30), "unknown entry magic ffff")
+
+    def test_structural_rules(self):
+        cases = [
+            ("app offset", entry("factory", 0, 0x00, 0x18000, 0x300000), "not aligned to 0x10000"),
+            ("data offset", entry("nvs2", 1, 0x02, 0x500800, 0x1000), "not aligned to 0x1000"),
+            ("app size", entry("factory", 0, 0x00, 0x10000, 0x3FF800), "size 0x3ff800 is not a multiple of 0x1000"),
+            ("past the flash", entry("factory", 0, 0x00, 0x10000, 0x800000), "beyond the 8 MB flash"),
+            ("starts past the flash", entry("far", 1, 0x02, 0x900000, 0x1000), "beyond the 8 MB flash"),
+            ("overlap", entry("phy_init", 1, 0x01, 0xE000, 0x2000), "overlaps"),
+            ("over the table", entry("low", 1, 0x02, 0x8000, 0x1000), "below 0x9000"),
+        ]
+        for name, bad, text in cases:
+            with self.subTest(name=name):
+                entries = [e for e in FACTORY_ENTRIES if e[12:28] != bad[12:28]] + [bad]
+                self.refused_even_when_accepted(table(*entries), text)
+
+    def test_wrapping_sizes_are_beyond_the_flash(self):
+        # offset + size computed without 32-bit wrap-around.
+        self.refused_even_when_accepted(table(entry("wrap", 1, 0x02, 0x9000, 0xFFFFF000)), "beyond the 8 MB flash")
+
+    def test_the_table_sector_is_recorded(self):
+        code, result, _ = self.identify()
+        self.assertEqual(code, 0)
+        device = result["device"]
+        self.assertEqual(device["partition_table_sha256"], PUBLISHED_FACTORY_SECTOR_SHA256)
+        self.assertEqual(device["partition_table_md5"], "valid")
+
+
+class FactoryLayoutTest(GateTest):
+    """Review 4, R6: identify must positively recognise a new ADV's factory layout, or the owner must accept it."""
+
+    def test_the_factory_layout_is_recognised(self):
+        code, result, _ = self.identify()
+        self.assertEqual(code, 0)
+        device = result["device"]
+        self.assertEqual(device["layout"], "factory")
+        self.assertEqual(device["layout_differences"], [])
+        self.assertIs(device["unexpected_layout_accepted"], False)
+
+    def test_an_unexpected_layout_is_refused(self):
+        self.use_table(UNEXPECTED)
+        code, result, _ = self.identify()
+        self.assert_refused(code, result, "not the known factory layout")
+        self.assertEqual(result["device"]["layout"], "unexpected")
+
+    def test_the_factory_entries_without_their_md5_are_unexpected(self):
+        self.use_table(raw_table(b"".join(FACTORY_ENTRIES)))
+        code, result, _ = self.identify()
+        self.assert_refused(code, result, "not the known factory layout")
+        self.assertTrue(any("MD5" in d for d in result["device"]["layout_differences"]))
+
+    def test_each_factory_property_counts(self):
+        variants = {
+            "label": entry("nvs0", 1, 0x02, 0x9000, 0x4000),
+            "type": entry("nvs", 0, 0x02, 0x10000, 0x4000),
+            "subtype": entry("nvs", 1, 0x03, 0x9000, 0x4000),
+            "offset": entry("nvs", 1, 0x02, 0xA000, 0x3000),
+            "size": entry("nvs", 1, 0x02, 0x9000, 0x3000),
+            "flags": entry("nvs", 1, 0x02, 0x9000, 0x4000, flags=1),
+        }
+        for name, nvs in variants.items():
+            with self.subTest(name=name):
+                self.use_table(table(nvs, *FACTORY_ENTRIES[1:]))
+                code, result, _ = self.identify()
+                self.assert_refused(code, result, "not the known factory layout")
+        with self.subTest(name="order"):
+            self.use_table(table(FACTORY_ENTRIES[1], FACTORY_ENTRIES[0], *FACTORY_ENTRIES[2:]))
+            code, result, _ = self.identify()
+            self.assert_refused(code, result, "not the known factory layout")
+        with self.subTest(name="extra entry"):
+            self.use_table(table(*FACTORY_ENTRIES, entry("extra", 1, 0x40, 0x410000, 0x1000)))
+            code, result, _ = self.identify()
+            self.assert_refused(code, result, "not the known factory layout")
+
+    def test_the_owner_can_accept_an_unexpected_layout(self):
+        self.use_table(UNEXPECTED)
+        code, result, err = self.identify(extra=["--accept-unexpected-layout"])
+        self.assertEqual(code, 0, err)
+        record = json.loads((self.dir / "target.json").read_text())
+        for doc in (result, record):
+            self.assertEqual(doc["device"]["layout"], "unexpected")
+            self.assertIs(doc["device"]["unexpected_layout_accepted"], True)
+            self.assertTrue(doc["device"]["layout_differences"])
+            self.assertEqual([p["label"] for p in doc["device"]["partitions"]], ["nvs", "phy_init", "factory"])
+        self.assertIn("unexpected layout accepted", err)
+
+    def test_the_flag_changes_nothing_for_the_factory_layout(self):
+        code, result, _ = self.identify(extra=["--accept-unexpected-layout"])
+        self.assertEqual(code, 0)
+        self.assertEqual(result["device"]["layout"], "factory")
+        self.assertIs(result["device"]["unexpected_layout_accepted"], False)
+
+    def test_the_flag_never_bypasses_another_refusal(self):
+        flag = ["--accept-unexpected-layout"]
+        cases = [
+            ({"FAKE_MAC": LAB_MAC}, UNEXPECTED, "deny list"),
+            ({"FAKE_CHIP": "ESP32-S2 (revision v0.0)"}, UNEXPECTED, "not ESP32-S3"),
+            ({"FAKE_FLASH_SIZE": "4MB"}, UNEXPECTED, "flash size is 4MB"),
+            ({"FAKE_SECURE": "Enabled"}, UNEXPECTED, "secure boot"),
+            ({"FAKE_ENCRYPTION": "Enabled"}, UNEXPECTED, "flash encryption"),
+            ({}, LAB, "filesystem partition 'mcdata'"),
+            ({}, GAME, "filesystem partition 'spiffs'"),
+            ({}, ERASED, "erased"),
+        ]
+        for env, data, text in cases:
+            with self.subTest(text=text):
+                saved = dict(self.env)
+                self.env.update(env)
+                self.use_table(data)
+                code, result, _ = self.identify(extra=flag)
+                self.assert_refused(code, result, text)
+                self.env = saved
+
+
 class CheckTest(GateTest):
     def setUp(self):
         super().setUp()
@@ -404,18 +582,43 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(device_gate.parse_flash_status("nothing\n"))
 
     def test_partition_table_entries(self):
-        entries = device_gate.parse_partition_table(FACTORY)
+        entries, md5 = device_gate.parse_partition_table(FACTORY)
+        self.assertEqual(md5, "valid")
         self.assertEqual(entries[3], {"label": "factory", "type": 0, "subtype": 0, "offset": 0x10000,
-                                      "size": 0x400000})
+                                      "size": 0x400000, "flags": 0})
         self.assertEqual(device_gate.filesystem_partitions(entries), [])
+        self.assertEqual(device_gate.structure_refusals(entries), [])
+        self.assertEqual(device_gate.factory_differences(entries, md5), [])
+
+    def test_md5_is_optional_in_the_format(self):
+        # gen_esp32part.py --disable-md5sum and the bootloader both accept a table without one.
+        entries, md5 = device_gate.parse_partition_table(raw_table(b"".join(FACTORY_ENTRIES)))
+        self.assertEqual((len(entries), md5), (4, "absent"))
+        self.assertEqual(device_gate.parse_partition_table(ERASED), ([], "absent"))
+
+    def test_the_end_marker_may_be_the_last_slot(self):
+        # 95 entries and the end marker fill the 0xC00 bytes exactly.
+        full = b"".join(entry(f"d{i}", 1, 0x40, 0x9000 + i * 0x1000, 0x1000) for i in range(95))
+        entries, _ = device_gate.parse_partition_table(raw_table(full))
+        self.assertEqual(len(entries), 95)
+
+    def test_placement_rules_at_their_edges(self):
+        ok = [entry("a", 0, 0x10, 0x10000, 0x1000), entry("b", 1, 0x40, 0x11000, 0x1000),
+              entry("last", 1, 0x40, 0x7FF000, 0x1000), entry("pt", 3, 0x00, 0x8000, 0x1000)]
+        entries, _ = device_gate.parse_partition_table(table(*ok))
+        self.assertEqual(device_gate.structure_refusals(entries), [])
+        # A data partition's size need not be a multiple of 4 KiB (gen_esp32part.py checks apps only).
+        entries, _ = device_gate.parse_partition_table(table(entry("odd", 1, 0x40, 0x9000, 0x123)))
+        self.assertEqual(device_gate.structure_refusals(entries), [])
 
     def test_every_filesystem_subtype_counts(self):
         for subtype in (0x81, 0x82, 0x83):
             data = table(entry("data", 1, subtype, 0x400000, 0x10000))
-            self.assertEqual(len(device_gate.filesystem_partitions(device_gate.parse_partition_table(data))), 1)
+            entries, _ = device_gate.parse_partition_table(data)
+            self.assertEqual(len(device_gate.filesystem_partitions(entries)), 1)
         # An app partition with a filesystem-like subtype number is not one.
-        data = table(entry("app", 0, 0x82, 0x10000, 0x10000))
-        self.assertEqual(device_gate.filesystem_partitions(device_gate.parse_partition_table(data)), [])
+        entries, _ = device_gate.parse_partition_table(table(entry("app", 0, 0x82, 0x10000, 0x10000)))
+        self.assertEqual(device_gate.filesystem_partitions(entries), [])
 
 
 if __name__ == "__main__":
