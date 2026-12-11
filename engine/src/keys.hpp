@@ -34,7 +34,9 @@ Command commandFor(InputMode mode, const KeyEvent& event, std::uint8_t& number);
 // Footer hints, kept beside the bindings so they change together. At most
 // 39 characters each.
 namespace hints {
+extern const char* const kLibrary;
 extern const char* const kTitle;
+extern const char* const kTitleInLibrary;
 extern const char* const kScene;
 extern const char* const kActions;
 extern const char* const kPrompt;
@@ -42,7 +44,7 @@ extern const char* const kMessage;
 extern const char* const kInventory;
 extern const char* const kEnding;
 extern const char* const kError;
-extern const char* const kSavesError;
+extern const char* const kErrorMenu;
 extern const char* const kMenu;
 extern const char* const kConfirm;
 extern const char* const kRevealing;

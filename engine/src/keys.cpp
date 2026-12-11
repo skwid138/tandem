@@ -71,7 +71,10 @@ Command commandFor(InputMode mode, const KeyEvent& event, std::uint8_t& number) 
 namespace hints {
 // "Esc" is Escape or the bare ` key; ";/." are the keys printed with the
 // up and down arrows.
+const char* const kLibrary = "1-9 or ;/. and Enter: choose";
 const char* const kTitle = "1-9 or ;/. and Enter: choose a role";
+// In the library, Escape goes back to the list of adventures.
+const char* const kTitleInLibrary = "1-9/Enter: choose a role  Esc: back";
 const char* const kScene = "Enter: act  i: items  Esc: menu  ;/.";
 const char* const kActions = "1-9/Enter: choose  Esc: back  i: items";
 const char* const kPrompt = "Enter: try it  Esc: cancel";
@@ -80,8 +83,9 @@ const char* const kInventory = "Esc: back  ;/.: scroll";
 const char* const kEnding = "The end.  i: items  Esc: menu";
 // Enter retries (Storage::refresh, then a reload); ;/. scroll a long error.
 const char* const kError = "Fix it, then Enter: try again  ;/.";
-// Saves that can't be read: the menu's Restart is the deliberate way out.
-const char* const kSavesError = "Enter: try again  Esc: menu  ;/.";
+// Saves that can't be read (the menu's Restart is the deliberate way out),
+// or any error in the library (the menu leads to another adventure).
+const char* const kErrorMenu = "Enter: try again  Esc: menu  ;/.";
 const char* const kMenu = "1-9/Enter: choose  Esc: back";
 const char* const kConfirm = "Enter: start over  Esc: keep playing";
 const char* const kRevealing = "Any key: show all";

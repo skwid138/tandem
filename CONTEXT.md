@@ -7,6 +7,9 @@ One-sentence definitions of the project's terms. The content format's details li
 **Adventure**:
 A directory of TOML content files that the engine plays: its title, roles, scenes, items and an optional walkthrough.
 
+**Library**:
+Every adventure directory in the content storage, offered on one screen, each keeping its own saves under its id.
+
 **Role**:
 One player's perspective and separate world inside an adventure, with its own scenes, items and state.
 _Avoid_: character (a role may involve several), player (the person, not the role)
