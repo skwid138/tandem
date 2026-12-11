@@ -375,7 +375,7 @@ TEST_CASE("no adventures, a missing, crowded or unreadable folder: an error, and
   }
 }
 
-TEST_CASE("leaving with progress that isn't saved tries once more, and stays if the card still fails") {
+TEST_CASE("leaving with progress that isn't saved tries once more, then asks before leaving without it") {
   MemoryStorage s = twoAdventures();
   MemoryStorage card;
   RemovableStorage saves(card);
@@ -385,21 +385,41 @@ TEST_CASE("leaving with progress that isn't saved tries once more, and stays if 
   saves.pull();
   REQUIRE(chooseAction(g, "Take the lamp"));  // the save fails: in memory only
   menuPick(g, "Choose another adventure");
-  CHECK(g.snapshot().screen == "message");
-  g.tick(1000000);
-  CHECK(shows(g, "Your latest progress isn't saved yet, so you can't leave this role."));
-  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "menu");
+  CHECK(shows(g, "Your latest progress isn't saved: the saves can't be written right now. Leave without it? It "
+                 "will be lost."));
+  CHECK(g.screenText().find("Enter: leave anyway  Esc: stay") != std::string::npos);
+  press(g, Key::Escape);  // stay
+  CHECK(g.snapshot().screen == "menu");
+  press(g, Key::Escape);
   CHECK(g.snapshot().screen == "scene");
   CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});
+
   saves.insert();  // back in, stale until the next attempt refreshes it
   menuPick(g, "Choose another adventure");
   CHECK(g.snapshot().screen == "library");
   type(g, "2");
   type(g, "1");
   CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});  // it was saved on the way out
+
+  // Out again; this time the player leaves without the unsaved ending.
+  saves.pull();
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");
+  REQUIRE(g.snapshot().screen == "ending");
+  menuPick(g, "Choose another adventure");
+  REQUIRE(shows(g, "Leave without it?"));
+  press(g, Key::Enter);  // leave anyway
+  CHECK(g.snapshot().screen == "library");
+  saves.insert();
+  type(g, "2");
+  type(g, "1");  // the card was put back: the role remounts it to read
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().sceneId == "hall");  // the ending wasn't saved
+  CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});
 }
 
-TEST_CASE("Choose another role keeps progress that isn't saved, too") {
+TEST_CASE("Choose another role asks before leaving progress that isn't saved, too") {
   MemoryStorage s = exampleContent();
   MemoryStorage card;
   RemovableStorage saves(card);
@@ -408,14 +428,163 @@ TEST_CASE("Choose another role keeps progress that isn't saved, too") {
   saves.pull();
   REQUIRE(chooseAction(g, "Walk to the stacks"));  // fails
   menuPick(g, "Choose another role");
-  CHECK(g.snapshot().screen == "message");
-  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "menu");
+  CHECK(shows(g, "Leave without it?"));
+  press(g, Key::Escape);
+  press(g, Key::Escape);
   CHECK(g.snapshot().sceneId == "stacks");
   saves.insert();
   menuPick(g, "Choose another role");
   CHECK(g.snapshot().screen == "title");
   type(g, "1");
   CHECK(g.snapshot().sceneId == "stacks");
+}
+
+TEST_CASE("a card that never takes a save can't trap the player: leave anyway, in either mode") {
+  for (const bool library : {false, true}) {
+    CAPTURE(library);
+    MemoryStorage s = twoAdventures();
+    MemoryStorage card;
+    FaultyStorage saves(card);
+    saves.failAllWrites = true;  // read-only, full or failing
+    Game g(s, saves, library ? kLibrary : Game::Options{"example", ""});
+    if (library) {
+      type(g, "1");
+    }
+    type(g, "1");
+    REQUIRE(chooseAction(g, "Walk to the stacks"));
+    const std::string leave = library ? "Choose another adventure" : "Choose another role";
+    menuPick(g, leave);
+    REQUIRE(shows(g, "Leave without it?"));
+    press(g, Key::Enter);
+    CHECK(g.snapshot().screen == (library ? "library" : "title"));
+  }
+}
+
+TEST_CASE("progress too large to save is blamed on the adventure, not the card") {
+  std::string flags;
+  for (int i = 0; i < 150; ++i) {
+    flags += std::string(flags.empty() ? "" : ", ") + "\"flag_with_a_rather_long_name_" + std::to_string(100 + i) + "\"";
+  }
+  const std::string role = replaced(kMiniRole, "[[scenes.hall.actions]]\nlabel = \"Take the lamp\"",
+                                    "[[scenes.hall.actions]]\nlabel = \"Note everything\"\nset = [" + flags +
+                                        "]\n\n[[scenes.hall.actions]]\nlabel = \"Take the lamp\"");
+  MemoryStorage s = miniContent(kMiniAdventure, role);
+  addAdventure(s, "other", "other", "Other");
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  type(g, "1");
+  type(g, "1");
+  REQUIRE(chooseAction(g, "Note everything"));  // the record would exceed the save limit
+  menuPick(g, "Choose another adventure");
+  CHECK(shows(g, "Your latest progress can't be saved: this adventure records more than a save can hold. Leave "
+                 "without it? It will be lost."));
+  CHECK_FALSE(shows(g, "card"));
+  CHECK(saves.writes == 0);
+}
+
+TEST_CASE("leaving from the error screen saves the progress held in memory first, or asks") {
+  MemoryStorage s = twoAdventures();
+  MemoryStorage card;
+  RemovableStorage saves(card);
+  Game g(s, saves, kLibrary);
+  type(g, "2");
+  type(g, "1");
+  saves.pull();
+  REQUIRE(chooseAction(g, "Take the lamp"));  // fails: the lamp is in memory only
+  const std::string role = s.files["mini/solo.toml"];
+  s.files["mini/solo.toml"] = "[";
+  g.reloadContent();  // the card is still out: the error says so, and the lamp is kept
+  REQUIRE(g.snapshot().screen == "error");
+  press(g, Key::Escape);
+  REQUIRE(menuNumber(g, "Choose another adventure") > 0);
+  g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another adventure"))));
+  CHECK(g.snapshot().screen == "menu");
+  CHECK(shows(g, "Leave without it?"));
+  press(g, Key::Escape);
+  press(g, Key::Escape);
+  REQUIRE(g.snapshot().screen == "error");  // stayed, with the lamp still held
+  saves.insert();
+  s.files["mini/solo.toml"] = role;
+  press(g, Key::Enter);  // retry: remounted, loaded
+  REQUIRE(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});
+
+  // The card is fine now, the role file breaks again: leaving from the
+  // error screen saves the lamp on the way out.
+  s.files["mini/solo.toml"] = "[";
+  g.reloadContent();
+  REQUIRE(g.snapshot().screen == "error");
+  const int writes = saves.writes;
+  press(g, Key::Escape);
+  g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another adventure"))));
+  CHECK(g.snapshot().screen == "library");
+  CHECK(saves.writes == writes + 1);
+  s.files["mini/solo.toml"] = role;
+  type(g, "2");
+  type(g, "1");
+  CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});
+}
+
+TEST_CASE("progress held in memory for one adventure never reaches another") {
+  MemoryStorage s;
+  addAdventure(s, "mini", "mini", "Mini");
+  addAdventure(s, "twin", "twin", "Twin");
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  type(g, "1");
+  type(g, "1");
+  REQUIRE(chooseAction(g, "Take the lamp"));
+  const std::string role = s.files["mini/solo.toml"];
+  s.files["mini/solo.toml"] = "[";
+  g.reloadContent();  // fails: the lamp is held in memory
+  REQUIRE(g.snapshot().screen == "error");
+  press(g, Key::Escape);
+  g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another adventure"))));
+  REQUIRE(g.snapshot().screen == "library");
+  s.files["mini/solo.toml"] = role;
+  const std::string twinRole = s.files["twin/solo.toml"];
+  s.files["twin/solo.toml"] = "[";
+  type(g, "2");
+  type(g, "1");
+  REQUIRE(g.snapshot().screen == "error");
+  s.files["twin/solo.toml"] = twinRole;
+  press(g, Key::Enter);  // twin loads: it never had a lamp
+  REQUIRE(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items.empty());
+}
+
+TEST_CASE("a reset writes nothing from a duplicate's error or from the library screen (a fixed role)") {
+  MemoryStorage s;
+  addAdventure(s, "a", "same", "A");
+  addAdventure(s, "b", "same", "B");
+  addAdventure(s, "c", "own", "C");
+  MemoryStorage saves;
+  Game g(s, saves, Game::Options{"", "solo", true});
+  type(g, "3");  // C, its fixed role: straight to its scene
+  REQUIRE(g.snapshot().screen == "scene");
+  menuPick(g, "Choose another adventure");
+  REQUIRE(g.snapshot().screen == "library");
+  const auto before = saves.files;
+  CHECK_FALSE(g.resetProgress());  // F6 on the library screen: no adventure chosen
+  CHECK(saves.files == before);
+  type(g, "1");  // A: its id is duplicated
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK_FALSE(g.resetProgress());
+  CHECK(saves.files == before);
+}
+
+TEST_CASE("the library's error screen remounts the card before listing again") {
+  MemoryStorage backing;
+  addAdventure(backing, "mini", "mini", "Mini");
+  RemovableStorage card(backing);
+  card.pull();
+  MemoryStorage saves;
+  Game g(card, saves, kLibrary);
+  REQUIRE(g.snapshot().screen == "error");
+  card.insert();  // back in, stale until refreshed
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "library");
 }
 
 TEST_CASE("a single adventure is unchanged: no library, no Choose another adventure") {
@@ -535,7 +704,7 @@ TEST_CASE("library cues: a duplicated id and a library that can't be listed are 
   CHECK(drainedCues(e) == "select");
 }
 
-TEST_CASE("library cues: leaving refused because a save failed is a notice, like a refused restart") {
+TEST_CASE("library cues: leaving with progress that isn't saved asks first, like a restart") {
   MemoryStorage s = twoAdventures();
   MemoryStorage card;
   RemovableStorage saves(card);
@@ -548,7 +717,10 @@ TEST_CASE("library cues: leaving refused because a save failed is a notice, like
   press(g, Key::Enter);  // past the message
   drainedCues(g);
   press(g, Key::Escape);
-  type(g, "4");  // Choose another adventure: refused, the save fails again
-  REQUIRE(g.snapshot().screen == "message");
+  type(g, "4");  // Choose another adventure: the save fails again, so it asks
+  REQUIRE(g.snapshot().screen == "menu");
   CHECK(drainedCues(g) == "back select");
+  press(g, Key::Enter);  // leave anyway
+  REQUIRE(g.snapshot().screen == "library");
+  CHECK(drainedCues(g) == "select");
 }

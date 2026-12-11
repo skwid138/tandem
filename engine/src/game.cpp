@@ -87,8 +87,16 @@ constexpr std::string_view kLibraryMissing = "The content folder is missing.";
 constexpr std::string_view kLibraryTooMany =
     "The content folder holds more than 16 folders: remove some, then try again.";
 constexpr std::string_view kLibraryUnreadable = "The content folder can't be listed.";
-constexpr std::string_view kLeaveUnsaved =
-    "Your latest progress isn't saved yet, so you can't leave this role. Check the card, then try again.";
+// Leaving a role whose latest progress isn't saved: why, then the question.
+// The reason comes from the save itself, so content too large to save isn't
+// blamed on the card.
+constexpr std::string_view kUnsavedStorage = "Your latest progress isn't saved: the saves can't be written right now.";
+constexpr std::string_view kUnsavedClosed = "Your latest progress isn't saved: the saves can't be read right now.";
+constexpr std::string_view kUnsavedTooLarge =
+    "Your latest progress can't be saved: this adventure records more than a save can hold.";
+constexpr std::string_view kUnsavedExhausted =
+    "Your latest progress can't be saved: its save files have run out of numbers.";
+constexpr std::string_view kLeaveWithout = " Leave without it? It will be lost.";
 constexpr std::string_view kConfirmRestart =
     "Start this role over from the beginning? All of its progress will be lost.";
 constexpr std::string_view kResetFailed =
@@ -171,6 +179,11 @@ struct Game::Impl {
     if (!loadRole(content, adventure, info, role, error)) {
       showError();
       return;
+    }
+    // After a failed write the card may have been put back since: remount it
+    // before reading, or the slots read as damaged.
+    if (savesStale) {
+      saves.refresh();
     }
     PortableState saved;
     const SaveSlots::Found found = slots.open(adventure.id, info.id, saved);
@@ -263,29 +276,64 @@ struct Game::Impl {
     showLibrary(left);
   }
 
-  // Leaving this role, for another role or adventure. Its progress is on the
-  // card after every state change; if the last save failed, it tries once
-  // more (refreshing first), and if that fails too it stays and says so,
-  // rather than drop the progress held only in memory.
-  bool leaveRole() {
+  // Whether this role's progress is on the card: after a failed save, one
+  // more attempt (refreshing the card first), of the state being played or,
+  // on the error screen, of the progress held in memory (`carried`, which
+  // belongs to the role the slots are open for).
+  bool progressSaved() {
     if (saveFailed && roleLoaded) {
       persist();
+    } else if (saveFailed && carried) {
+      saveFailed = !(savesReachable() && slots.save(*carried));
+      savesStale = saveFailed;
     }
-    if (saveFailed) {
-      if (menuReturn == ScreenId::Error) {
-        errorNotice = kLeaveUnsaved;
-        closeMenu();
-      } else {
-        showMessage(kLeaveUnsaved, scene().title, ScreenId::Scene, false);
-      }
-      return false;
+    return !saveFailed;
+  }
+
+  // Choose another role or adventure. Progress is on the card after every
+  // state change; if it still can't be saved, the menu says why and asks
+  // before leaving without it, so a card that won't take saves (or content
+  // too large to save) never traps the player.
+  void leaveTo(MenuEntry entry) {
+    if (!progressSaved()) {
+      confirming = true;
+      confirmEntry = entry;
+      confirmText = std::string(unsavedReason()) + std::string(kLeaveWithout);
+      rebuild();
+      return;
     }
+    leave(entry);
+  }
+
+  std::string_view unsavedReason() const {
+    switch (slots.lastFailure()) {
+      case SaveSlots::Failure::TooLarge:
+        return kUnsavedTooLarge;
+      case SaveSlots::Failure::Exhausted:
+        return kUnsavedExhausted;
+      case SaveSlots::Failure::Closed:
+        return kUnsavedClosed;
+      case SaveSlots::Failure::None:
+      case SaveSlots::Failure::Storage:
+        break;
+    }
+    return kUnsavedStorage;
+  }
+
+  // Leaves this role (what wasn't saved is dropped: the player chose to).
+  void leave(MenuEntry entry) {
     roleLoaded = false;
     roleIndex = -1;
     role = RoleContent{};
     chosenRole = options.roleId;
     carried.reset();
-    return true;
+    saveFailed = false;
+    if (entry == MenuEntry::ChooseAdventure) {
+      returnToLibrary();
+    } else {
+      selected = 0;
+      showTitle();
+    }
   }
 
   void showUnreadableSaves() {
@@ -575,7 +623,10 @@ struct Game::Impl {
 
   void onMenu(Command command, std::uint8_t number) {
     if (confirming) {
-      if (command == Command::Confirm) {
+      if (command == Command::Confirm && confirmEntry != MenuEntry::Restart) {
+        confirming = false;
+        leave(confirmEntry);  // without the progress that couldn't be saved
+      } else if (command == Command::Confirm) {
         confirming = false;
         resetProgress();  // enters the start scene, or says why it couldn't
       } else if (command == Command::Back) {
@@ -608,19 +659,12 @@ struct Game::Impl {
       case MenuEntry::Restart:
         // Losing progress takes a second, deliberate key press.
         confirming = true;
+        confirmEntry = MenuEntry::Restart;
         rebuild();
         break;
       case MenuEntry::ChooseRole:
-        // This role's progress is saved; its own slots keep it.
-        if (leaveRole()) {
-          selected = 0;
-          showTitle();
-        }
-        break;
       case MenuEntry::ChooseAdventure:
-        if (leaveRole()) {
-          returnToLibrary();
-        }
+        leaveTo(menu[static_cast<std::size_t>(index)]);  // its own slots keep its progress
         break;
     }
   }
@@ -1059,7 +1103,8 @@ struct Game::Impl {
       }
       case ScreenId::Menu:
         if (confirming) {
-          appendText(kConfirmRestart, text, lines);
+          appendText(confirmEntry == MenuEntry::Restart ? kConfirmRestart : std::string_view(confirmText), text,
+                     lines);
           break;
         }
         for (int k = 0; k < menuCount; ++k) {
@@ -1147,9 +1192,10 @@ struct Game::Impl {
       case ScreenId::Error:
         return savesError || options.library ? hints::kErrorMenu : hints::kError;
       case ScreenId::Menu:
-        return !confirming                   ? hints::kMenu
-               : menuReturn == ScreenId::Error ? hints::kConfirmFromError
-                                               : hints::kConfirm;
+        return !confirming                                ? hints::kMenu
+               : confirmEntry != MenuEntry::Restart         ? hints::kConfirmLeave
+               : menuReturn == ScreenId::Error              ? hints::kConfirmFromError
+                                                            : hints::kConfirm;
     }
     return "";
   }
@@ -1359,7 +1405,9 @@ struct Game::Impl {
   ScreenId menuReturn = ScreenId::Scene;
   MenuEntry menu[4] = {};
   int menuCount = 0;
-  bool confirming = false;  // the menu asks to confirm a restart
+  bool confirming = false;  // the menu asks to confirm a restart or a leave
+  MenuEntry confirmEntry = MenuEntry::Restart;  // what is being confirmed
+  std::string confirmText;  // a leave's question, with the reason the save failed
   int selected = 0;
   std::vector<std::uint16_t> visible;
 

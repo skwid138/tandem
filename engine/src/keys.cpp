@@ -93,6 +93,8 @@ const char* const kConfirm = "Enter: start over  Esc: keep playing";
 // The confirmation in a menu opened from the error screen: nothing is being
 // played there.
 const char* const kConfirmFromError = "Enter: start over  Esc: back";
+// Leaving a role whose latest progress couldn't be saved.
+const char* const kConfirmLeave = "Enter: leave anyway  Esc: stay";
 const char* const kRevealing = "Any key: show all";
 const char* const kSaveFailed = "Saving failed! Progress may be lost.";
 }  // namespace hints

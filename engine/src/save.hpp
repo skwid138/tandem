@@ -107,6 +107,17 @@ class SaveSlots {
   // The first slot path the last open() couldn't read, or "".
   const std::string& unreadablePath() const { return unreadablePath_; }
 
+  // Why the last save() (or reset()) failed, so a screen can say so without
+  // blaming the card for the content.
+  enum class Failure : std::uint8_t {
+    None,
+    TooLarge,   // the record would be over kMaxSaveRecordBytes: the content's doing
+    Exhausted,  // the newest record has the largest sequence (only a crafted one)
+    Storage,    // the write, or reading it back, failed
+    Closed,     // after Found::Unavailable the slots refuse to save
+  };
+  Failure lastFailure() const { return lastFailure_; }
+
  private:
   Storage& storage_;
   std::string adventureId_;
@@ -117,6 +128,7 @@ class SaveSlots {
   // The last open() could read the slots, so saving is allowed. False before
   // any open() and after Found::Unavailable.
   bool usable_ = false;
+  Failure lastFailure_ = Failure::None;
 };
 
 }  // namespace tandem::detail

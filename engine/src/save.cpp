@@ -280,11 +280,13 @@ bool SaveSlots::save(const PortableState& state) {
   // Slots that couldn't be read may hold newer progress than anything known
   // here (Found::Unavailable): never write over them.
   if (!usable_) {
+    lastFailure_ = Failure::Closed;
     return false;
   }
   // A crafted record may carry the largest sequence; there is no next one,
   // and writing anything the decoder would reject only loses progress.
   if (newestSlot_ >= 0 && newestSequence_ == kMaxSequence) {
+    lastFailure_ = Failure::Exhausted;
     return false;
   }
   const int target = newestSlot_ < 0 ? 0 : 1 - newestSlot_;
@@ -300,8 +302,10 @@ bool SaveSlots::save(const PortableState& state) {
   const std::string record = encodeSaveRecord(sequence, adventureId_, roleId_, canonical);
   // Never write what open() would refuse to read.
   if (record.size() > kMaxSaveRecordBytes) {
+    lastFailure_ = Failure::TooLarge;
     return false;
   }
+  lastFailure_ = Failure::Storage;  // until the record has read back as itself
   if (!storage_.write(path, record)) {
     return false;
   }
@@ -322,6 +326,7 @@ bool SaveSlots::save(const PortableState& state) {
   }
   newestSlot_ = target;
   newestSequence_ = sequence;
+  lastFailure_ = Failure::None;
   return true;
 }
 

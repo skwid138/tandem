@@ -36,7 +36,7 @@ One firmware can offer every adventure on the card; each adventure and role keep
   - `Storage::listDirectories(path, maxEntries)` returns the names of the directories directly inside `path` (`""` is the root), or `Missing`, `TooMany` or `Failed`. Its default returns `Failed`, so existing backends compile and behave as before.
   - `Game::Options::library` (default false) turns the library on. `adventureDir` is then unused, and `roleId`, if set, applies to whichever adventure is chosen.
   - `GameSnapshot` gains `adventureDir` and the screen name `"library"`.
-  - A game without `library` is exactly the single-adventure game of before.
+  - A game without `library` offers no library. One change reaches single-adventure games too: leaving a role whose latest progress can't be saved asks first (below), where it used to drop that progress silently.
 - **Discovery:**
   - The library lists the content root and skips hidden names (starting with `.`).
   - It reads each remaining directory's `adventure.toml` with the ordinary loader, under its size and value limits; it never reads a role file. It keeps only the directory, `id` and `title`, then drops the parsed file.
@@ -50,7 +50,7 @@ One firmware can offer every adventure on the card; each adventure and role keep
 - **Screens and menu:**
   - A **library** screen lists the titles, numbered; unplayable entries are dimmed with the reason. Choosing one opens the adventure's role selection (or its fixed role), where each role resumes its own saves.
   - In library mode the in-game menu adds **Choose another adventure**. The error screen's Escape opens the menu too (Continue, Restart this role for a saves error, Choose another adventure), so a broken adventure is never a dead end.
-  - Leaving a role or an adventure keeps its progress, which is on the card after every state change. If the last save failed, leaving first tries to save once more (refreshing the storage). If that fails too, the game stays and says so, rather than drop progress held only in memory.
+  - Leaving a role or an adventure keeps its progress, which is on the card after every state change. If the last save failed, leaving first tries to save once more (refreshing the storage), from the error screen too, where it saves the progress held in memory. If that fails as well, the menu says why (the saves can't be written or read, or the adventure records more than a save can hold) and asks "Leave without it? It will be lost." (Enter: leave anyway, Escape: stay). A card that won't take saves can't trap the player, and nothing is dropped without that choice.
 - **RAM:**
   - The listing holds at most 16 names. The library keeps three short strings per entry plus a display line, a few KB at most.
   - The scan parses one `adventure.toml` at a time, the same peak as loading one adventure today.
@@ -82,7 +82,7 @@ The layout is a title bar, 11 body rows of 39 columns (X.org misc-fixed 6×10), 
 | Inventory | items carried and their descriptions |
 | Ending | the ending scene; the role's story is over |
 | Error | what failed to load and where; Enter tries again (refreshing the storage first), and a failed attempt says how many have failed. When the saves can't be read, or in the library, Escape opens the menu (Continue; Restart this role for the saves; Choose another adventure in the library) |
-| Menu | Escape from a scene or an ending: Continue, Restart this role, Choose another role (when the role isn't fixed), Choose another adventure (in the library). Opened from the error screen, Continue reads Back and the restart's confirmation offers "Esc: back". Leaving a role whose last save failed tries to save once more, and stays if that fails |
+| Menu | Escape from a scene or an ending: Continue, Restart this role, Choose another role (when the role isn't fixed), Choose another adventure (in the library). Opened from the error screen, Continue reads Back and the restart's confirmation offers "Esc: back". Leaving a role whose last save failed tries to save once more; if that fails, it asks before leaving without the unsaved progress |
 
 The interaction principles are fixed even though the exact keys are not:
 - Any key finishes a typewriter reveal at once. That key does nothing else.

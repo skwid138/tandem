@@ -48,6 +48,7 @@ extern const char* const kErrorMenu;
 extern const char* const kMenu;
 extern const char* const kConfirm;
 extern const char* const kConfirmFromError;
+extern const char* const kConfirmLeave;
 extern const char* const kRevealing;
 extern const char* const kSaveFailed;
 }  // namespace hints

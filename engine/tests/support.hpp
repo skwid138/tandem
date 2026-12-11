@@ -190,6 +190,13 @@ class RemovableStorage : public Storage {
     return mounted;
   }
 
+  ListResult listDirectories(const std::string& path, std::size_t maxEntries) override {
+    if (!inserted || !mounted) {
+      return ListResult{};  // Failed
+    }
+    return backing_.listDirectories(path, maxEntries);
+  }
+
   void pull() {
     inserted = false;
     mounted = false;  // stays stale after the card is back

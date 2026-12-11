@@ -739,6 +739,46 @@ TEST_CASE("slot reads are capped at the record limit, and save never writes more
   CHECK(card.files.count(kSlot0) == 1);
 }
 
+TEST_CASE("a failed save says why: the record too large, the sequence used up, the storage, or closed slots") {
+  using Failure = SaveSlots::Failure;
+  MemoryStorage card;
+  SaveSlots slots(card);
+  PortableState loaded;
+  slots.open("mini", "solo", loaded);
+  CHECK(slots.lastFailure() == Failure::None);
+  PortableState huge = stepState(1);
+  for (int i = 0; i < 600; ++i) {
+    huge.flags.push_back("flag_number_" + std::to_string(1000 + i));
+  }
+  CHECK_FALSE(slots.save(huge));
+  CHECK(slots.lastFailure() == Failure::TooLarge);  // the content's doing, not the card's
+  REQUIRE(slots.save(stepState(2)));
+  CHECK(slots.lastFailure() == Failure::None);
+
+  FaultyStorage failing(card);
+  SaveSlots onFailing(failing);
+  onFailing.open("mini", "solo", loaded);
+  failing.failAllWrites = true;
+  CHECK_FALSE(onFailing.save(stepState(3)));
+  CHECK(onFailing.lastFailure() == Failure::Storage);
+
+  MemoryStorage last;
+  last.files[kSlot0] = encodeSaveRecord(18446744073709551615u, "mini", "solo", stepState(1));
+  SaveSlots exhausted(last);
+  exhausted.open("mini", "solo", loaded);
+  CHECK_FALSE(exhausted.save(stepState(2)));
+  CHECK(exhausted.lastFailure() == Failure::Exhausted);
+
+  FaultyStorage unreadable(card);
+  unreadable.readFilter = [](const std::string&, const tandem::ReadResult&) {
+    return tandem::test::statusRead(tandem::ReadResult::Status::Failed);
+  };
+  SaveSlots closed(unreadable);
+  REQUIRE(closed.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  CHECK_FALSE(closed.save(stepState(4)));
+  CHECK(closed.lastFailure() == Failure::Closed);
+}
+
 TEST_CASE("reset leaves the fresh state in both slots") {
   MemoryStorage card;
   SaveSlots slots(card);
