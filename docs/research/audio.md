@@ -8,15 +8,15 @@ Labels: **[V]** verified against a cited primary source or measured here · **[S
 
 | State | What |
 |---|---|
-| Implemented | Nothing in the game. Two throwaway firmware probes and an SDL probe, built in a scratch clone (see [Probe builds](#probe-builds)) |
-| Automatically validated | Both firmware probes build, pass the image check and the hazard audit unchanged, and fit the slot budget. SDL2 opens an audio device with the `dummy` and `disk` drivers on the development Mac |
+| Implemented | Engine cues and `Game::takeCues()`; `CueVoice`, the engine's cue sounds; cues in `tandem-headless play`'s JSON; `tandem-cues` (WAV files for listening); optional sound in the simulator (`--sound`, F10). Research probes: two firmware builds and an SDL program (see [Probe builds](#probe-builds)). **The firmware has no sound** |
+| Automatically validated | Engine, headless, host and simulator tests ([What was built](#what-was-built-in-issue-4)); a targeted mutation check of the cue rules and the voice; UBSan over the cue and sound tests. The probes: both firmware builds pass the image check and the hazard audit and fit the slot budget; SDL2 opens a device with the `dummy` and `disk` drivers on the development Mac |
 | Hardware-validated | **Nothing.** See [What only hardware can answer](#what-only-hardware-can-answer) |
 
 ## Summary
 
 - **Hardware:** an ES8311 codec at I²C 0x18 on the internal bus (G8/G9, shared with the keyboard), I²S on G41/G43/G42, a mono NS4150B class-D amplifier into a 1 W 8 Ω speaker, and a 3.5 mm jack. The amplifier's enable line is driven only by the jack's detect circuit: software can neither switch the amplifier nor detect headphones. Nothing in the audio path goes through the Cap's I/O expander at 0x43 [V].
 - **Sounds:** generate them procedurally (integer synthesis, no files), not from WAV assets on the SD card.
-- **Engine:** a small fixed enum of neutral cues. The engine queues them in a fixed ring and the platform drains them, like `needsRender()`/`render()`. The engine never touches audio hardware. Every cue goes with a visible change, so nothing depends on hearing.
+- **Engine:** a fixed enum of nine neutral cues. The engine queues them in a fixed ring and the platform drains them, like `needsRender()`/`render()`. The engine never touches audio hardware. Every cue goes with a visible change, so nothing depends on hearing. Built in issue #4.
 - **Synthesis in the engine library:** a self-contained `CueVoice` that renders a cue to 16-bit PCM, deterministically. That keeps the simulator's samples identical to the device's, as ADR-0002 does for pixels, and lets host tests pin each cue's samples.
 - **Firmware:** a minimal backend of our own: the eight ES8311 writes M5Unified uses for this board, an ESP-IDF `i2s_std` TX channel and one small task on core 0 that renders the cue straight into the DMA ring. It needs no PCM storage and about 6 KB of heap. M5Unified's `Speaker` class is the fallback, and a reference in the diagnostics build. Measured: +15 KB image for the probe of the minimal driver, +21 KB for M5Unified's `Speaker`. Both probes keep every build gate green.
 - **Settings:** volume and mute live in RAM for the session. Persisting them later goes to the SD card through the engine's `Storage`, never to NVS or flash.
@@ -134,78 +134,52 @@ SDL_AUDIODRIVER=disk SDL_DISKAUDIOFILE="$PWD/out/sdl-disk.raw" out/sdl_audio_pro
 
 ## Recommendation
 
-1. **Engine first, behind a cue queue.** Add the cue enum and the queue to the engine, cue capture to the headless runner, and the synthesis module with golden tests. All of this is testable now, with no hardware.
-2. **Simulator audio next,** from the same synthesis, through SDL2's queue API. It is optional at run time and silent if SDL has no audio.
+1. **Engine first, behind a cue queue.** Add the cue enum and the queue to the engine, cue capture to the headless runner, and the synthesis module with golden tests. All of this is testable now, with no hardware. *Done in issue #4.*
+2. **Simulator audio next,** from the same synthesis, through SDL2's queue API. It is optional at run time and silent if SDL has no audio. *Done in issue #4.*
 3. **Firmware last, as its own issue:** the minimal driver below, with an audio check in the diagnostics build. Validate on hardware before sound is on by default on the device.
 4. **Not now:** SD assets, music and ambience, content-authored cues (a content-format change), persisted settings, simultaneous cues. Never: the microphone.
 
-## Proposed engine cue design
+## Engine cue design (built)
 
 ### The cues
 
-```cpp
-// engine/include/tandem/cue.hpp
-namespace tandem {
-// A sound the game would like to make: neutral, payload-free, never the only
-// signal. A platform decides what each one sounds like, or plays nothing.
-enum class Cue : std::uint8_t {
-  Reveal,      // the typewriter showed more text (at most one per 50 ms of reveal time)
-  Keystroke,   // a character typed or erased at a prompt
-  Move,        // the selection or the scroll position changed
-  Select,      // a role, action or menu entry was chosen; a message was dismissed
-  Back,        // Back/Escape left a screen, a menu or a prompt
-  Accepted,    // a prompt's answer was accepted
-  Rejected,    // a prompt's answer was rejected
-  ItemGained,  // an action put an item in the inventory
-  Ending,      // an ending scene was reached
-  Problem,     // a save failed, or the error screen appeared
-};
-inline constexpr std::size_t kCueCount = 10;
-const char* cueName(Cue cue);  // "reveal", "keystroke", ...: stable, for JSON and logs
-}  // namespace tandem
-```
+Nine, in `engine/include/tandem/cue.hpp`: `Reveal`, `Keystroke`, `Move`, `Select`, `Back`, `Accepted`, `Rejected`, `Ending`, `Problem`, with stable lowercase names from `cueName()`. The first proposal's `ItemGained` was dropped: an action that gives an item without text, only a `goto`, shows no item on screen, so the cue would have carried information the screen doesn't.
 
-**Emission rules** [I, from `engine/src/game.cpp`]:
+`Game::takeCues(Cue* out, std::size_t capacity)` copies the pending cues, oldest first, and keeps what doesn't fit. It never allocates. The `Game` keeps them in a fixed ring of 16 (`engine/src/cues.hpp`); when the ring is full, new cues are dropped and counted, so a platform that never drains loses only cues that came after the ring filled.
 
-- `tick()`: `Reveal` when newly revealed characters include a printable non-space, at most once per 50 ms of reveal time (`revealMs`). That is deterministic and caps the rate at 20 per second whatever the tick rate. The key that finishes a reveal makes no cue, because it "does nothing else".
-- Lists, scrolling, prompts, menus: `Move` only when the position actually changed, so pressing at a list's end is silent. `Select` on a choice, `Back` on leaving, `Keystroke` on typing and erasing, `Accepted` or `Rejected` from `submitAnswer()`. Enter on an empty line makes no cue.
-- `perform()`: `ItemGained` when `give` added an item that wasn't there. `Ending` on entering an ending. `Problem` when `persist()` fails or the error screen is shown.
-- Several cues from one key stay in order, for example `Select`, `ItemGained`, `Ending`. Which one is heard is the platform's policy (below).
+**When each cue comes:**
 
-**API:** a non-allocating drain, alongside `needsRender()`:
+- `Reveal`: in `tick()`, when the typewriter shows more text, at most once per 50 ms of *reveal* time (`RevealPacer`). The rate is the same at any tick rate, so a test sees exactly what a device would. The key that completes a reveal makes no cue: it "does nothing else".
+- `Accepted` and `Rejected`: where `submitAnswer()` judges an answer. Enter on an empty line makes none.
+- Everything else comes from what a key visibly changed (`cuesForKey`), comparing a few fields before and after the key: screen, menu confirmation, scene, selection, scroll, input length, error and save-failed flags.
+  - `Problem` when the error screen appears or a save newly fails.
+  - `Ending` when an ending screen appears because an action got there: the scene changed with this key, or the key left the message of an action that moved. Returning to an ending from the menu or the inventory, coming back after a refused restart, or choosing a role whose story is over is ordinary navigation.
+  - Then, only if the key queued nothing so far, at most one of: `Select` or `Back` (by the key's command) when the screen or the menu's confirmation changed; `Keystroke` when the prompt's input changed; `Move` when the selection or scroll moved. A key that changes nothing, such as Down on the last entry, is silent.
+- Starting or reloading a game makes no cue.
 
-```cpp
-// Game: cues produced since the last call, oldest first. Copies at most
-// `capacity` into `out` and returns how many; the rest stay queued.
-std::size_t takeCues(Cue* out, std::size_t capacity);
-```
-
-Inside `Impl`: a fixed ring of 16. When it is full, a new cue is dropped and counted. A platform that never drains loses nothing that matters. This adds a mutating method to the facade, so it needs the coordinator's agreement (`docs/architecture.md`, ownership).
-
-**Accessibility rules:**
-
-- A cue never carries information that the screen doesn't show. Each one above goes with a screen change, a selection change or a message.
-- When content-authored cues come, the validator requires visible `text` on the same action.
-- Sound can be turned off, and the default level is quiet.
+**Accessibility:** every cue goes with something on screen: new text, a new screen, a moved selection, a typed character, a message, the error screen or the footer's "Saving failed!". Sound adds nothing that playing silently misses. Content-authored cues (deferred) would need the validator to require visible text on the same action.
 
 ### The synthesis: `CueVoice`
 
-- **Where:** in the engine library (`engine/include/tandem/sound.hpp`), separate from `Game`, which knows nothing about it. As the engine renders pixels so that the simulator matches the device (ADR-0002), it renders cue samples so that the simulator *sounds* like the device. It calls no audio API. This is a coordinator decision; the alternative is a separate `sound/` library, which needs its own CMake and PlatformIO plumbing.
-- **Interface:** `CueVoice(sampleRate)`, `start(Cue)` and `std::size_t render(std::int16_t* out, std::size_t n)`, which writes mono samples, zeros after the end, and returns how many were non-silent. Plus `active()` and `setLevel(0..3)`. Level 0 is mute: `start()` does nothing.
-- **Policy:** a cue preempts the current one if its priority is the same or higher. The priorities are Problem > Ending > Accepted = Rejected > ItemGained > Select = Back > Move > Keystroke > Reveal. A lower one is dropped. So `Select, ItemGained, Ending` from one key plays the ending cue.
-- **Sound recipes:** integer-only: a phase-accumulator square or triangle wave, a 16-bit LFSR for noise with a fixed seed per cue, and attack-decay envelopes with a ramp at both ends against clicks. Each cue is at most 500 ms. Illustrative only: Reveal is a 4 ms noise tick, Move a 10 ms blip, Accepted a rising three-note figure, Rejected two low notes. The owner tunes the recipes by ear.
-- **Determinism:** the same samples on every compiler and target. There is no floating point, no `rand()` and no clock. CPU about 25–50 cycles per sample [I].
+`engine/include/tandem/sound.hpp`, in the engine library and unknown to `Game`. Like the engine-owned framebuffer (ADR-0002), it lets the simulator and a device play the same samples.
 
-### Headless capture
+- **Sounds:** each cue is up to four notes: triangle or square tones from a C major chord and neighbours, or fixed-seed LFSR noise for the ticks, with linear fades at both ends of every note. Lengths range from 4 ms (`reveal`) to 480 ms (`ending`). The recipes are a table in `engine/src/sound.cpp`, for the owner to tune by ear with `tandem-cues`.
+- **Levels:** `Off`, `Quiet`, `Normal`, `Loud`, with peaks at 12 %, 25 % and 50 % of full scale. Loud stays at half scale because the device's codec drives headphones directly. Every sample is capped at the level's peak.
+- **One voice:** a cue replaces the one playing if its priority is at least as high (Problem > Ending > Accepted = Rejected > Select = Back > Move > Keystroke > Reveal); a lower one is dropped. The replaced cue fades out over 0.25 ms, and every attack is at least that long (a `static_assert`), so the two never add up beyond the peak. `Off` silences at once with the same fade.
+- **Determinism:** integer arithmetic only, no clock, no `rand()`; no heap, so a device can render from an audio task. UBSan reports nothing over the cue and sound tests [V]. Each cue's samples at 48 kHz and `Normal` are pinned by an FNV-1a hash in `engine/tests/test_sound.cpp`. The hashes were computed with Apple clang. That GCC on the ESP32-S3 gives the same samples is [I] from the integer-only code: there is no on-device check yet.
 
-`tandem-headless play` adds `"cues": [{"step": 3, "cue": "select"}, ...]` to its JSON, with the same step numbers as `--screenshots-dir`. That is an added field, so `"version": 1` stays. Tests run key scripts on the example adventure and compare cue lists exactly. An optional `cues --wav-dir <dir>` command writes each cue as a WAV, so the owner can audition sounds without the simulator, and golden-hash tests can use the same output.
+### Headless capture and listening
+
+- `tandem-headless play` adds `"cues": [{"step": n, "cue": "<name>"}, ...]`, with step 0 for the start and the step numbers of `--screenshots-dir`. `"version"` stays 1 because the field only adds to the report (`platform/headless/README.md`).
+- `tandem-cues --out-dir <dir> [--level ...] [--rate ...]` writes each cue as a 16-bit mono WAV and reports its length and hash. At the defaults the hashes are the ones the engine test pins.
 
 ### Simulator audio
 
-- At start-up, `SDL_InitSubSystem(SDL_INIT_AUDIO)` and one 48 kHz signed 16-bit stereo device. Each view has its own `CueVoice`: the left player in the left channel, the right player in the right.
-- On every frame, the main thread renders the elapsed number of samples and calls `SDL_QueueAudio`, keeping at most about 60 ms queued. There is no audio callback, so there are no locks and no second thread touching game state.
-- Options: `--sound off|quiet|normal`. If SDL audio fails to open, the simulator prints one line on stderr and runs silently.
-- **Tests:** the frame-to-sample scheduling is a pure function with unit tests. A smoke run uses `SDL_AUDIODRIVER=dummy`, which works on the development Mac with sdl2-compat 2.32.74 on SDL3 3.4.20, and paces in real time (0.1 s of audio drained in about 100 ms) [V, probe]. The `disk` driver also works, but SDL3 resamples to the disk device's 44.1 kHz [V, probe]. It is good for "something was played", not for comparing samples. Sample-exact tests belong to `CueVoice`.
+- Off by default. `--sound` or F10 starts SDL's audio subsystem and opens one 48 kHz 16-bit stereo device; F10 closes it again. F10 was free, and isn't next to F6, which resets a role.
+- Each view has its own `CueVoice`: the left player in the left channel, the right player in the right, a single view in both.
+- Every frame, the main thread drains each game's cues into its voice (or drops them while sound is off). While a voice plays, it tops up SDL's queue to 50 ms with `SDL_QueueAudio`. There is no callback and no lock, and no game state is touched from SDL's thread. While every voice is idle nothing is queued, so a new cue doesn't wait behind silence.
+- If audio can't start, the log says `sound unavailable: <why>` and the simulator runs silently.
+- **Tests:** without a device: the option, F10, the queueing function and the channel mapping. Under `SDL_AUDIODRIVER=dummy`: F10 on and off, cues from either view reaching the queue, the queue running dry after a cue, a missing driver logged and silent, and a `--sound` smoke run. The `disk` driver resamples to 44.1 kHz in SDL3 [V, probe], so sample-exact checks stay with `CueVoice`.
 
 ## Proposed firmware backend
 
@@ -290,15 +264,33 @@ Inside `Impl`: a fixed ring of 16. When it is full, a new cue is dropped and cou
 10. Idle hiss, and the amplifier's quiescent current.
 11. Behaviour under Launcher, across app switches.
 
-## Prototype plan (issue #4)
+## What was built in issue #4
 
-| Step | Area | Effort [I] |
+| Part | Where | Tests |
 |---|---|---|
-| `tandem/cue.hpp`, the ring, `takeCues()`, the emission points, and tests: per-cue key scripts, rate limit, overflow, no allocation | engine | 0.5 day |
-| `CueVoice`: recipes, priorities, levels, and tests: bounds, ramps, determinism, golden hashes per cue | engine | 0.5 day |
-| `"cues"` in `play` output, CLI tests, an optional `cues --wav-dir` | headless | 0.25 day |
-| SDL audio: per-view voices, panning, `--sound`, a scheduling unit test, a `dummy`-driver smoke test | simulator | 0.5 day |
-| Firmware backend, diagnostics page, gates and gate-mutant builds | firmware, separate issue | 1 day + hardware session |
+| Cues, ring, pacing, key rule, `Game::takeCues()` | `engine/include/tandem/cue.hpp`, `engine/src/cues.{hpp,cpp}`, a few lines in `engine/src/game.cpp` | `engine/tests/test_cues.cpp`; no allocation in `test_allocation.cpp` |
+| `CueVoice` | `engine/include/tandem/sound.hpp`, `engine/src/sound.cpp` | `engine/tests/test_sound.cpp` (lengths, bounds, fades, pitch, chunking, priorities, Off, golden hashes); no allocation |
+| Cues in `play` JSON | `platform/headless/cue_report.{hpp,cpp}` | `platform/headless/tests/test_cli_cues.cpp` |
+| `tandem-cues`, WAV writer | `platform/headless/cue_audition.{hpp,cpp}`, `cues_main.cpp`; `platform/host/wav_writer.{hpp,cpp}` | `test_cue_audition.cpp`, `test_wav_writer.cpp`, `tandem_cues_*` |
+| Simulator sound | `platform/desktop/sound_output.{hpp,cpp}`, small changes to the simulator, options and key mapping | `test_sound_output.cpp`, `test_simulator_sound.cpp`, `tandem_sim_smoke_sound` |
+
+**Mutation check.** `python3 -I engine/tests/cue_mutation_check.py <scratch-dir>` breaks 38 predicates, one at a time, in a clean export of HEAD, using `mutation_check.py`'s runner. They cover the ring, the pacing, `cuesForKey`, what `game.cpp` feeds it, and the voice's priority, fades, Off and noise seed. At `27029bf`, 35 are killed and 3 are equivalent [V]; the script says why:
+
+- `K5`: an ending screen's scene can't change.
+- `G2`: a key that completes a reveal changes nothing visible.
+- `V7`: the hard cap never triggers with the current recipes.
+
+## Next steps for issue #4
+
+- **Firmware backend:** the [proposed firmware backend](#proposed-firmware-backend): the minimal ES8311 and `i2s_std` driver with a task on core 0 rendering `CueVoice` into the DMA ring.
+  - Estimate: image ≈ +17–19 KB (probe B's +15 KB plus `CueVoice` and the backend), IRAM +0.5 KB, heap ≈ 6.3 KB, CPU under 1 % of a core while a cue plays, latency about 5–11 ms.
+  - Already measured on this branch (`27029bf`, `cardputer` environment, scratch clone): the firmware builds with GCC 14 and `-Werror`, and links the cue queue and rules through `Game::handleKey`. That costs +544 B of image (707,328 B; slot unchanged at 0xB0000) and no static RAM; the ring lives in the heap-allocated game. `CueVoice` isn't linked until a backend uses it. The image check and hazard audit report no failures [V].
+  - Includes the diagnostics page with a 1 kHz pitch check.
+  - Then a hardware session for the [list below](#what-only-hardware-can-answer).
+- **Firmware gates:** no microphone capture, and no M5Unified `Speaker_Class::begin` beside the own driver; each proven by a deliberately broken build.
+- **Sound setting in play:** an entry in the in-game menu. Deferred because the menu is changing for the adventure library (#2). Until then, the device's level is a compile-time default.
+- **Persisted sound setting:** a small file in the saves root through `Storage`, defaults on any error, with the saves' fault-injection tests. Never NVS.
+- **Owner decisions:** whether sound is on by default on the device, and at which level, after hearing it on the hardware; the sounds themselves (tune the recipes with `tandem-cues`, then update the golden hashes).
 
 ## Sources
 
@@ -322,4 +314,5 @@ Accessed 2026-12-10.
 - The schematic's switch polarity and the PJ-342 pinout are inferred. The documented behaviour agrees with the inference.
 - The probes measure size and gates only. Probe B's I²S configuration differs from the recommendation (16 kHz, not 48 kHz), which doesn't change its code size.
 - The heap, CPU and latency figures are computed from source, not measured.
-- No sound was produced or heard.
+- No sound was produced or heard. The cue recipes were designed on paper and checked by tests (lengths, peaks, fades, pitch, noise) and `afinfo`; nobody has listened to them yet.
+- The golden hashes were computed with Apple clang only.
