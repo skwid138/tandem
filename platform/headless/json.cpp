@@ -1,50 +1,13 @@
 #include "json.hpp"
 
+#include <cstdint>
 #include <cstdio>
+
+#include "terminal_text.hpp"
 
 namespace tandem::headless {
 
 namespace {
-
-// Length of the valid UTF-8 sequence starting at s[i], or 0 if it is invalid
-// (bad lead byte, missing or bad continuation, overlong, surrogate, or beyond
-// U+10FFFF).
-std::size_t utf8SequenceLength(std::string_view s, std::size_t i) {
-  const auto byte = [&](std::size_t k) { return static_cast<unsigned char>(s[k]); };
-  const unsigned lead = byte(i);
-  std::size_t length = 0;
-  unsigned min = 0;
-  unsigned cp = 0;
-  if (lead >= 0xC2 && lead <= 0xDF) {
-    length = 2;
-    cp = lead & 0x1Fu;
-    min = 0x80;
-  } else if (lead >= 0xE0 && lead <= 0xEF) {
-    length = 3;
-    cp = lead & 0x0Fu;
-    min = 0x800;
-  } else if (lead >= 0xF0 && lead <= 0xF4) {
-    length = 4;
-    cp = lead & 0x07u;
-    min = 0x10000;
-  } else {
-    return 0;
-  }
-  if (i + length > s.size()) {
-    return 0;
-  }
-  for (std::size_t k = 1; k < length; ++k) {
-    const unsigned c = byte(i + k);
-    if ((c & 0xC0u) != 0x80u) {
-      return 0;
-    }
-    cp = (cp << 6) | (c & 0x3Fu);
-  }
-  if (cp < min || cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) {
-    return 0;
-  }
-  return length;
-}
 
 void newline(std::string& out, int indent) {
   out += '\n';
@@ -157,10 +120,19 @@ std::string jsonQuote(std::string_view s) {
   while (i < s.size()) {
     const auto c = static_cast<unsigned char>(s[i]);
     if (c >= 0x80) {
-      const std::size_t length = utf8SequenceLength(s, i);
+      std::uint32_t cp = 0;
+      const std::size_t length = host::decodeUtf8(s, i, cp);
       if (length == 0) {
         out += "\\ufffd";
         ++i;
+      } else if (host::isHiddenControl(cp)) {
+        // Content in the JSON (an error quoting a file, a label) must not be
+        // able to steer whatever shows it; \uXXXX keeps it lossless. All of
+        // these are in the BMP, so four digits suffice.
+        char buf[8];
+        std::snprintf(buf, sizeof buf, "\\u%04x", static_cast<unsigned>(cp));
+        out += buf;
+        i += length;
       } else {
         out.append(s, i, length);
         i += length;
