@@ -78,6 +78,7 @@ cmake --build build-fw-tests -j
 ctest --test-dir build-fw-tests --output-on-failure
 python3 -I firmware/cardputer/scripts/test_image_check.py
 python3 -I firmware/cardputer/scripts/test_device_gate.py
+python3 -I firmware/cardputer/scripts/test_card_check.py
 python3 -I firmware/cardputer/scripts/test_status_summary.py
 ```
 

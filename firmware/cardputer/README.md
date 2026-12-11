@@ -28,7 +28,8 @@ src/diag.*            diagnostics build only (SD self-test, key display)
 src/version.hpp       firmware version string
 scripts/              build hooks: reproducibility, version, image check and audit;
                       for hardware sessions: device_gate.py (wrong-device gate),
-                      card_check.py (SD card before an erase) and
+                      card_check.py (binds the SD erase to the card the
+                      owner inserted) and
                       status_summary.py (summarises the status lines)
 host-tests/           doctest tests for the pure C++ parts
 ```
@@ -110,7 +111,7 @@ cmake --build build-fw-tests -j
 ctest --test-dir build-fw-tests --output-on-failure
 ```
 
-Tests of the image check, the wrong-device gate (against a fake esptool), the SD card check (synthetic `diskutil` output) and the status-line summary:
+Tests of the image check, the wrong-device gate (against a fake esptool), the SD card check (against a fake `diskutil`; the tests never reach the real one) and the status-line summary:
 
 ```sh
 python3 -I firmware/cardputer/scripts/test_image_check.py

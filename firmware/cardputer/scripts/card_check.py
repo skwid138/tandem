@@ -1,54 +1,131 @@
 #!/usr/bin/env python3
-"""Checks that a disk is a removable SD card before it is erased (docs/hardware-session-1.md, stage 4).
+"""Binds the SD card erase to the card the owner inserted (docs/hardware-session-1.md, stage 4).
 
-  card_check.py --disk /dev/diskN
+  card_check.py identify --before BEFORE.plist --after AFTER.plist --out RECORD.json
+  card_check.py check --disk /dev/diskN --target RECORD.json
 
-Reads `diskutil info -plist` for the disk and for the startup volume, prints
-what identifies the disk (media name, bus, internal, removable, ejectable,
-size) as JSON, and passes only if all of these hold:
+identify  BEFORE and AFTER are `diskutil list -plist external physical`, saved
+          by the owner with the card out, then in. Refuses, and records
+          nothing, unless BEFORE lists no external physical disk and AFTER
+          lists exactly one: the card. Then it reads `diskutil info -plist`
+          for that disk and for the startup volume, and records the disk only
+          if all of these hold:
+          - macOS reports a whole disk with removable media, ejectable;
+          - its bus is USB (a card reader) or Secure Digital; any other
+            internal disk is refused;
+          - its size is above 0 and at most 2 TiB (SDXC's ceiling);
+          - it is not the startup disk or the physical store behind it.
+          The record keeps the disk and every property in INFO_KEYS and
+          LIST_KEYS that diskutil reported, and is never overwritten.
+check     Just before the erase, chained as `check ... && diskutil eraseDisk
+          ... "$DISK"`: --disk must be the recorded disk; a fresh `diskutil
+          list -plist external physical` must list that disk and no other,
+          with the same partitions; a fresh `diskutil info -plist` must give
+          the same recorded properties; and the rules above must still hold.
 
-- the node names a whole disk (/dev/disk<N>, not a partition);
-- macOS reports it as a whole disk with removable media, ejectable;
-- its bus is USB (a card reader) or Secure Digital (a built-in slot, which
-  macOS may report as internal [I]); any other internal disk is refused;
-- its size is above 0 and at most 2 TiB (SDXC's ceiling);
-- it is not the startup disk or the physical store behind it.
+What this establishes: the disk being erased is the one whole disk that
+appeared when the owner inserted the card, nothing else external was attached
+then or is now, and none of its recorded properties changed in between.
 
-Read only: it never changes a disk. The owner still reads the printed fields
-before erasing; the check only refuses the obvious wrong disks.
+What it can't establish: that the disk is an SD card. A USB flash drive or a
+card in another USB reader reports the same properties (removable, ejectable,
+USB, a few GB), and the media name is usually the reader's, not the card's
+[I]. Two cards of the same model in the same reader can look identical until
+their volume UUIDs differ. The owner reading the printed fields against the
+card in hand, and unplugging every other removable storage, stay the
+protections. A built-in SD slot that macOS reports as internal [S] is not in
+the external listing at all: use a USB card reader.
 
-Exit codes: 0 looks like an SD card, 1 refused, 2 usage error, 3 diskutil
-not found, 5 diskutil failed. JSON on stdout ("version": 1), messages on
-stderr. Stdlib only; run with python3 -I.
+Read only: it runs `diskutil info` and `diskutil list` and nothing else.
+
+Exit codes: 0 the disk is the identified card (identify: recorded), 1 refused,
+2 usage error (also an existing --out, or an unreadable record or saved
+listing), 3 diskutil not found, 5 diskutil failed. JSON on stdout
+("version": 1), messages on stderr. Stdlib only; run with python3 -I.
 """
 
 import argparse
 import json
+import os
 import plistlib
 import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 MAX_BYTES = 2 * 1024**4  # 2 TiB
 BUSES = ("USB", "Secure Digital")
+DISK_RE = re.compile(r"^/dev/disk\d+$")
+
+# What the record keeps, and where each key name is known from. Keys diskutil
+# doesn't print are recorded as null, and must still be absent at check.
+# - `diskutil info -plist`: DeviceIdentifier, DeviceNode, WholeDisk,
+#   RemovableMedia, Removable, Ejectable, Internal, BusProtocol, MediaName,
+#   TotalSize were read from the development Mac's own disk (2026-12-10,
+#   test_card_check.py) [V there; I for a card reader]. Content, too in
+#   bochoven's "gather info on local disks" gist (2015) [S]. Size,
+#   DeviceBlockSize, MediaType, DeviceTreePath, IORegistryEntryName: [?] as
+#   plist keys; a card reader's human-readable `diskutil info` shows Device
+#   Block Size, Media Type and Device / Media Name (arwagner's gist, 2017)
+#   [S]. None is required.
+# - `diskutil list -plist`: AllDisksAndPartitions with DeviceIdentifier,
+#   Content and Partitions (bochoven's gist) [S]; Size, VolumeName,
+#   VolumeUUID, DiskUUID [?]. MountPoint is left out: it changes with
+#   mounting, not with the card.
+INFO_KEYS = ("DeviceIdentifier", "DeviceNode", "MediaName", "IORegistryEntryName", "DeviceTreePath", "BusProtocol",
+             "Internal", "RemovableMedia", "Removable", "Ejectable", "WholeDisk", "TotalSize", "Size",
+             "DeviceBlockSize", "MediaType", "Content")
+LIST_KEYS = ("DeviceIdentifier", "Size", "Content")
+PARTITION_KEYS = ("DeviceIdentifier", "Size", "Content", "VolumeName", "VolumeUUID", "DiskUUID")
+
+
+class DiskutilMissing(Exception):
+    pass
 
 
 class DiskutilError(Exception):
     pass
 
 
-def diskutil_info(target):
-    tool = shutil.which("diskutil") or "/usr/sbin/diskutil"
+class UsageError(Exception):
+    pass
+
+
+def log(msg):
+    print(f"card_check: {msg}", file=sys.stderr)
+
+
+def diskutil(*args):
+    """A read-only diskutil verb's property list. Only `info` and `list` are ever passed."""
+    tool = shutil.which("diskutil")
+    if tool is None:
+        raise DiskutilMissing("diskutil is not on PATH")
     try:
-        out = subprocess.run([tool, "info", "-plist", target], capture_output=True, check=False, timeout=60)
-    except FileNotFoundError as e:
-        raise FileNotFoundError(tool) from e
+        out = subprocess.run([tool, *args], capture_output=True, check=False, timeout=60)
     except subprocess.TimeoutExpired as e:
-        raise DiskutilError(f"diskutil info {target} timed out") from e
+        raise DiskutilError(f"diskutil {' '.join(args)} timed out") from e
+    except OSError as e:
+        raise DiskutilError(f"diskutil {' '.join(args)} could not run: {e}") from e
     if out.returncode != 0:
-        raise DiskutilError(f"diskutil info {target} failed: {out.stderr.decode(errors='replace').strip()}")
-    return plistlib.loads(out.stdout)
+        raise DiskutilError(f"diskutil {' '.join(args)} failed: {out.stderr.decode(errors='replace').strip()}")
+    try:
+        return plistlib.loads(out.stdout)
+    except (plistlib.InvalidFileException, ValueError) as e:
+        raise DiskutilError(f"diskutil {' '.join(args)} printed no property list ({e})") from e
+
+
+def jsonable(value):
+    """Plist values as JSON: data as hex, dates as ISO text."""
+    if isinstance(value, dict):
+        return {str(k): jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [jsonable(v) for v in value]
+    if isinstance(value, bytes):
+        return value.hex()
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
 
 
 def whole_disk(identifier):
@@ -89,56 +166,177 @@ def refusals_for(disk, info, root):
     return reasons
 
 
+def whole_disks(listing, source):
+    """{identifier: entry} for the whole disks in `diskutil list -plist` output. Raises ValueError if it isn't one."""
+    entries = listing.get("AllDisksAndPartitions") if isinstance(listing, dict) else None
+    if not isinstance(entries, list):
+        raise ValueError(f"{source} is not `diskutil list -plist` output (no AllDisksAndPartitions list)")
+    disks = {}
+    for e in entries:
+        ident = e.get("DeviceIdentifier") if isinstance(e, dict) else None
+        if not isinstance(ident, str) or not re.fullmatch(r"disk\d+", ident) or ident in disks:
+            raise ValueError(f"{source}: an entry that isn't one whole disk ({ident!r})")
+        disks[ident] = e
+    return disks
+
+
+def info_record(info):
+    return {k: jsonable(info.get(k)) for k in INFO_KEYS}
+
+
+def list_record(entry):
+    record = {k: jsonable(entry.get(k)) for k in LIST_KEYS}
+    parts = entry.get("Partitions") or []
+    record["Partitions"] = [{k: jsonable(p.get(k)) for k in PARTITION_KEYS} for p in parts if isinstance(p, dict)]
+    return record
+
+
+def differences(then, now, where):
+    """Readable lines for every recorded key whose value changed."""
+    return [f"{where} {key} was {then.get(key)!r} at identify, now {now.get(key)!r}"
+            for key in sorted(set(then) | set(now)) if then.get(key) != now.get(key)]
+
+
+def summary(disk, info, entry):
+    size = info.get("TotalSize") or info.get("Size") or 0
+    parts = list_record(entry)["Partitions"] if entry is not None else []
+    return {
+        "disk": disk,
+        "media_name": jsonable(info.get("MediaName")),
+        "bus": jsonable(info.get("BusProtocol")),
+        "internal": jsonable(info.get("Internal")),
+        "removable": bool(info.get("RemovableMedia") or info.get("Removable")),
+        "ejectable": jsonable(info.get("Ejectable")),
+        "whole_disk": jsonable(info.get("WholeDisk")),
+        "size_bytes": jsonable(size),
+        "size_gb": round(size / 1e9, 1) if isinstance(size, int) else None,
+        "partitions": [{"id": p["DeviceIdentifier"], "content": p["Content"], "volume_name": p["VolumeName"],
+                        "size_bytes": p["Size"]} for p in parts],
+    }
+
+
+def load_listing(path, option):
+    try:
+        with open(path, "rb") as f:
+            listing = plistlib.load(f)
+        return whole_disks(listing, option)
+    except (OSError, plistlib.InvalidFileException, ValueError) as e:
+        raise UsageError(f"{option} {path}: {e}") from e
+
+
+def cmd_identify(args):
+    out = Path(args.out)
+    if out.exists() or out.is_symlink():
+        raise UsageError(f"{out} exists; a card record is never replaced (use a new name)")
+    if not out.parent.is_dir():
+        raise UsageError(f"{out.parent} is not a directory")
+    before = load_listing(args.before, "--before")
+    after = load_listing(args.after, "--after")
+    new = sorted(set(after) - set(before))
+    result = {"version": 1, "command": "identify", "ok": False, "refusals": [],
+              "before": sorted(before), "after": sorted(after)}
+    if before:
+        result["refusals"].append(
+            f"external physical disks were attached before the card went in ({', '.join(sorted(before))}): "
+            "disconnect every other removable storage and start again with the card out")
+    if len(new) != 1:
+        result["refusals"].append(
+            f"{len(new)} new external physical disk(s) after the card went in ({', '.join(new) or 'none'}); "
+            "exactly one is needed")
+    if result["refusals"]:
+        return result
+    disk = "/dev/" + new[0]
+    info = diskutil("info", "-plist", disk)
+    root = diskutil("info", "-plist", "/")
+    reasons = refusals_for(disk, info, root)
+    result.update(summary(disk, info, after[new[0]]))
+    result.update({"ok": not reasons, "refusals": reasons, "info": info_record(info),
+                   "list": list_record(after[new[0]])})
+    if not reasons:
+        fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(result, f, indent=2)
+            f.write("\n")
+    return result
+
+
+def load_target(path):
+    try:
+        record = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise UsageError(f"cannot read the card record {path}: {e}") from e
+    if (not isinstance(record, dict) or record.get("version") != 1 or record.get("command") != "identify"
+            or record.get("ok") is not True or not isinstance(record.get("disk"), str)
+            or not DISK_RE.match(record["disk"]) or not isinstance(record.get("info"), dict)
+            or set(record["info"]) != set(INFO_KEYS) or not isinstance(record.get("list"), dict)
+            or not isinstance(record["list"].get("Partitions"), list)):
+        raise UsageError(f"{path} is not a card record written by identify")
+    return record
+
+
+def cmd_check(args):
+    record = load_target(args.target)
+    result = {"version": 1, "command": "check", "ok": False, "disk": args.disk, "refusals": []}
+    if args.disk != record["disk"]:
+        result["refusals"].append(f"{args.disk} is not the recorded disk {record['disk']}")
+        return result
+    ident = args.disk.removeprefix("/dev/")
+    try:
+        now = whole_disks(diskutil("list", "-plist", "external", "physical"), "diskutil list")
+    except ValueError as e:
+        raise DiskutilError(str(e)) from e
+    info = diskutil("info", "-plist", args.disk)
+    root = diskutil("info", "-plist", "/")
+    reasons = []
+    if set(now) != {ident}:
+        reasons.append(f"external physical disks now: {', '.join(sorted(now)) or 'none'}; only {ident} may be attached")
+    if ident in now:
+        reasons += differences(record["list"], list_record(now[ident]), "listing")
+    reasons += differences(record["info"], info_record(info), "info")
+    reasons += refusals_for(args.disk, info, root)
+    result.update(summary(args.disk, info, now.get(ident)))
+    result.update({"ok": not reasons, "refusals": reasons})
+    return result
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Check that a disk is a removable SD card before erasing it.")
-    parser.add_argument("--disk", required=True, help="the whole disk, e.g. /dev/disk4")
-    # For the tests: plists to use instead of running diskutil.
-    parser.add_argument("--disk-plist", help=argparse.SUPPRESS)
-    parser.add_argument("--root-plist", help=argparse.SUPPRESS)
+    parser = argparse.ArgumentParser(
+        description="Bind an SD card erase to the card the owner inserted (docs/hardware-session-1.md, stage 4). "
+                    "It can't tell an SD card from a USB flash drive: read the printed fields against the card in "
+                    "your hand, and unplug every other removable storage.")
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("identify", help="record the one disk that appeared when the card went in")
+    p.add_argument("--before", required=True, help="`diskutil list -plist external physical`, card out")
+    p.add_argument("--after", required=True, help="the same, card in")
+    p.add_argument("--out", required=True, help="card record to create (never overwritten)")
+    p = sub.add_parser("check", help="confirm a disk is the recorded card, unchanged (before the erase)")
+    p.add_argument("--disk", required=True, help="the whole disk to erase, e.g. /dev/disk4")
+    p.add_argument("--target", required=True, help="card record written by identify")
     args = parser.parse_args(argv)
 
-    if not re.match(r"^/dev/disk\d+$", args.disk):
-        print(f"card_check: {args.disk!r} is not a whole-disk node such as /dev/disk4", file=sys.stderr)
-        return 2
     try:
-        if args.disk_plist and args.root_plist:
-            with open(args.disk_plist, "rb") as f:
-                info = plistlib.load(f)
-            with open(args.root_plist, "rb") as f:
-                root = plistlib.load(f)
-        else:
-            info = diskutil_info(args.disk)
-            root = diskutil_info("/")
-    except FileNotFoundError as e:
-        print(f"card_check: diskutil not found ({e})", file=sys.stderr)
+        if args.command == "check" and not DISK_RE.match(args.disk):
+            raise UsageError(f"{args.disk!r} is not a whole-disk node such as /dev/disk4")
+        result = cmd_identify(args) if args.command == "identify" else cmd_check(args)
+    except UsageError as e:
+        log(str(e))
+        return 2
+    except DiskutilMissing as e:
+        log(f"diskutil not found ({e})")
         return 3
-    except (DiskutilError, plistlib.InvalidFileException, OSError) as e:
-        print(f"card_check: {e}", file=sys.stderr)
+    except DiskutilError as e:
+        log(str(e))
         return 5
-    reasons = refusals_for(args.disk, info, root)
-    size = info.get("TotalSize") or info.get("Size") or 0
-    result = {
-        "version": 1,
-        "ok": not reasons,
-        "disk": args.disk,
-        "media_name": info.get("MediaName"),
-        "bus": info.get("BusProtocol"),
-        "internal": info.get("Internal"),
-        "removable": bool(info.get("RemovableMedia") or info.get("Removable")),
-        "ejectable": info.get("Ejectable"),
-        "whole_disk": info.get("WholeDisk"),
-        "size_bytes": size,
-        "size_gb": round(size / 1e9, 1),
-        "refusals": reasons,
-    }
     json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")
-    for reason in reasons:
-        print(f"card_check: REFUSED: {reason}", file=sys.stderr)
-    if not reasons:
-        print(f"card_check: {args.disk} looks like an SD card: {result['media_name']}, "
-              f"{result['size_gb']} GB on {result['bus']}. Check that against the card in your hand.", file=sys.stderr)
-    return 1 if reasons else 0
+    for reason in result["refusals"]:
+        log(f"REFUSED: {reason}")
+    if not result["ok"]:
+        return 1
+    parts = ", ".join(f"{p['id']} {p['content']} {p['volume_name']!r}" for p in result["partitions"]) or "none"
+    log(f"{args.command}: OK, {result['disk']}: {result['media_name']}, {result['size_gb']} GB on {result['bus']}; "
+        f"partitions: {parts}. Check that against the card in your hand.")
+    return 0
 
 
 if __name__ == "__main__":

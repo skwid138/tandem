@@ -318,42 +318,53 @@ Leave download mode: unplug USB.
 
 ### Stage 4: prepare the SD card on the Mac — **Approval:** writes the card (formatting erases it)
 
-1. Insert the card into the Mac and find it:
+Use a USB card reader. A built-in SD slot may report itself as internal [S], and then it isn't in the external listing the check relies on.
+
+**What the card check ([`card_check.py`](../firmware/cardputer/scripts/card_check.py)) establishes:** that the disk being erased is the one whole disk that appeared when you plugged in the reader with the card, that no other external disk was attached then or at the erase, and that none of its recorded properties (media name, size, bus, partitions, volume UUIDs and the others in the record) changed in between. **What it can't establish:** that the disk is an SD card. A USB flash drive, or a card in another USB reader, reports the same properties, and the media name is usually the reader's, not the card's [I]. Your reading of the printed fields against the card in your hand, and disconnecting every other removable storage, remain the protections against that.
+
+1. Disconnect every other removable storage from the Mac: USB sticks, external drives, other card readers. Unplug the card reader too. Then list the external disks:
 
    ```sh
    diskutil list external physical
+   diskutil list -plist external physical > "$EV/disks-before.plist"
    ```
 
-   Identify the card by its size. Note its `/dev/diskN` and volume name.
+   **Expect:** no disk listed. **Stop if** one is: disconnect it and repeat this step.
 
-2. Check the filesystem. Replace the volume path:
+2. Put the card into the reader, plug the reader in, wait a few seconds for it to mount, then list again and identify the one new disk:
+
+   ```sh
+   diskutil list external physical
+   diskutil list -plist external physical > "$EV/disks-after.plist"
+   python3 -I "$FW/scripts/card_check.py" identify --before "$EV/disks-before.plist" --after "$EV/disks-after.plist" --out "$EV/card-target.json" > "$EV/card-identify.json"
+   echo "exit $?"
+   ```
+
+   - **Expect:** one disk listed, then `card_check: identify: OK, /dev/diskN: <media name>, <size> GB on USB; partitions: ...` and `exit 0`. The size fits the card's label (a 32 GB card shows about 31.9 GB), and the volume name is the card's.
+   - **Note** the `/dev/diskN` and the volume name. If the card keeps its own volume name (no erase below), use it wherever this runbook says `/Volumes/TANDEM`.
+   - **Stop on** `exit 1`: read the `REFUSED:` lines. Another external disk, or more or less than one new one, means start again at step 1 (these two steps only read). **Stop if** anything printed doesn't match the card in your hand.
+
+3. Check the filesystem. Replace the volume path:
 
    ```sh
    CARD=/Volumes/TANDEM
    diskutil info "$CARD" | grep -E 'Device Node|File System Personality|Disk Size'
    ```
 
-   **Expect:** `MS-DOS FAT32` (FAT16 also works). exFAT (most cards over 32 GB) and APFS don't mount on the device [V ESP-IDF `ffconf.h` `FF_FS_EXFAT 0`].
+   **Expect:** a `Device Node` on the identified disk (`/dev/diskNs1`), and `MS-DOS FAT32` (FAT16 also works). exFAT (most cards over 32 GB) and APFS don't mount on the device [V ESP-IDF `ffconf.h` `FF_FS_EXFAT 0`].
 
-3. **Only if it isn't FAT:** format it as FAT32 on MBR, which erases the whole disk. Name the disk once, from step 1, and check it:
+4. **Only if it isn't FAT:** format it as FAT32 on MBR, which erases the whole disk. Set `DISK` to the disk from step 2. The check runs in the same line as the erase, so nothing is erased unless the disk is the recorded one, alone, and unchanged:
 
    ```sh
    DISK=/dev/diskN
-   python3 -I "$FW/scripts/card_check.py" --disk "${DISK:?set DISK first}" > "$EV/card-check.json"
-   echo "exit $?"
-   cat "$EV/card-check.json"
-   ```
-
-   **Expect:** `exit 0`, and a `media_name`, `bus` (`USB` or `Secure Digital`) and `size_gb` that match the card in your hand. The check refuses anything but a whole, removable, ejectable USB or SD-slot disk of at most 2 TiB that isn't the startup disk. **Stop on** a refusal, or if anything doesn't match. Then erase, with the check repeated in the same line:
-
-   ```sh
-   python3 -I "$FW/scripts/card_check.py" --disk "${DISK:?set DISK first}" > "$EV/card-check-before-erase.json" && diskutil eraseDisk FAT32 TANDEM MBRFormat "${DISK:?set DISK first}"
+   python3 -I "$FW/scripts/card_check.py" check --disk "${DISK:?set DISK first}" --target "$EV/card-target.json" > "$EV/card-check-before-erase.json" && diskutil eraseDisk FAT32 TANDEM MBRFormat "${DISK:?set DISK first}"
    echo "exit $?"
    ```
 
-   Then `CARD=/Volumes/TANDEM`.
+   - **Expect:** `card_check: check: OK, /dev/diskN: ...`, then `diskutil`'s erase output, and `exit 0`. Then `CARD=/Volumes/TANDEM`.
+   - **Stop on** a refusal: nothing was erased. The check refuses a `DISK` other than the recorded one, any other external disk attached, and any recorded property that changed (unplugging the reader can give the card a new identifier). Starting again takes steps 1 and 2 with a new record name, such as `card-target-2.json` (a record is never replaced), and the owner's go-ahead. So does a second erase: after one, the card's partitions differ from the record and the check refuses.
 
-4. Copy the neutral example adventure. `-X` skips macOS extended attributes, and `dot_clean -m` removes any `._*` files [V macOS `cp(1)`, `dot_clean(1)`]:
+5. Copy the neutral example adventure. `-X` skips macOS extended attributes, and `dot_clean -m` removes any `._*` files [V macOS `cp(1)`, `dot_clean(1)`]:
 
    ```sh
    mkdir -p "$CARD/tandem/adventures"
