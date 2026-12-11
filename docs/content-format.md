@@ -129,10 +129,10 @@ The engine only compares what the player types with `answers`. The players do th
 ```toml
 [[scenes.stairs.actions]]
 label = "Try the number wheels"
-prompt = "Two number wheels. Enter two digits."
-answers = ["32"]                                # the 25 steps here plus the 7 bells the Pilot hears
-max_length = 2
-derived_from = ["keeper:stairs", "pilot:deck"]  # optional: where the pieces are found
+prompt = "Four number wheels. Enter four digits."
+answers = ["2866"]                              # the 125 steps here plus 2741, the buoy's number
+max_length = 4
+derived_from = ["keeper:stairs", "pilot:buoy"]  # optional: where the pieces are found
 ```
 
 - **Form.** A list of one or more places, each written like a `clue`: `"<role>:<scene>"` or `"<role>:item:<item>"`. A place may be in either role, including the asking player's own (here, the steps the Keeper counts). The order doesn't matter.
@@ -258,7 +258,8 @@ The first two catch mistakes. Only the third tells you whether the game is good.
 ## Not yet supported
 
 - `image = "images/<name>.bmp"` on a scene is reserved for illustrated scenes. The validator warns that it is not yet displayed.
-- Sound, animation beyond the typewriter reveal, and any communication between devices.
+- Sounds chosen by content. The engine plays its own built-in cues (for example for an accepted or a rejected answer; see [Sound cues](architecture.md#sound-cues)), and an adventure can't add, change or turn off any of them.
+- Animation beyond the typewriter reveal, and any communication between devices.
 
 ## Versioning
 
