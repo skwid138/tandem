@@ -353,7 +353,7 @@ class Model {
   }
 
   void step() {
-    const unsigned pick = rng_() % 100;
+    const auto pick = static_cast<unsigned>(rng_() % 100);
     if (pick < 34) {  // play: a state change, saved
       const std::string l = newLabel('s');
       trace_ += " save:" + l;
@@ -487,8 +487,7 @@ class Model {
 TEST_CASE("save slots against a model: random faults, cards and restarts never break the invariants") {
   // 250 seeded runs of 60 steps: about 0.2 s in a plain build, under a
   // second with ASan and UBSan. A deeper search, by hand:
-  //   TANDEM_MODEL_RUNS=30000 TANDEM_MODEL_STEPS=150 \
-  //     build/engine/tandem_engine_tests -tc='save slots against a model*'
+  // TANDEM_MODEL_RUNS=30000 TANDEM_MODEL_STEPS=150 build/engine/tandem_engine_tests -tc='save slots against a model*'
   const char* runs = std::getenv("TANDEM_MODEL_RUNS");
   const char* steps = std::getenv("TANDEM_MODEL_STEPS");
   const std::uint32_t lastSeed = runs != nullptr ? static_cast<std::uint32_t>(std::strtoul(runs, nullptr, 10)) : 250;
