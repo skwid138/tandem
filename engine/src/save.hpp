@@ -93,9 +93,10 @@ class SaveSlots {
   // reset(), except that after Found::Unavailable it writes over the slots
   // that couldn't be read. Only for the player's own, confirmed choice to
   // start over: without it, a card with a damaged save file would lock the
-  // role out for good. Both writes must verify, or it returns false and the
-  // slots stay closed: a slot left unwritten could hold older progress with
-  // a higher sequence, which would come back once it reads again.
+  // role out for good. Such a slot may hold any sequence, so the fresh state
+  // takes one no real save reaches; once one slot holds it, verified, the
+  // role has started over and the call returns true. It tries slot 0, then
+  // slot 1. If neither takes it, it returns false and the slots stay closed.
   bool resetDespiteUnreadable(const PortableState& fresh);
 
   // True if open() was last called for this adventure and role and could

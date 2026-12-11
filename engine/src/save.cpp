@@ -14,6 +14,11 @@ namespace {
 constexpr std::string_view kHeader = "tandem-save 1\n";
 constexpr std::size_t kCrcLineLength = 12;  // "crc " + 8 hex digits
 constexpr std::uint64_t kMaxSequence = std::numeric_limits<std::uint64_t>::max();
+// A restart over slots that couldn't be read starts at this sequence: no real
+// save reaches it (one per state change), so the fresh state outranks
+// whatever such a slot holds, should it ever read again. Only a crafted
+// record could be higher; a quarter of the range is still left to count up.
+constexpr std::uint64_t kRestartSequence = std::uint64_t{1} << 62;
 
 void appendList(std::string& out, std::string_view key, const std::vector<std::string>& names) {
   out.append(key);
@@ -337,13 +342,22 @@ bool SaveSlots::resetDespiteUnreadable(const PortableState& fresh) {
   if (usable_) {
     return reset(fresh);
   }
-  // No record is known, so the fresh state goes to slot 0 with sequence 1,
-  // then to slot 1 with sequence 2.
+  // Found::Unavailable, and the player confirmed starting over. Once one
+  // slot holds the fresh state, verified, at kRestartSequence, the role has
+  // started over: nothing in the other slot can outrank it. Slot 0 first,
+  // then slot 1 if slot 0 won't take it (a bad file or sector).
   usable_ = true;
-  if (save(fresh) && save(fresh)) {
-    return true;
+  for (int first = 0; first < 2; ++first) {
+    newestSlot_ = 1 - first;  // save() writes the slot that isn't the newest
+    newestSequence_ = kRestartSequence - 1;
+    if (save(fresh)) {
+      save(fresh);  // the other slot too, if it takes it
+      return true;
+    }
   }
   usable_ = false;
+  newestSlot_ = -1;
+  newestSequence_ = 0;
   return false;
 }
 
