@@ -159,6 +159,11 @@ The model test (`engine/tests/test_save_model.cpp`) plays random sequences of sa
 
 Two more independent reviews of the round-4 fixes (at `7401645`), one on persistence and one on the player's view, each with reproducing probes. The two-slot scheme stands.
 
+### Consent as named, and the game's own writes (P1, U4, P2)
+
+- **"Use the save that can still be read"** now carries a `Consent`: the slot that couldn't be read and the bytes of the readable record. It is applied only if the slots are still exactly so; once applied, it covers the named slot whatever it later reads as, until a save replaces it. See the R1 amendment above.
+- **The game's own writes** are remembered as a CRC-32 of each record written since the slots were opened or a save verified (the last eight), not just the last one, and are accepted only in the slot a save is about to replace. See the R2 amendment above.
+
 ### Every confirmed restart writes over what the slots hold (P3, P5)
 
 - **Before:** an in-game Restart was an ordinary reset, refused like a save when the slots had changed or a read had failed. The way out of `Changed` that R2 promised didn't exist, and a fixed-role build without the library had only the power switch. A Restart whose first write landed but reported failure said "Your progress is as it was", yet the next start loaded the fresh state.
