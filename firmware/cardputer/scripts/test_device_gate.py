@@ -235,6 +235,12 @@ class IdentifyTest(GateTest):
         code, result, _ = self.identify()
         self.assert_refused(code, result, "exactly one MAC")
 
+    def test_mac_in_another_format_is_refused(self):
+        # A later esptool printing the MAC differently must refuse, not record it.
+        self.env["FAKE_MAC"] = "aa-bb-cc-00-11-22"
+        code, result, _ = self.identify()
+        self.assert_refused(code, result, "not a MAC address")
+
     def test_no_mac_is_refused(self):
         self.env["FAKE_MAC"] = ""
         code, result, _ = self.identify()

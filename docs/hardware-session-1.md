@@ -76,7 +76,7 @@ The owner's lab Cardputer, which holds a real MeshCore identity, may be on the s
 
 **Why not the lab's gates:** cardputer-lab's `rgate`, `fgate`, `pgate` and `egate` bind each write to a verified backup image and a recovery session of a provisioned device (`tools/recovery/recovery.sh`, `docs/guides/meshcore-identity-backup.md`). A new device with no backup has nothing to bind. The part that applies is mirrored here without depending on the lab: `macrec` (exactly one MAC), `security_ok`, and the `gate && write` pattern. Additions: the partition-table test and `--before no-reset`.
 
-**Limits:** checks run at fixed points. Each esptool call is its own connection, so a device swapped between `check` and the write is not excluded; physical separation covers that. The gate is tested against a fake esptool that prints esptool v5.4.0's output (35 tests; mutation check: 23 of 24 mutants killed, the other equivalent) [V], not against hardware [HW].
+**Limits:** checks run at fixed points. Each esptool call is its own connection, so a device swapped between `check` and the write is not excluded; physical separation covers that. The gate is tested against a fake esptool that prints esptool v5.4.0's output (36 tests; mutation check: 24 of 25 mutants killed, the other equivalent) [V], not against hardware [HW].
 
 ## How to run the command blocks
 

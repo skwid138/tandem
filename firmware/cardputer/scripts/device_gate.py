@@ -223,6 +223,8 @@ def refusals_for(facts, deny):
         reasons.append(f"chip is {chip or 'unknown'}, not {EXPECTED_CHIP}")
     if len(facts["macs"]) != 1:
         reasons.append(f"expected exactly one MAC, esptool printed {len(facts['macs'])}")
+    elif not MAC_RE.match(facts["macs"][0]):
+        reasons.append(f"esptool printed {facts['macs'][0]!r}, not a MAC address in the expected format")
     elif facts["macs"][0] in deny:
         reasons.append("the MAC is on a deny list: this is a device that must not be written to")
     if facts["flash_size"] != EXPECTED_FLASH_SIZE:
