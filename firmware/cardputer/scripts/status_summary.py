@@ -17,13 +17,36 @@ neither a repeated id nor a lost line can hide it. Planned power-ups
 (poweron, usb, sw, ...) are not problems. Older lines without `reset=` can't
 be judged: more than one boot among them is reported as a possible restart.
 
-Exit codes: 0 summary without problems, 1 problems found (listed in the JSON,
-also on stderr), 2 usage error. Stdlib only; run with python3 -I.
+The summary's `evidence` lists what the logs hold (boots with a reset
+reason, starts, slow lines, the most play lines from one boot, frames,
+dropped). By default it is only information: partial logs summarise without
+a problem.
+
+--session 1 also judges whether the logs are session 1's complete evidence
+(docs/hardware-session-1.md, stages 5 to 9), as `session.verdict`:
+  complete    no problem, and every item below is there;
+  problems    a fault was found (the problems above); missing items listed too;
+  incomplete  no fault found, but `session.missing` lists what isn't there.
+Session 1 needs: at least 3 boots with a reset reason (the power-ups of
+stages 5, 6 and 8, counted by distinct boot id over all lines, so a boot line
+lost before the monitor reconnected still counts if a later line of that boot
+is there); a start line (stage 6); a slow line (stage 6's role load; the
+lines can't tell a load from a save); 12 play lines from one boot (stage 9's
+two minutes at one line per 10 s, StatusReporter::kPeriodMs) and frames in at
+least one; and dropped = 0 (otherwise lines are missing from the logs). Logs
+without any status line are incomplete, not a fault.
+
+Exit codes: 0 summary without problems (with --session: complete), 1
+problems found (listed in the JSON, also on stderr; with --session: problems
+or incomplete, told apart by `session.verdict`), 2 usage error. Incomplete
+evidence is a soft "no" like a problem, not a usage or upstream error, so it
+shares exit 1. Stdlib only; run with python3 -I.
 """
 
 import argparse
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 MARKER = "[tandem] status "
@@ -38,6 +61,10 @@ BAD_RESETS = {"panic", "int_wdt", "task_wdt", "wdt", "brownout", "cpu_lockup", "
 # Below this, the loop task's stack is too close to overflowing (the static
 # bound leaves about 3.3 KB on the worst path; docs/research/embedded-platform.md).
 STACK_FLOOR = 1024
+NO_LINES = "no status lines found"
+# Session 1's evidence (docs/hardware-session-1.md, stages 5 to 9).
+SESSION_1_BOOTS = 3  # power-ups in stages 5, 6 and 8
+SESSION_1_PLAY_LINES = 12  # stage 9: at least 2 minutes of play, a line per 10 s
 
 
 def parse_line(line):
@@ -80,6 +107,45 @@ def is_replay(records, i):
     return bool(after) and after[0]["ev"] == "ask"
 
 
+def evidence_of(records, starts, slow, play):
+    """What the logs hold of a session's evidence (information; session_verdict judges it)."""
+    per_boot = Counter(r.get("boot") for r in play)
+    return {
+        "boots_with_reset": len({r.get("boot") for r in records if r.get("boot") and r.get("reset")}),
+        "starts": len(starts),
+        "slow_lines": len(slow),
+        "play_lines_most_in_one_boot": max(per_boot.values(), default=0),
+        "play_frames": sum(r["frames"] for r in play),
+        "dropped": max((r["dropped"] for r in records), default=0),
+    }
+
+
+def session_verdict(summary, session):
+    """{"id", "verdict", "missing", "problems"} for session 1's evidence."""
+    ev = summary["evidence"]
+    missing = []
+    if summary["lines"] == 0:
+        missing.append("no status lines in these logs")
+    if ev["boots_with_reset"] < SESSION_1_BOOTS:
+        missing.append(f"{ev['boots_with_reset']} boot(s) with a reset reason; session 1 has {SESSION_1_BOOTS} "
+                       "power-ups (stages 5, 6 and 8)")
+    if ev["starts"] < 1:
+        missing.append("no start line (stage 6: the game created from the card)")
+    if ev["slow_lines"] < 1:
+        missing.append("no slow line (stage 6: the role load)")
+    if ev["play_lines_most_in_one_boot"] < SESSION_1_PLAY_LINES:
+        missing.append(f"at most {ev['play_lines_most_in_one_boot']} play lines from one boot; stage 9 needs "
+                       f"{SESSION_1_PLAY_LINES} (two minutes of play)")
+    if ev["play_frames"] < 1:
+        missing.append("no frames in any play line: no frame timing (stage 9 plays with text appearing)")
+    if ev["dropped"] > 0:
+        missing.append(f"dropped={ev['dropped']}: status lines the firmware couldn't send are not in the logs")
+    # No lines at all is missing evidence, not a fault the device showed.
+    faults = [p for p in summary["problems"] if p != NO_LINES]
+    verdict = "problems" if faults else "incomplete" if missing else "complete"
+    return {"id": session, "verdict": verdict, "missing": missing, "problems": faults}
+
+
 def summarise(lines):
     records = []
     resets = []
@@ -99,8 +165,9 @@ def summarise(lines):
     for reason in resets:
         problems.append(f"the device restarted after {reason} (a '[tandem] last reset' line)")
     if not records:
-        problems.insert(0, "no status lines found")
-        return {"version": 1, "lines": 0, "unparsed": unparsed, "resets": resets, "problems": problems}
+        problems.insert(0, NO_LINES)
+        return {"version": 1, "lines": 0, "unparsed": unparsed, "resets": resets, "problems": problems,
+                "evidence": evidence_of([], [], [], [])}
 
     boots = [r for i, r in enumerate(records) if r["ev"] == "boot" and not is_replay(records, i)]
     starts = [r for i, r in enumerate(records) if r["ev"] == "start" and not is_replay(records, i)]
@@ -125,6 +192,7 @@ def summarise(lines):
         "stack_free_min_lowest": min(r["stack_free_min"] for r in records),
         "dropped": max(r["dropped"] for r in records),
         "problems": problems,
+        "evidence": evidence_of(records, starts, slow, play),
     }
     if play:
         frames = sum(r["frames"] for r in play)
@@ -175,6 +243,9 @@ def summarise(lines):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Summarise Tandem firmware status lines from serial logs.")
     parser.add_argument("logs", nargs="+", help="log files, in time order")
+    parser.add_argument("--session", type=int, choices=[1],
+                        help="also judge whether the logs are that session's complete evidence "
+                             "(docs/hardware-session-1.md, stage 9)")
     args = parser.parse_args(argv)
     lines = []
     for path in args.logs:
@@ -184,11 +255,19 @@ def main(argv=None):
             print(f"status_summary: cannot read {path}: {e}", file=sys.stderr)
             return 2
     summary = summarise(lines)
+    if args.session:
+        summary["session"] = session_verdict(summary, args.session)
     json.dump(summary, sys.stdout, indent=2)
     sys.stdout.write("\n")
     for problem in summary["problems"]:
         print(f"status_summary: {problem}", file=sys.stderr)
-    return 1 if summary["problems"] else 0
+    if not args.session:
+        return 1 if summary["problems"] else 0
+    verdict = summary["session"]
+    for item in verdict["missing"]:
+        print(f"status_summary: missing: {item}", file=sys.stderr)
+    print(f"status_summary: session {verdict['id']}: {verdict['verdict']}", file=sys.stderr)
+    return 0 if verdict["verdict"] == "complete" else 1
 
 
 if __name__ == "__main__":

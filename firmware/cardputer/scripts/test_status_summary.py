@@ -220,6 +220,13 @@ class SummaryTest(unittest.TestCase):
     def test_stack_floor_is_not_a_problem(self):
         self.assertEqual(status_summary.summarise([line("boot", stack_free_min=1024)])["problems"], [])
 
+    def test_partial_logs_still_summarise_without_a_problem(self):
+        # Review 4, R8: the default mode stays a summary; completeness is --session's job.
+        s = status_summary.summarise([line("boot", boot="0a0a0a01", reset="poweron")])
+        self.assertEqual(s["problems"], [])
+        self.assertEqual(s["evidence"]["boots_with_reset"], 1)
+        self.assertEqual(s["evidence"]["play_lines_most_in_one_boot"], 0)
+
     def test_command_line(self):
         with tempfile.TemporaryDirectory() as tmp:
             log = Path(tmp) / "device-monitor.log"
@@ -235,6 +242,113 @@ class SummaryTest(unittest.TestCase):
             missing = subprocess.run([sys.executable, "-I", str(HERE / "status_summary.py"), str(log) + ".nope"],
                                      capture_output=True, text=True)
             self.assertEqual(missing.returncode, 2)
+
+
+def session_1_lines():
+    """A complete session 1: stages 5, 6 and 8 power up, stage 6 loads a role, stage 9 plays two minutes."""
+    lines = [line("boot", up_ms=812, boot="0a0a0a01", reset="poweron"),
+             line("ask", up_ms=20000, boot="0a0a0a01", reset="poweron"),
+             line("boot", up_ms=815, boot="0b0b0b02", reset="poweron"),
+             line("start", up_ms=1400, boot="0b0b0b02", reset="poweron"),
+             line("slow", up_ms=3000, key_us=85000, boot="0b0b0b02", reset="poweron"),
+             line("play", up_ms=13000, frames=30, boot="0b0b0b02", reset="poweron"),
+             line("start", up_ms=1390, boot="0c0c0c03", reset="usb")]
+    lines += [line("play", up_ms=11390 + 10000 * i, frames=20, push_avg_us=13100, boot="0c0c0c03", reset="usb")
+              for i in range(12)]
+    return lines
+
+
+class SessionTest(unittest.TestCase):
+    """Review 4, R8: --session 1 says whether the logs hold session 1's evidence, not only whether they show a fault."""
+
+    def verdict(self, lines):
+        return status_summary.session_verdict(status_summary.summarise(lines), 1)
+
+    def test_a_complete_session(self):
+        self.assertEqual(self.verdict(session_1_lines()),
+                         {"id": 1, "verdict": "complete", "missing": [], "problems": []})
+
+    def test_each_missing_piece_of_evidence(self):
+        full = session_1_lines()
+        cases = [
+            ("boots", [r for r in full if "boot=0a0a0a01" not in r], "2 boot(s) with a reset reason"),
+            ("start", [r for r in full if "ev=start" not in r], "no start line"),
+            ("slow", [r for r in full if "ev=slow" not in r], "no slow line"),
+            ("play", full[:-1], "11 play lines"),
+            ("frames", [r.replace("frames=20", "frames=0").replace("frames=30", "frames=0") for r in full],
+             "no frames"),
+            ("dropped", full + [line("play", dropped=3, frames=1, boot="0c0c0c03", reset="usb")], "dropped=3"),
+        ]
+        for name, lines, text in cases:
+            with self.subTest(name=name):
+                v = self.verdict(lines)
+                self.assertEqual(v["verdict"], "incomplete")
+                self.assertEqual(v["problems"], [])
+                self.assertTrue(any(text in m for m in v["missing"]), v["missing"])
+
+    def test_play_lines_count_per_boot(self):
+        # Twelve play lines spread over two boots are not two minutes of play.
+        full = session_1_lines()
+        split = full[:7] + [r.replace("boot=0c0c0c03", "boot=0d0d0d04") if i % 2 else r
+                            for i, r in enumerate(full[7:])]
+        v = self.verdict(split)
+        self.assertEqual(v["verdict"], "incomplete")
+        self.assertTrue(any("6 play lines" in m for m in v["missing"]), v["missing"])
+
+    def test_replayed_boot_ids_count_once(self):
+        lines = session_1_lines() + [line("boot", up_ms=812, boot="0a0a0a01", reset="poweron")] * 3
+        self.assertEqual(status_summary.summarise(lines)["evidence"]["boots_with_reset"], 3)
+
+    def test_lines_without_a_reset_reason_are_not_boot_evidence(self):
+        lines = [r.replace(" reset=poweron", "").replace(" reset=usb", "") for r in session_1_lines()]
+        v = self.verdict(lines)
+        self.assertTrue(any("0 boot(s) with a reset reason" in m for m in v["missing"]), v["missing"])
+
+    def test_problems_outrank_missing_evidence(self):
+        v = self.verdict(session_1_lines()[:3] + [line("play", flash_refused=1, boot="0b0b0b02", reset="poweron")])
+        self.assertEqual(v["verdict"], "problems")
+        self.assertTrue(v["missing"])
+        self.assertTrue(any("flash_refused" in p for p in v["problems"]), v["problems"])
+        v = self.verdict(session_1_lines() + [line("play", boot="0e0e0e05", reset="panic")])
+        self.assertEqual(v["verdict"], "problems")
+
+    def test_no_lines_at_all_is_incomplete_not_a_fault(self):
+        v = self.verdict(["nothing from the device"])
+        self.assertEqual(v["verdict"], "incomplete")
+        self.assertEqual(v["problems"], [])
+        self.assertTrue(any("no status lines" in m for m in v["missing"]), v["missing"])
+        # A reset line without any status line is still a fault.
+        self.assertEqual(self.verdict(["[tandem] last reset: a crash; waiting for a key"])["verdict"], "problems")
+
+    def run_cli(self, lines, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            log = Path(tmp) / "device-monitor.log"
+            log.write_text("\n".join(lines) + "\n")
+            proc = subprocess.run([sys.executable, "-I", str(HERE / "status_summary.py"), *args, str(log)],
+                                  capture_output=True, text=True)
+        return proc.returncode, (json.loads(proc.stdout) if proc.stdout.strip() else None), proc.stderr
+
+    def test_session_exit_codes(self):
+        code, result, err = self.run_cli(session_1_lines(), "--session", "1")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(result["version"], 1)
+        self.assertEqual(result["session"]["verdict"], "complete")
+        code, result, err = self.run_cli(session_1_lines()[:5], "--session", "1")
+        self.assertEqual(code, 1)
+        self.assertEqual(result["session"]["verdict"], "incomplete")
+        self.assertIn("session 1: incomplete", err)
+        code, result, _ = self.run_cli(session_1_lines() + [line("boot", flash_refused=1)], "--session", "1")
+        self.assertEqual(code, 1)
+        self.assertEqual(result["session"]["verdict"], "problems")
+        code, result, _ = self.run_cli(session_1_lines(), "--session", "2")
+        self.assertEqual(code, 2)
+        self.assertIsNone(result)
+
+    def test_the_default_mode_is_unchanged_for_partial_logs(self):
+        code, result, err = self.run_cli(session_1_lines()[:5])
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("session", result)
+        self.assertEqual(result["evidence"]["starts"], 1)
 
 
 if __name__ == "__main__":

@@ -423,7 +423,7 @@ On the game's screens (the mapping table is in [docs/keyboard.md](keyboard.md); 
 ### Stage 8: save and load across a power cycle
 
 1. Play a few actions into the role. Photograph the scene. Each action that saves gives an `ev=slow` line if it took 20 ms or more.
-2. Unplug USB. Wait 5 s. Connect USB.
+2. Unplug USB. Wait 5 s. Connect USB. Press Enter in the monitor once the screen shows: it replays the boot line for stage 9's evidence.
 3. **Expect:** the title screen, then the same role resumes where it was (choose the role again if the title asks).
 4. On the Mac, with the card, list what the game wrote, and compare the whole card with stage 4's manifest:
 
@@ -446,15 +446,18 @@ On the game's screens (the mapping table is in [docs/keyboard.md](keyboard.md); 
 
 ### Stage 9: memory, stack and frame timing (from the logs)
 
-Play on for at least two minutes with text appearing (the typewriter), so that several `ev=play` lines are logged. Then, in the second window, quit the monitor (Ctrl+C) and summarise every log of the session:
+Play on for at least two minutes with text appearing (the typewriter), without a power cycle, so that at least 12 `ev=play` lines are logged from one run (one every 10 s while playing; play a little longer to be safe). Then, in the second window, quit the monitor (Ctrl+C) and judge every log of the session as session 1's evidence:
 
 ```sh
-python3 -I "$FW/scripts/status_summary.py" "$EV"/logs/device-monitor-*.log > "$EV/status-summary.json"
+python3 -I "$FW/scripts/status_summary.py" --session 1 "$EV"/logs/device-monitor-*.log > "$EV/status-summary.json"
 echo "exit $?"
 cat "$EV/status-summary.json"
 ```
 
-- **Expect:** `exit 0` and no `problems`. `boots` counts every start: at least three, for the power-ups in stages 5, 6 and 8, and one more for each extra power cycle. `boot_resets` lists each with its reason, `poweron` (or `usb`) for all of these. `exit 1` names each problem: a crash, watchdog, brownout or unknown reset (from `reset=`, or a `[tandem] last reset` line), refused writes, a low stack, a `.dirty` build, a status line that didn't parse.
+- **Expect:** `status_summary: session 1: complete`, `exit 0`, no `problems`. `evidence` shows what the logs hold, and session 1 needs all of it: `boots_with_reset` at least 3 (the power-ups in stages 5, 6 and 8, by distinct `boot=` id), `starts` and `slow_lines` at least 1 (stage 6), `play_lines_most_in_one_boot` at least 12 and `play_frames` above 0 (this stage), `dropped` 0. `boots` counts every start, one more for each extra power cycle; `boot_resets` lists each with its reason, `poweron` (or `usb`) for all of these.
+- **`session 1: problems`, `exit 1`:** a fault, named in `problems`: a crash, watchdog, brownout or unknown reset (from `reset=`, or a `[tandem] last reset` line), refused writes, a low stack, a `.dirty` build, a status line that didn't parse. Stop and report it with the log lines; don't go on to stage 10.
+- **`session 1: incomplete`, `exit 1`:** no fault was found, but `session.missing` names evidence the logs don't hold. Too few play lines, no frames or no slow line: start the monitor again (stage 5's block), play on (choosing a role again gives a slow line), quit it and run this block again; the summary only reads the logs. Fewer than 3 boots, or no start line: that stage's lines were lost (usually no Enter after a power-up) and can't be recovered. `dropped` above 0: lines the firmware couldn't send while nothing read the port are missing. Either way, record which evidence is partial in the report. The session may go on to stages 10 and 11.
+- Without `--session 1` the summary only reports problems, and exits 0 on partial logs.
 - **Record:** the summary's `boot`, `start`, `play` and `slow` figures, and `heap_min_lowest` and `stack_free_min_lowest`. See [Reading the status lines](#reading-the-status-lines) for what they mean and the thresholds.
 
 ### Stage 10: diagnostics build (optional) — **Approval:** a flash write; another to put the game back
@@ -596,7 +599,7 @@ Not one of session 1's stages above. Run it after stage 9, or in a later session
 
 5. A card pulled mid-game: card in, connect USB, continue the role. Pull the card and make a state change. **Expect** "Saving failed! Progress may be lost." Put the card back and make another state change. **Expect** no "Saving failed" this time.
 
-6. Quit the monitor and summarise the logs as in stage 9. Each Enter gives an `ev=slow` line: `key_us` is the remount plus the reload. Record them.
+6. Quit the monitor and summarise the logs as in stage 9, but without `--session 1` (that verdict is session 1's). Each Enter gives an `ev=slow` line: `key_us` is the remount plus the reload. Record them.
 
 ## Later stage: the adventure library (#2)
 
