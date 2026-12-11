@@ -114,7 +114,9 @@ A slot whose read *fails* (an I/O error, as opposed to bytes that don't decode) 
 
 ## Amendments (2026-12-10, review round 4)
 
-An external review of PR #14 (at `b47bff7`) found four ways the slots could act on what the game didn't know about. The two-slot scheme stands; these amendments change what it refuses and what it asks first. Each is proven as logic only, by host tests and the targeted mutation check (`engine/tests/test_save.cpp`, `test_recovery.cpp`, `test_persistence.cpp`, `mutation_check.py`), not on an SD card [HW].
+An external review of PR #14 (at `b47bff7`) found four ways the slots could act on what the game didn't know about. The two-slot scheme stands; these amendments change what it refuses and what it asks first. Each is proven as logic only, by host tests, the targeted mutation check (`engine/tests/test_save.cpp`, `test_recovery.cpp`, `test_persistence.cpp`, `mutation_check.py`) and a seeded model test, not on an SD card [HW].
+
+The model test (`engine/tests/test_save_model.cpp`) plays random sequences of saves, failed, torn, lying and unconfirmed writes, read failures, a card pulled and remounted, device restarts, resets, both restarts, "Play from the last readable save", card swaps, another copy of the game saving, and two adventures. After every step it checks that a verified save is never silently replaced by older progress, that a slot that may hold progress the game doesn't know is never written without consent, that a restart reported done leaves nothing to come back, and that progress never crosses identities. CI runs 250 seeds of 60 steps (about 0.2 s; 0.6 s with ASan and UBSan). A deeper search of 30,000 seeds of 150 steps ran clean on 2026-12-10 (`TANDEM_MODEL_RUNS=30000 TANDEM_MODEL_STEPS=150`, about 80 s on the development Mac, unoptimized build). It found one counterexample, now a named test (R2, below). It models the slot logic, not the card.
 
 ### A restart over unreadable slots leaves nothing old (R3)
 
