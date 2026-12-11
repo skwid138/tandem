@@ -107,6 +107,7 @@ Errors make the adventure invalid. Warnings do not.
 | `unknown-key` | error | An unrecognised key, with a "did you mean" hint (catches `show-if`). The reserved `image` key is exempt |
 | `id-invalid` | error | An identifier is not `[a-z][a-z0-9_]*` |
 | `id-too-long` | error | The adventure `id` is over 32 characters (the engine's `[a-z][a-z0-9_]{0,31}`) |
+| `role-id-too-long` | error | A role `id` is over 32 characters (the same engine rule: it names the role's save files) |
 | `length-exceeded` | error | Over the limit, measured after the character conversions: adventure title 38, role name 30, role description 160, scene title 38, action label 36, prompt 120, item name 30 |
 | `adventure-id-example` | warning | The id `example` outside a `content/example` directory (saves are keyed by id) |
 | `role-duplicate` | error | Two roles share an id |

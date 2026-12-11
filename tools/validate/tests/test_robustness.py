@@ -203,6 +203,33 @@ def test_malformed_long_adventure_id_reports_the_form_only(tmp_path: Path) -> No
     assert [(f.code, f.location) for f in findings] == [("id-invalid", "id")]
 
 
+def _rename_role(old: str, new: str) -> dict[str, tuple[str, str]]:
+    """Edits that rename role `old` to `new` everywhere the baseline names it."""
+    return {
+        "adventure": (f'id = "{old}"', f'id = "{new}"'),
+        "walkthrough": (f"[roles.{old}]", f"[roles.{new}]"),
+    }
+
+
+def test_role_id_is_at_most_32_characters(tmp_path: Path) -> None:
+    # The engine's rule for role ids too, [a-z][a-z0-9_]{0,31}: a role id names its save files
+    # and goes into every save record.
+    longest = "a" + "b" * 31
+    assert findings_for(_mk(tmp_path, "ok"), **_rename_role("alpha", longest)) == []
+    findings = findings_for(_mk(tmp_path, "over"), **_rename_role("alpha", longest + "c"))
+    assert [(f.severity, f.code, f.location) for f in findings] == [
+        ("error", "role-id-too-long", "roles[0].id")
+    ]
+    assert "32" in findings[0].message
+
+
+def test_malformed_long_role_id_reports_the_form_only(tmp_path: Path) -> None:
+    findings = findings_for(tmp_path, adventure=('id = "alpha"', f'id = "{"A" * 40}"'))
+    assert [(f.code, f.location) for f in findings if f.file == "adventure.toml"] == [
+        ("id-invalid", "roles[0].id")
+    ]
+
+
 def test_example_id_elsewhere_warns(tmp_path: Path) -> None:
     root = _mk(tmp_path, "copy")
     for f in EXAMPLE.glob("*.toml"):
