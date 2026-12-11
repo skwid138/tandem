@@ -172,7 +172,7 @@ Keys, always all of them and in this order. Every value is a decimal integer exc
 | `flash_refused`, `formats_refused` | flash writes and SD formats refused by `flash_guard` since boot; anything but 0 is a finding |
 | `fw` | the firmware version (`X.Y.Z+g<commit>`, `.dirty` for a changed tree) |
 
-What the figures mean and how to read them on a device: [docs/hardware-session-1.md](../../docs/hardware-session-1.md#reading-the-status-lines). `scripts/status_summary.py LOG...` summarises a session's logs as JSON (boot and start figures, extremes during play, restarts) and exits 1 if it finds a problem.
+What the figures mean and how to read them on a device: [docs/hardware-session-1.md](../../docs/hardware-session-1.md#reading-the-status-lines). `scripts/status_summary.py LOG...` summarises a session's logs as JSON (boot and start figures, extremes during play, restarts) and exits 1 if it finds a problem: a restart (a boot line an `ask` didn't replay, or a `[tandem] last reset: …` line), refused writes, less than 1 KB of stack left, a `.dirty` or mixed build, or a status line it can't parse.
 
 The lines never slow the game: one is written only if the USB transmit buffer (2 KB) can take all of it at once, otherwise it is dropped and counted. Arduino's `HWCDC::write()` would otherwise wait up to about 2 s per call once the buffer is full while USB is connected and nothing reads (Arduino-ESP32 3.3.12 `cores/esp32/HWCDC.cpp`: 20 retries of `tx_timeout_ms` = 100 ms) [V source]. Nothing allocates: a frame costs two pairs of `micros()` calls, and a line is formatted into a static buffer. The `ev=start` line replaces the earlier `game started:` report, and `ev=boot` the `boot:` report.
 
