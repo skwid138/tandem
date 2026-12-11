@@ -5,7 +5,7 @@ Standalone firmware that runs the tandem-adventure engine on the M5Stack Cardput
 | State | |
 |---|---|
 | Implemented | yes, with the real engine (it compiles for the device since `6f7c4bc`, which renamed the engine helper `quoted()`; see the research doc) |
-| Automatically validated | builds, host tests, image check, reproducible builds; the hardware-session tools against a fake esptool and synthetic logs |
+| Automatically validated | builds, host tests, image check, reproducible builds; the hardware-session tools against a fake esptool, a fake `diskutil`, scratch card folders and synthetic logs |
 | Hardware-validated | **no**: see [docs/hardware-validation-plan.md](../../docs/hardware-validation-plan.md) |
 
 Building never touches a device. Uploading, monitoring or anything else that opens a serial port needs the owner's approval each time.
@@ -29,7 +29,8 @@ src/version.hpp       firmware version string
 scripts/              build hooks: reproducibility, version, image check and audit;
                       for hardware sessions: device_gate.py (wrong-device gate),
                       card_check.py (binds the SD erase to the card the
-                      owner inserted) and
+                      owner inserted), card_manifest.py (SHA-256 manifest
+                      of the card: what the device changed) and
                       status_summary.py (summarises the status lines)
 host-tests/           doctest tests for the pure C++ parts
 ```
@@ -111,12 +112,13 @@ cmake --build build-fw-tests -j
 ctest --test-dir build-fw-tests --output-on-failure
 ```
 
-Tests of the image check, the wrong-device gate (against a fake esptool), the SD card check (against a fake `diskutil`; the tests never reach the real one) and the status-line summary:
+Tests of the image check, the wrong-device gate (against a fake esptool), the SD card check (against a fake `diskutil`; the tests never reach the real one), the card manifest (scratch folders) and the status-line summary:
 
 ```sh
 python3 -I firmware/cardputer/scripts/test_image_check.py
 python3 -I firmware/cardputer/scripts/test_device_gate.py
 python3 -I firmware/cardputer/scripts/test_card_check.py
+python3 -I firmware/cardputer/scripts/test_card_manifest.py
 python3 -I firmware/cardputer/scripts/test_status_summary.py
 ```
 

@@ -364,20 +364,22 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
    - **Expect:** `card_check: check: OK, /dev/diskN: ...`, then `diskutil`'s erase output, and `exit 0`. Then `CARD=/Volumes/TANDEM`.
    - **Stop on** a refusal: nothing was erased. The check refuses a `DISK` other than the recorded one, any other external disk attached, and any recorded property that changed (unplugging the reader can give the card a new identifier). Starting again takes steps 1 and 2 with a new record name, such as `card-target-2.json` (a record is never replaced), and the owner's go-ahead. So does a second erase: after one, the card's partitions differ from the record and the check refuses.
 
-5. Copy the neutral example adventure. `-X` skips macOS extended attributes, and `dot_clean -m` removes any `._*` files [V macOS `cp(1)`, `dot_clean(1)`]:
+5. Copy the neutral example adventure, write a sentinel file, and record the card. `-X` skips macOS extended attributes, and `dot_clean -m` removes any `._*` files [V macOS `cp(1)`, `dot_clean(1)`]. The sentinel, at the card's top level and outside `/tandem`, holds 32 random hex digits: it stands for files the game must never touch, and because no other card has the same one, stage 8's comparison also shows it is the same card. [`card_manifest.py`](../firmware/cardputer/scripts/card_manifest.py) then records every file and folder on the card with its size and SHA-256 (read-only):
 
    ```sh
    mkdir -p "$CARD/tandem/adventures"
    /bin/cp -R -X "$REPO/content/example" "$CARD/tandem/adventures/"
    dot_clean -m "$CARD/tandem"
    diff -r "$REPO/content/example" "$CARD/tandem/adventures/example" && echo CONTENT-OK
-   ls -A "$CARD" > "$EV/card-root-before.txt"
+   python3 -I -c 'import secrets; print(secrets.token_hex(16))' > "$CARD/tandem-sentinel.txt"
+   python3 -I "$FW/scripts/card_manifest.py" create --card "$CARD" --out "$EV/card-manifest-before.json" > "$EV/card-manifest-create.json"
+   echo "exit $?"
    find "$CARD/tandem" -print > "$EV/card-before.txt"
    cat "$EV/card-before.txt"
    diskutil eject "$CARD"
    ```
 
-   **Expect:** `CONTENT-OK`; `/tandem/adventures/example/` with `adventure.toml`, `archivist.toml`, `gardener.toml`, `walkthrough.toml`; no `saves` folder (the firmware creates it). Record the card's make, model and size (not its serial number).
+   **Expect:** `CONTENT-OK`; `card_manifest: create: 5 files, 3 folders, ...` (the four adventure files and the sentinel; more if the card wasn't erased and came with files of its own, which are then recorded too) and `exit 0`; `/tandem/adventures/example/` with `adventure.toml`, `archivist.toml`, `gardener.toml`, `walkthrough.toml`; no `saves` folder (the firmware creates it). Record the card's make, model and size (not its serial number). One sentinel is enough: the manifest already hashes every adventure file, so a second one inside the adventure folder would add nothing.
 
 ### Stage 5: first boot and display, no card — **Approval:** runs the new firmware, opens the serial port
 
@@ -423,21 +425,23 @@ On the game's screens (the mapping table is in [docs/keyboard.md](keyboard.md); 
 1. Play a few actions into the role. Photograph the scene. Each action that saves gives an `ev=slow` line if it took 20 ms or more.
 2. Unplug USB. Wait 5 s. Connect USB.
 3. **Expect:** the title screen, then the same role resumes where it was (choose the role again if the title asks).
-4. On the Mac, with the card, list what the game wrote, and check that nothing outside `/tandem` changed:
+4. On the Mac, with the card, list what the game wrote, and compare the whole card with stage 4's manifest:
 
    ```sh
    CARD=/Volumes/TANDEM
    find "$CARD/tandem" -type f -exec ls -l {} + > "$EV/card-after.txt"
    cat "$EV/card-after.txt"
-   ls -A "$CARD" > "$EV/card-root-after.txt"
-   diff "$EV/card-root-before.txt" "$EV/card-root-after.txt" && echo CARD-ROOT-UNCHANGED
+   python3 -I "$FW/scripts/card_manifest.py" compare --card "$CARD" --before "$EV/card-manifest-before.json" > "$EV/card-manifest-compare.json"
+   echo "exit $?"
    /bin/cp -R -X "$CARD/tandem/saves" "$EV/card-saves"
    diskutil eject "$CARD"
    ```
 
-   **Expect:** `/tandem/saves/example/slot0/<role>.sav` and `slot1/<role>.sav` (the engine alternates slots, ADR-0004); `CARD-ROOT-UNCHANGED`: the card's top level still holds only `tandem` and whatever macOS put there when it mounted the card (such as `.Spotlight-V100` or `.fseventsd`).
+   **Expect:** `/tandem/saves/example/slot0/<role>.sav` and `slot1/<role>.sav` (the engine alternates slots, ADR-0004); `card_manifest: compare: OK, 8 entries unchanged; N file(s) in tandem/saves (listed, not judged)` (more entries if the card came with files of its own) and `exit 0`. The comparison leaves out, by exact name, what macOS itself writes on a mounted card: `.fseventsd`, `.Spotlight-V100`, `.Trashes`, `.TemporaryItems` (and `._` plus each) at the top level, and `.DS_Store` and `._.DS_Store` anywhere.
 
-- **Failure:** the role starts over after the power cycle; "Saving failed! Progress may be lost." with the card in; files outside `/tandem`.
+   **What this proves, and what it doesn't.** A clean comparison proves that every file outside `/tandem/saves` (the four adventure files, the sentinel, anything else on the card) has the same bytes as at stage 4, that no file or folder appeared or went outside `/tandem/saves`, and, through the sentinel, that it is the same card. It doesn't cover the filesystem below the file level (FAT tables, boot sector, timestamps, attributes, free space), a file rewritten with identical bytes, anything inside the left-out names, or whether the saves themselves are right: the resume in step 3 is the evidence for that. Session 1's card holds only Tandem, so this is a narrow baseline; the Launcher stages need a wider one (see [Later stages](#later-stages-not-session-1)).
+
+- **Failure:** the role starts over after the power cycle; "Saving failed! Progress may be lost." with the card in; `exit 1` from the comparison: its `CHANGED:`, `ADDED:` and `REMOVED:` lines name each path outside `/tandem/saves`. Stop and report them; a path macOS created (another `._` file, for example) is still worth recording, with what you did on the Mac in between.
 - The card pulled mid-game and power-loss durability are later stages ([plan stage 5 and 8](hardware-validation-plan.md#stages)).
 
 ### Stage 9: memory, stack and frame timing (from the logs)
@@ -544,6 +548,7 @@ The ROM's own data area near the top of SRAM1 is handed back to the heap once th
 
 - Keyboard soak, power (battery only, USB unplugged during play, low battery, a key held at start): [plan stages 3 and 5b](hardware-validation-plan.md#stages).
 - With the Cap fitted, antenna first (plan stage 6), and as a Launcher guest beside MeshCore (plan stage 7, cardputer-lab's procedure and gates).
+- **SD preservation beside Launcher and other guests** needs a wider baseline than session 1's. Before any Launcher or guest step, record the whole card with `card_manifest.py create` (Launcher's files, every guest's files and data, Tandem's), and compare after each step. Then `/tandem/saves` is no longer the only expected change: Launcher and the other guests write their own files, so every `CHANGED:`, `ADDED:` and `REMOVED:` line needs a decision about which guest made it and whether it may. That stage defines its own expected changes; the script knows only session 1's. A file manifest also sees one mounted volume: if Launcher or a guest uses another partition on the card, or raw sectors, that needs its own evidence.
 - Save durability under power loss, many runs (plan stage 8).
 - **Audio** (placeholder, if audio lands): its validation steps go here. At least the heap and stack cost (I²S DMA buffers, any audio task's stack), CPU time against frame timing, behaviour at boot (no pop, nothing loud), volume and mute, and that the ES8311 codec at I²C 0x18 doesn't disturb the keyboard on the same bus.
 

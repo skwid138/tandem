@@ -216,7 +216,8 @@ jobs:
       # The firmware's Python tools on synthetic input, every
       # scripts/test_*.py: the post-build image check and link-map audit, the
       # wrong-device gate that runs before every flash write (against a fake
-      # esptool), and the serial status summary. Each must end in a plain
+      # esptool), the SD card check (against a fake diskutil), the card
+      # manifest, and the serial status summary. Each must end in a plain
       # "OK" after running at least one test: "OK (skipped=...)", expected
       # failures or "NO TESTS RAN" fail the job.
       - name: Firmware script tests
