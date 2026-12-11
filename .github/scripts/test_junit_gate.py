@@ -189,6 +189,43 @@ class GateTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("t: failed (doctest: 1 of 10 test cases failed)", result.stdout)
 
+    def test_a_doctest_summary_without_the_skipped_count_fails_closed(self) -> None:
+        # doctest --no-skipped-summary ends the line after "failed |".
+        output = "[doctest] test cases: 142 | 142 passed | 0 failed |"
+        result = self.gate(ctest_case("run", output))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("t: not run (doctest: a summary line without the full counts", result.stdout)
+
+    def test_a_doctest_run_with_no_test_case_fails(self) -> None:
+        output = "[doctest] test cases: 0 | 0 passed | 0 failed | 0 skipped"
+        result = self.gate(ctest_case("run", output))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("t: not run (doctest: a run with no test case)", result.stdout)
+
+    def test_an_empty_doctest_run_beside_a_full_one_fails(self) -> None:
+        output = (
+            "[doctest] test cases: 5 | 5 passed | 0 failed | 0 skipped\n"
+            "[doctest] test cases: 0 | 0 passed | 0 failed | 0 skipped"
+        )
+        result = self.gate(ctest_case("run", output))
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("doctest: a run with no test case", result.stdout)
+
+    def test_a_declared_doctest_with_its_summary_passes(self) -> None:
+        result = self.gate(CTEST_PASSING, "--doctest", "tandem_engine_tests")
+        self.assertEqual(result.returncode, 0, result.stdout)
+
+    def test_a_declared_doctest_without_a_summary_fails(self) -> None:
+        # doctest --minimal prints nothing when every case passes.
+        result = self.gate(ctest_case("run", ""), "--doctest", "t")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("t: no doctest summary in its output", result.stdout)
+
+    def test_a_declared_doctest_missing_from_the_report_fails(self) -> None:
+        result = self.gate(CTEST_PASSING, "--doctest", "tandem_sim_tests")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("tandem_sim_tests: required, but not in the report", result.stdout)
+
     def test_truncated_output_is_marked_not_failed(self) -> None:
         output = (
             "...\n[This part of the test output was removed since it exceeds the threshold"

@@ -107,16 +107,19 @@ jobs:
           TITLE: "CTest: ${{ matrix.name }}"
         run: >-
           python3 -I .github/scripts/junit_gate.py build/ctest-junit.xml --title "$TITLE"
-          --require tandem_engine_tests
+          --doctest tandem_engine_tests
           --require tandem_engine_fuzz_smoke
           --require tandem_font_table_up_to_date
-          --require tandem_host_tests
-          --require tandem_headless_tests
+          --doctest tandem_host_tests
+          --doctest tandem_headless_tests
           --require tandem_headless_walkthrough_example
-          --require tandem_sim_tests
-          --require tandem_sim_sdl_tests
+          --require tandem_headless_walkthrough_lighthouse
+          --require tandem_cues_writes_files
+          --doctest tandem_sim_tests
+          --doctest tandem_sim_sdl_tests
           --require tandem_sim_smoke_two_views
           --require validate_example_content
+          --require validate_lighthouse_content
           --note "firmware host tests: the 'firmware host tests' job"
           --note "validator's own pytest, ruff and mypy: the 'content validator' jobs"
 
@@ -161,11 +164,13 @@ jobs:
         run: >-
           python3 -I .github/scripts/junit_gate.py build-san/ctest-junit.xml
           --title "CTest under ASan and UBSan: Linux, Clang"
-          --require tandem_engine_tests
+          --doctest tandem_engine_tests
           --require tandem_engine_fuzz_smoke
-          --require tandem_host_tests
-          --require tandem_headless_tests
+          --doctest tandem_host_tests
+          --doctest tandem_headless_tests
           --require tandem_headless_walkthrough_example
+          --require tandem_headless_walkthrough_lighthouse
+          --require tandem_cues_writes_files
           --note "desktop simulator: not built (SDL leak noise); the 'build and test' jobs run it"
           --note "validate_example_content: excluded (Python); the 'build and test' jobs run it"
 
@@ -201,7 +206,7 @@ jobs:
         run: >-
           python3 -I .github/scripts/junit_gate.py build-fw-tests/ctest-junit.xml
           --title "Firmware host tests: Linux, GCC"
-          --require tandem_firmware_host_tests
+          --doctest tandem_firmware_host_tests
           --note "the firmware image itself: the separate 'firmware' workflow (PlatformIO)"
       # The post-build image check and link-map audit, on synthetic images.
       - name: Image check tests

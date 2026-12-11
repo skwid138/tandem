@@ -16,7 +16,7 @@ These are the exact names GitHub shows, for use as required status checks:
 
 | Check | Job | Runs |
 |---|---|---|
-| `build and test (Linux, GCC)` | `ci.yml` `desktop` | CMake build of everything with GCC 15 on Ubuntu 26.04 and SDL2 2.32 from apt; all CTest tests, including the walkthroughs, the simulator under SDL's dummy video driver, the font table check and the content validation of `content/example` |
+| `build and test (Linux, GCC)` | `ci.yml` `desktop` | CMake build of everything with GCC 15 on Ubuntu 26.04 and SDL2 2.32 from apt; all CTest tests, including the walkthroughs, the simulator under SDL's dummy video driver, the font table check and the content validation of the reference adventures (`content/example`, `content/lighthouse`) |
 | `build and test (macOS, Apple clang)` | `ci.yml` `desktop` | the same on macOS 26 with Apple clang and Homebrew's `sdl2-compat` |
 | `sanitizers (Linux, Clang, ASan and UBSan)` | `ci.yml` `sanitizers` | engine, host and headless runner tests built with AddressSanitizer (leak detection on) and UndefinedBehaviorSanitizer, every finding fatal; Clang 21, the image's default `clang++` |
 | `firmware host tests (Linux, GCC)` | `ci.yml` `firmware-host` | `firmware/cardputer/host-tests` (CTest) and the image check's tests (`scripts/test_image_check.py`) |
@@ -35,10 +35,11 @@ CTest exits 0 when a test is skipped or disabled, and when an optional test was 
 
 - fails on any failed, skipped, disabled or not-run test, including a doctest case skipped inside a test that CTest counts as passed;
 - fails when a test the job lists with `--require` is missing from the report, which is how a test that was silently not registered is caught;
+- reads doctest's summary line and fails closed on one it can't read in full (doctest's `--no-skipped-summary` drops the skipped count) or on a run with no test case; a test listed with `--doctest` must also show that summary, because doctest's `--minimal` prints nothing when everything passes;
 - fails closed on anything it doesn't recognise: an unknown status, counts that disagree with the listed tests, an empty or unreadable report;
 - writes every test it saw, and what the job leaves to another job on purpose (`--note`), to the job's summary page.
 
-Its tests (`.github/scripts/test_junit_gate.py`) include an end-to-end run against a real CTest; CI sets `REQUIRE_CMAKE=1` so that test can never skip there. A targeted mutation check (each guarded condition broken in a scratch copy, 2026-12-10) found two conditions no test covered; tests were added, and all 15 mutants now fail the suite.
+Its tests (`.github/scripts/test_junit_gate.py`) include an end-to-end run against a real CTest; CI sets `REQUIRE_CMAKE=1` so that test can never skip there. A targeted mutation check (each guarded condition broken in a scratch copy, 2026-12-10) first found two conditions no test covered; tests were added. After the doctest checks were added, all 22 mutants fail the suite.
 
 The required test names are listed in `ci.yml`. Renaming or removing one of those tests means updating `ci.yml` in the same change.
 
