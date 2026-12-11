@@ -29,7 +29,9 @@ Symbolic links are recorded with their target, never followed.
 What a clean compare establishes: every file outside tandem/saves has the
 same bytes as at create (SHA-256), and no file or folder outside it was
 added or removed. With a random sentinel file written before create (the
-runbook does), it is also the same card, not another prepared the same way.
+runbook does), the card still holds that file, which another card prepared
+the same way would not [I]; a clone of this card, or the file copied onto
+another card, would match too, so it is not proof of the physical card.
 
 What it can't establish: anything below the file level (FAT tables, the
 boot sector, directory entry order, timestamps, attributes, free space); a
