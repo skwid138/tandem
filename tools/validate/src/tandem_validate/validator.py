@@ -30,6 +30,11 @@ ROLE_DESCRIPTION_LIMIT = 160
 _ADVENTURE_KEYS = ("format", "id", "title", "text_speed", "roles")
 _ROLE_ENTRY_KEYS = ("id", "name", "description", "start", "file")
 _RESERVED_FILES = ("adventure.toml", "walkthrough.toml")
+# The longest file name the storage can hold: 255 bytes on the SD card's FAT long names, APFS and
+# ext4. A role file name is printable ASCII, so that is 255 characters. Checked by length because
+# Python 3.14's Path.is_file() returns False for a longer name, where 3.12 and 3.13 raised
+# ENAMETOOLONG; that error stays a fallback for a path the OS refuses as a whole.
+FILE_NAME_LIMIT = 255
 
 
 def validate(root: Path) -> list[Finding]:
@@ -196,6 +201,11 @@ def _file_name_problem(file: str) -> str | None:
         )
     if not file or not all(" " <= c <= "~" for c in file):
         return "must be a non-empty file name of printable ASCII characters."
+    if len(file) > FILE_NAME_LIMIT:
+        return (
+            f"is too long for a file name: {len(file)} characters, where the limit is "
+            f"{FILE_NAME_LIMIT}."
+        )
     return None
 
 

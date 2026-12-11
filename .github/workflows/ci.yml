@@ -1,0 +1,306 @@
+# CI: builds and tests every desktop component on each pull request and on main.
+#
+# Each job's summary lists every test it ran, and what it leaves to another job
+# on purpose. A skipped, disabled or unregistered test fails the job
+# (.github/scripts/junit_gate.py): CTest and pytest both exit 0 when a test is
+# skipped. Check names, local equivalents and the firmware decision are in
+# docs/development.md. No secrets are used; nothing is uploaded or published.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Supersede a pull request's older runs; let every push to main finish.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    # bash -eo pipefail, on every runner.
+    shell: bash
+
+env:
+  # The uv the project documents and tests with; checked against setup-uv's
+  # bundled SHA-256 (require-checksums).
+  UV_VERSION: "0.13.10"
+
+jobs:
+  desktop:
+    name: build and test (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux, GCC
+            os: ubuntu-26.04
+            cxx: g++
+          - name: macOS, Apple clang
+            os: macos-26
+            cxx: clang++
+    env:
+      CXX: ${{ matrix.cxx }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # uv runs the content validator inside CTest (validate_example_content).
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          require-checksums: true
+      - name: Install SDL2 (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          # Retry: apt mirrors on hosted runners occasionally fail.
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-dev; then
+              exit 0
+            fi
+            echo "apt-get attempt $attempt failed" >&2
+            sleep $((5 * attempt))
+          done
+          exit 1
+      - name: Install SDL2 (macOS)
+        if: runner.os == 'macOS'
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
+        # The development Mac's SDL2: sdl2-compat on SDL3.
+        run: brew install sdl2-compat
+      - name: Tool versions
+        run: |
+          cmake --version | head -n 1
+          "$CXX" --version | head -n 1
+          uv --version
+          python3 --version
+          if [ "$RUNNER_OS" = Linux ]; then
+            dpkg-query -W libsdl2-dev
+          else
+            brew list --versions sdl2-compat sdl3
+          fi
+      - name: Configure
+        run: cmake -S . -B build -DTANDEM_BUILD_TESTS=ON -DTANDEM_BUILD_SIMULATOR=ON
+      - name: Build
+        run: cmake --build build --parallel 4
+      # The simulator's SDL tests set SDL_VIDEODRIVER=dummy themselves (CTest
+      # properties); it is deliberately not set here, so a test that forgets
+      # it fails on the window-less Linux runner. The output-size flags keep a
+      # passing test's whole output in the report, so the gate can read
+      # doctest's own counts (CTest keeps 1024 bytes by default).
+      - name: Test
+        id: ctest
+        run: >-
+          ctest --test-dir build --output-on-failure --no-tests=error
+          --test-output-size-passed 1048576 --test-output-size-failed 1048576
+          --output-junit ctest-junit.xml
+      - name: Report the tests (fails on any skipped or missing test)
+        if: ${{ !cancelled() && steps.ctest.outcome != 'skipped' }}
+        env:
+          TITLE: "CTest: ${{ matrix.name }}"
+        run: >-
+          python3 -I .github/scripts/junit_gate.py build/ctest-junit.xml --title "$TITLE"
+          --require tandem_engine_tests
+          --require tandem_engine_fuzz_smoke
+          --require tandem_font_table_up_to_date
+          --require tandem_host_tests
+          --require tandem_headless_tests
+          --require tandem_headless_walkthrough_example
+          --require tandem_sim_tests
+          --require tandem_sim_sdl_tests
+          --require tandem_sim_smoke_two_views
+          --require validate_example_content
+          --note "firmware host tests: the 'firmware host tests' job"
+          --note "validator's own pytest, ruff and mypy: the 'content validator' jobs"
+
+  sanitizers:
+    name: sanitizers (Linux, Clang, ASan and UBSan)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    env:
+      CXX: clang++
+      # Leak detection is on by default with ASan on Linux; stated for clarity.
+      ASAN_OPTIONS: detect_leaks=1
+      UBSAN_OPTIONS: print_stacktrace=1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tool versions
+        run: |
+          cmake --version | head -n 1
+          "$CXX" --version | head -n 1
+      # The engine, host storage and headless runner: everything that parses
+      # content and save files. The simulator is left out: SDL's own
+      # allocations would need leak suppressions, and the build-and-test jobs
+      # run its tests.
+      - name: Configure
+        run: >-
+          cmake -S . -B build-san -DTANDEM_BUILD_TESTS=ON -DTANDEM_BUILD_SIMULATOR=OFF
+          -DCMAKE_BUILD_TYPE=Debug
+          "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+      - name: Build
+        run: cmake --build build-san --parallel 4
+      - name: Test
+        id: ctest
+        # The content validator is Python: excluded by name, so this job never
+        # depends on whether uv happens to be on the runner.
+        run: >-
+          ctest --test-dir build-san --output-on-failure --no-tests=error
+          --test-output-size-passed 1048576 --test-output-size-failed 1048576
+          --output-junit ctest-junit.xml --exclude-regex '^validate_example_content$'
+      - name: Report the tests (fails on any skipped or missing test)
+        if: ${{ !cancelled() && steps.ctest.outcome != 'skipped' }}
+        run: >-
+          python3 -I .github/scripts/junit_gate.py build-san/ctest-junit.xml
+          --title "CTest under ASan and UBSan: Linux, Clang"
+          --require tandem_engine_tests
+          --require tandem_engine_fuzz_smoke
+          --require tandem_host_tests
+          --require tandem_headless_tests
+          --require tandem_headless_walkthrough_example
+          --note "desktop simulator: not built (SDL leak noise); the 'build and test' jobs run it"
+          --note "validate_example_content: excluded (Python); the 'build and test' jobs run it"
+
+  firmware-host:
+    name: firmware host tests (Linux, GCC)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      CXX: g++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Tool versions
+        run: |
+          cmake --version | head -n 1
+          "$CXX" --version | head -n 1
+          python3 --version
+      # The firmware's pure C++ parts (key translation, keyboard controller,
+      # SD paths and storage), without PlatformIO or a device.
+      - name: Configure
+        run: cmake -S firmware/cardputer/host-tests -B build-fw-tests
+      - name: Build
+        run: cmake --build build-fw-tests --parallel 4
+      - name: Test
+        id: ctest
+        run: >-
+          ctest --test-dir build-fw-tests --output-on-failure --no-tests=error
+          --test-output-size-passed 1048576 --test-output-size-failed 1048576
+          --output-junit ctest-junit.xml
+      - name: Report the tests (fails on any skipped or missing test)
+        if: ${{ !cancelled() && steps.ctest.outcome != 'skipped' }}
+        run: >-
+          python3 -I .github/scripts/junit_gate.py build-fw-tests/ctest-junit.xml
+          --title "Firmware host tests: Linux, GCC"
+          --require tandem_firmware_host_tests
+          --note "the firmware image itself: the separate 'firmware' workflow (PlatformIO)"
+      # The post-build image check and link-map audit, on synthetic images.
+      - name: Image check tests
+        run: |
+          log="$RUNNER_TEMP/image-check-tests.log"
+          python3 -I firmware/cardputer/scripts/test_image_check.py 2>&1 | tee "$log"
+          ran=$(grep -E '^Ran [0-9]+ tests? in' "$log" || true)
+          if [ -z "$ran" ] || grep -Eq '^(OK|FAILED) \(.*skipped=' "$log"; then
+            echo "::error title=Image check tests::a test was skipped, or the run was not reported"
+            exit 1
+          fi
+          {
+            echo "### Image check tests"
+            echo
+            echo "${ran}: all passed, none skipped (unittest)."
+            echo
+          } >>"$GITHUB_STEP_SUMMARY"
+
+  validator:
+    name: content validator (Python ${{ matrix.python }})
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        # pyproject.toml: requires-python >=3.12,<3.15 (TOML 1.0 only).
+        python: ["3.12", "3.13", "3.14"]
+    defaults:
+      run:
+        shell: bash
+        working-directory: tools/validate
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # python-version sets UV_PYTHON, which overrides .python-version.
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          require-checksums: true
+          python-version: ${{ matrix.python }}
+      - run: uv sync --locked
+      - run: uv run --locked python --version
+      - run: uv run --locked ruff check .
+      - run: uv run --locked ruff format --check .
+      - run: uv run --locked mypy
+      - name: pytest
+        id: pytest
+        run: uv run --locked pytest -rs --junitxml="$RUNNER_TEMP/pytest-junit.xml"
+      - name: Report the tests (fails on any skipped test)
+        if: ${{ !cancelled() && steps.pytest.outcome != 'skipped' }}
+        env:
+          TITLE: "pytest: Python ${{ matrix.python }}"
+        run: python3 -I "$GITHUB_WORKSPACE/.github/scripts/junit_gate.py" "$RUNNER_TEMP/pytest-junit.xml" --title "$TITLE"
+      - name: Validate the example adventure
+        run: uv run --locked tandem-validate ../../content/example --format text
+
+  tooling:
+    name: CI tooling (actionlint, gate tests)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    env:
+      # Source: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_checksums.txt
+      ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install actionlint (checksum-pinned)
+        run: |
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          dir="$RUNNER_TEMP/actionlint"
+          mkdir -p "$dir"
+          for attempt in 1 2 3; do
+            if curl -fsSL --max-time 120 -o "$dir/$tarball" \
+              "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "actionlint download failed after 3 attempts" >&2
+              exit 1
+            fi
+            sleep $((5 * attempt))
+          done
+          (cd "$dir" && printf '%s  %s\n' "$ACTIONLINT_SHA256" "$tarball" | sha256sum -c -) || {
+            echo "actionlint checksum mismatch; refusing to extract" >&2
+            exit 1
+          }
+          tar -xzf "$dir/$tarball" -C "$dir" actionlint
+          "$dir/actionlint" -version
+      # actionlint also runs shellcheck on every run: block, but silently
+      # skips it when shellcheck is missing; the version check fails instead.
+      - name: actionlint
+        run: |
+          shellcheck --version | sed -n 2p
+          "$RUNNER_TEMP/actionlint/actionlint" -color
+      - name: Gate tests
+        env:
+          # The end-to-end test against a real CTest must run here, never skip.
+          REQUIRE_CMAKE: "1"
+        run: python3 -I -m unittest discover -s .github/scripts -p 'test_*.py' -v

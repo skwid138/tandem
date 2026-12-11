@@ -1,0 +1,38 @@
+name: Feature request
+description: Propose a change to the engine, a tool or the content format
+labels: ["type/feature", "status/needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The engine grows only for a need that real content has now. Describe the need first, then the change.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What an author or player can't do today, with a neutral example.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+    validations:
+      required: false
+  - type: dropdown
+    id: hardware
+    attributes:
+      label: Does it need validation on a Cardputer ADV?
+      description: For example display, keyboard, SD card, timing or memory behavior.
+      options:
+        - "No"
+        - "Yes"
+        - Unsure
+    validations:
+      required: false
