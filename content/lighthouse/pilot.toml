@@ -5,8 +5,7 @@
 title = "The Deck"
 text = """
 Fog presses close around the little boat. Somewhere out in the grey, a bell
-buoy rings seven times, then falls silent. Far off, a lighthouse stands
-dark.
+buoy clangs as it rocks. Far off, a lighthouse stands dark.
 """
 
 [[scenes.deck.actions]]
@@ -16,8 +15,8 @@ goto = "buoy"
 [scenes.buoy]
 title = "The Bell Buoy"
 text = """
-The buoy rocks beside the boat. Painted on its side in tall white letters:
-KRPH.
+The buoy rocks beside the boat. A brass plate on its frame reads: BUOY
+2741. Painted below it in tall white letters: KRPH.
 
 Beyond it, a chain stretches across the harbour mouth. A brass speaking
 tube on the buoy is marked: SAY THE SIGNAL.
@@ -44,8 +43,8 @@ goto = "deck"
 title = "The Harbour"
 ending = true
 text = """
-You row through the gap into still water. Above you, the lighthouse beam
-sweeps across the bay.
+You row through the gap into the still water of the harbour. Behind you,
+the fog is lifting from the bay.
 
 The Pilot's story ends here.
 """

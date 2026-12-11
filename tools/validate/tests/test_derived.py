@@ -8,6 +8,7 @@ both sides must accept and reject the same forms and roles.
 from __future__ import annotations
 
 import shutil
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -218,7 +219,7 @@ def test_lighthouse_answers_are_not_written_where_a_clue_would_look(tmp_path: Pa
     root = tmp_path / "lighthouse"
     shutil.copytree(LIGHTHOUSE, root)
     for name, old, new in [
-        ("keeper.toml", 'derived_from = ["keeper:stairs", "pilot:deck"]', 'clue = "pilot:deck"'),
+        ("keeper.toml", 'derived_from = ["keeper:stairs", "pilot:buoy"]', 'clue = "pilot:buoy"'),
         (
             "pilot.toml",
             'derived_from = ["pilot:buoy", "keeper:item:logbook"]',
@@ -232,3 +233,17 @@ def test_lighthouse_answers_are_not_written_where_a_clue_would_look(tmp_path: Pa
         ("keeper.toml", "clue-answer-not-found"),
         ("pilot.toml", "clue-answer-not-found"),
     ]
+
+
+def test_lighthouse_answers_are_too_many_to_try_alone() -> None:
+    # Review round 3: a two-digit lock is 100 tries, which one player can do without the other.
+    # Every answer here is at least four digits (10,000 tries) or four letters (456,976).
+    shortest = []
+    for name in ("keeper.toml", "pilot.toml"):
+        role = tomllib.loads((LIGHTHOUSE / name).read_text(encoding="utf-8"))
+        for scene in role["scenes"].values():
+            for action in scene.get("actions", []):
+                if "prompt" in action:
+                    shortest.append(min(len(a.replace(" ", "")) for a in action["answers"]))
+    assert len(shortest) == 2
+    assert min(shortest) >= 4

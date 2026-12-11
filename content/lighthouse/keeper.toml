@@ -2,7 +2,8 @@
 #
 # Two exchanges, one in each direction. Neither answer appears in any text:
 #   1. Pilot -> Keeper, arithmetic: the door wants the steps the Keeper
-#      counts (25) plus the bells the Pilot hears (7), so 32.
+#      counts (125) plus the number the Pilot reads on the bell buoy (2741),
+#      so 2866. Four wheels make 10,000 combinations, too many to try alone.
 #   2. Keeper -> Pilot, a shift cipher: the Pilot sees KRPH on a buoy, and
 #      the Keeper's logbook says each letter was moved three places on, so
 #      HOME.
@@ -18,27 +19,28 @@ moved three places along the alphabet, so A is sent as D.
 title = "The Tower Stairs"
 text = """
 A spiral stair winds up through the dark tower. At the top, the door to
-the lamp room is held by a lock with two number wheels.
+the lamp room is held by a lock with four number wheels.
 
-Words are cut into the door: ADD THE STEPS BELOW TO THE BELLS AT SEA.
+Words are cut into the door: ADD THE STEPS BELOW TO THE NUMBER OF THE BELL
+BUOY.
 """
 
 [[scenes.stairs.actions]]
 label = "Count the steps"
 text = """
 You walk down to the bottom and climb again, counting as you go. There are
-25 steps.
+125 steps.
 """
 
 [[scenes.stairs.actions]]
 label = "Try the number wheels"
-prompt = "Two number wheels. Enter two digits."
-answers = ["32"]
-max_length = 2
-derived_from = ["keeper:stairs", "pilot:deck"]
+prompt = "Four number wheels. Enter four digits."
+answers = ["2866"]
+max_length = 4
+derived_from = ["keeper:stairs", "pilot:buoy"]
 wrong_text = """
 The wheels click back to zero. The steps are only half of it: someone out
-at sea must be able to hear the bells.
+on the water must be able to read the buoy's number.
 """
 text = "The lock gives with a clank, and the door swings inward."
 goto = "lamp_room"
@@ -46,9 +48,13 @@ goto = "lamp_room"
 [scenes.lamp_room]
 title = "The Lamp Room"
 text = """
-The great lamp sits cold in its brass frame, ringed by glass. A logbook
-lies open on the desk beside it.
+The great lamp sits cold in its brass frame, ringed by glass. A small desk
+stands beside it.
 """
+
+[[scenes.lamp_room.details]]
+show_if = ["!has:logbook"]
+text = "A logbook lies open on the desk."
 
 [[scenes.lamp_room.actions]]
 label = "Read the logbook"
