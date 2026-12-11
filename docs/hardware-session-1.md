@@ -76,7 +76,7 @@ The owner's lab Cardputer, which holds a real MeshCore identity, may be on the s
 
 **Why not the lab's gates:** cardputer-lab's `rgate`, `fgate`, `pgate` and `egate` bind each write to a verified backup image and a recovery session of a provisioned device (`tools/recovery/recovery.sh`, `docs/guides/meshcore-identity-backup.md`). A new device with no backup has nothing to bind. The part that applies is mirrored here without depending on the lab: `macrec` (exactly one MAC), `security_ok`, and the `gate && write` pattern. Additions: the partition-table test and `--before no-reset`.
 
-**Limits:** checks run at fixed points. Each esptool call is its own connection, so a device swapped between `check` and the write is not excluded; physical separation covers that. The gate is tested against a fake esptool that prints esptool v5.4.0's output (34 tests; mutation check 22 of 22 killed) [V], not against hardware [HW].
+**Limits:** checks run at fixed points. Each esptool call is its own connection, so a device swapped between `check` and the write is not excluded; physical separation covers that. The gate is tested against a fake esptool that prints esptool v5.4.0's output (35 tests; mutation check: 23 of 24 mutants killed, the other equivalent) [V], not against hardware [HW].
 
 ## How to run the command blocks
 
@@ -449,6 +449,8 @@ The ROM's own data area near the top of SRAM1 is handed back to the heap once th
 | `flash_refused`, `formats_refused` | writes the flash guard refused | **must be 0**; anything else, stop and report |
 
 ## Later stages (not session 1)
+
+- **Later sessions on this device** copy this session's `target.json` into their own evidence folder and use `check` only. `identify` refuses this device from now on, because the game's layout has a SPIFFS partition. That is by design: `identify` is for first contact.
 
 - Keyboard soak, power (battery only, USB unplugged during play, low battery, a key held at start): [plan stages 3 and 5b](hardware-validation-plan.md#stages).
 - With the Cap fitted, antenna first (plan stage 6), and as a Launcher guest beside MeshCore (plan stage 7, cardputer-lab's procedure and gates).
