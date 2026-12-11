@@ -15,9 +15,8 @@ Usage (standard library only; needs git, cmake and a C++17 compiler):
 Exit status: 0 when every mutant is killed or listed as equivalent, 1 when
 one survives, 2 on usage or setup errors.
 
-Every mutant must compile: the runner prints "build-failed" for one that
-doesn't and still exits 0, so read the table, not only the exit status.
-Mutants that remove the only use of a parameter keep it with (void).
+Every mutant must compile; the runner exits 2 when one doesn't. Mutants that
+remove the only use of a parameter keep it with (void).
 """
 
 from __future__ import annotations
@@ -51,7 +50,7 @@ MUTANTS = [
     ("R4", GAME, "    revealPacer.restart();\n", "", "a new reveal keeps the old pacing"),
     ("R5", GAME, "      if (revealPacer.due(revealMs)) {", "      if (true) {", "a Reveal on every tick"),
     # One key's cues.
-    ("K1", CUES, "(after.error && !before.error)", "(after.error)", "Problem again on every key on the error screen"),
+    ("K1", CUES, "after.errorsShown != before.errorsShown || ", "", "no Problem when an error is shown"),
     ("K2", CUES, "(after.saveFailed && !before.saveFailed)", "(after.saveFailed)",
      "Problem on every key after a failed save"),
     ("K3", CUES, "before.scene >= 0 && after.scene != before.scene", "after.scene != before.scene",
@@ -78,6 +77,8 @@ MUTANTS = [
      "    m.scene = static_cast<int>(state.scene);", "a scene before any role is loaded"),
     ("G4", GAME, "      cues.push(Cue::Accepted);\n", "", "Accepted never cued"),
     ("G5", GAME, "      cues.push(Cue::Rejected);\n", "", "Rejected never cued"),
+    ("G6", GAME, "    ++errorsShown;", "    (void)errorsShown;",
+     "errors are never counted, so none is cued"),
     # The voice.
     ("V1", SOUND, "  if (playing_ && cuePriority(cue) < cuePriority(cue_)) {",
      "  if (playing_ && cuePriority(cue) <= cuePriority(cue_)) {", "an equal cue can't restart"),
