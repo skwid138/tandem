@@ -24,6 +24,9 @@ ADVENTURE_MAX_COUNT = 512
 ROLE_MAX_COUNT = 1536
 WALKTHROUGH_MAX_COUNT = 8192
 TITLE_LIMIT = 38
+# The engine's rule for adventure ids, [a-z][a-z0-9_]{0,31}: the id names the save directory and
+# the library keeps every adventure's id in memory.
+ADVENTURE_ID_LIMIT = 32
 ROLE_NAME_LIMIT = 30
 ROLE_DESCRIPTION_LIMIT = 160
 
@@ -105,7 +108,13 @@ def _check_header(adventure: dict[str, Any], reader: Reader, is_repo_example: bo
         )
     ident = reader.string(adventure, "id", "", required=True, displayed=False)
     if ident is not None:
-        reader.identifier(ident, "id", "The adventure id")
+        if reader.identifier(ident, "id", "The adventure id") and len(ident) > ADVENTURE_ID_LIMIT:
+            reader.error(
+                "id-too-long",
+                "id",
+                f"The adventure id is {len(ident)} characters long, but the limit is "
+                f"{ADVENTURE_ID_LIMIT}: the id names the adventure's save directory. Shorten it.",
+            )
         if ident == EXAMPLE_ID and not is_repo_example:
             reader.warn(
                 "adventure-id-example",

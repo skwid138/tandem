@@ -188,6 +188,21 @@ def test_path_too_long_for_the_os_is_still_a_finding(
     ]
 
 
+def test_adventure_id_is_at_most_32_characters(tmp_path: Path) -> None:
+    # The engine's rule, [a-z][a-z0-9_]{0,31}: the id names the save directory and is kept in
+    # the library's memory.
+    longest = "a" + "b" * 31
+    assert findings_for(_mk(tmp_path, "ok"), adventure=('id = "demo"', f'id = "{longest}"')) == []
+    findings = findings_for(_mk(tmp_path, "over"), adventure=('id = "demo"', f'id = "{longest}c"'))
+    assert [(f.severity, f.code, f.location) for f in findings] == [("error", "id-too-long", "id")]
+    assert "32" in findings[0].message
+
+
+def test_malformed_long_adventure_id_reports_the_form_only(tmp_path: Path) -> None:
+    findings = findings_for(tmp_path, adventure=('id = "demo"', f'id = "{"A" * 40}"'))
+    assert [(f.code, f.location) for f in findings] == [("id-invalid", "id")]
+
+
 def test_example_id_elsewhere_warns(tmp_path: Path) -> None:
     root = _mk(tmp_path, "copy")
     for f in EXAMPLE.glob("*.toml"):

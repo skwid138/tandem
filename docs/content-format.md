@@ -26,7 +26,7 @@ Version 1 is deliberately small: text, choices, typed answers, flags and an inve
 
 ```toml
 format = 1                 # required: this document's version
-id = "example"             # required: identifier, used for the save directory
+id = "example"             # required: identifier of at most 32 characters, used for the save directory
 title = "The Two Keys"     # required, at most 38 characters: shown on the title screen
 text_speed = 60            # optional: typewriter reveal in characters per second; 0 = instant (default 60)
 
@@ -201,7 +201,7 @@ Real content uses about 30 per KB, so a 24 KB role file stays well under its bud
 
 **TOML version.** Write TOML 1.0. The engine's parser also accepts TOML 1.1 syntax, but the validator reads 1.0 only, so 1.1-only syntax (for example, newlines inside inline tables) fails validation.
 
-**Adventure ids:** saves are kept per adventure `id`. So two adventures with the same `id` share saves and overwrite each other's progress. Give every adventure its own `id`; the validator warns about the example's `id` used anywhere else.
+**Adventure ids:** an adventure `id` is an identifier of at most 32 characters (`[a-z][a-z0-9_]{0,31}`), because it names the adventure's save directory. Saves are kept per adventure `id`. So two adventures with the same `id` share saves and overwrite each other's progress. Give every adventure its own `id`; the validator warns about the example's `id` used anywhere else.
 
 ### TOML pitfalls
 
