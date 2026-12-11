@@ -628,6 +628,30 @@ TEST_CASE("a failed save is shown in the footer until a save succeeds") {
   CHECK(g.screenText().find("Saving failed") == std::string::npos);
 }
 
+TEST_CASE("a failed save shows on the action's message at once, as its Problem cue sounds") {
+  MemoryStorage content = miniContent(withSpeed(10));  // the message is revealed
+  MemoryStorage card;
+  FaultyStorage saves(card);
+  saves.failAllWrites = true;
+  Game g(content, saves, Game::Options{"mini", "solo"});
+  g.tick(1000000);
+  press(g, Key::Enter);
+  type(g, "1");  // Take the lamp: "You take the lamp."
+  REQUIRE(g.snapshot().screen == "message");
+  CHECK(g.screenText().find("Saving failed! Progress may be lost.") != std::string::npos);  // mid-reveal
+  Framebuffer frame;
+  g.render(frame);
+  CHECK(countColor(frame, 0, detail::kFooterTop, 240, 135, palette::kWarning) > 50);
+  g.tick(1000000);
+  CHECK(bodyRow(g, 0) == "You take the lamp.");
+  CHECK(g.screenText().find("Saving failed! Progress may be lost.") != std::string::npos);
+  // Until a save succeeds, the warning stays, on messages too.
+  saves.failAllWrites = false;
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");
+  CHECK(g.screenText().find("Saving failed") == std::string::npos);
+}
+
 TEST_CASE("each role keeps its own slots") {
   MemoryStorage content = exampleContent();
   MemoryStorage saves;

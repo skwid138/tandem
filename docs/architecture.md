@@ -78,7 +78,7 @@ The layout is a title bar, 11 body rows of 39 columns (X.org misc-fixed 6×10), 
 | Scene | title bar; scene text and details, revealed by the typewriter and scrollable; a footer with key hints |
 | Actions | the visible actions, numbered; pick one with its number or move and confirm |
 | Prompt | the prompt text and a one-line input; Enter tries the answer. Enter on an empty answer goes back, like Escape: on the Cardputer the bare `` ` `` types here, so this is the way out any keyboard has |
-| Message | the result text of an action; any key continues |
+| Message | the result text of an action; any key continues. If the action's save failed, the footer says so at once |
 | Inventory | items carried and their descriptions |
 | Ending | the ending scene; the role's story is over |
 | Error | what failed to load and where; Enter tries again (refreshing the storage first), and a failed attempt says how many have failed. When the saves can't be read, or in the library, Escape opens the menu (Continue; Restart this role for the saves; Choose another adventure in the library) |

@@ -1103,12 +1103,16 @@ struct Game::Impl {
 
   const char* footerText(bool& warning) const {
     warning = false;
-    if (revealing) {
-      return hints::kRevealing;
-    }
-    if (saveFailed && (screen == ScreenId::Scene || screen == ScreenId::Actions || screen == ScreenId::Ending)) {
+    // A failed save shows at once, before a reveal's hint and on the
+    // action's own message, as its Problem cue sounds; and until a save
+    // succeeds.
+    if (saveFailed && (screen == ScreenId::Scene || screen == ScreenId::Actions || screen == ScreenId::Ending ||
+                       screen == ScreenId::Message)) {
       warning = true;
       return hints::kSaveFailed;
+    }
+    if (revealing) {
+      return hints::kRevealing;
     }
     switch (screen) {
       case ScreenId::Library:
