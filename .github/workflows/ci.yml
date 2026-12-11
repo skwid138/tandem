@@ -15,10 +15,14 @@ on:
 permissions:
   contents: read
 
+# One group per pull request, so a newer push cancels its older run. Any
+# other run (a push to main) gets a group of its own (run_id): GitHub keeps at
+# most one pending run per group and cancels the one it replaces, so a shared
+# main group could drop runs. `queue: max` would avoid that, but it can't be
+# combined with cancel-in-progress and actionlint 1.7.12 doesn't know it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  # Supersede a pull request's older runs; let every push to main finish.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -107,16 +111,19 @@ jobs:
           TITLE: "CTest: ${{ matrix.name }}"
         run: >-
           python3 -I .github/scripts/junit_gate.py build/ctest-junit.xml --title "$TITLE"
-          --require tandem_engine_tests
+          --doctest tandem_engine_tests
           --require tandem_engine_fuzz_smoke
           --require tandem_font_table_up_to_date
-          --require tandem_host_tests
-          --require tandem_headless_tests
+          --doctest tandem_host_tests
+          --doctest tandem_headless_tests
           --require tandem_headless_walkthrough_example
-          --require tandem_sim_tests
-          --require tandem_sim_sdl_tests
+          --require tandem_headless_walkthrough_lighthouse
+          --require tandem_cues_writes_files
+          --doctest tandem_sim_tests
+          --doctest tandem_sim_sdl_tests
           --require tandem_sim_smoke_two_views
           --require validate_example_content
+          --require validate_lighthouse_content
           --note "firmware host tests: the 'firmware host tests' job"
           --note "validator's own pytest, ruff and mypy: the 'content validator' jobs"
 
@@ -150,24 +157,27 @@ jobs:
         run: cmake --build build-san --parallel 4
       - name: Test
         id: ctest
-        # The content validator is Python: excluded by name, so this job never
-        # depends on whether uv happens to be on the runner.
+        # The content validation tests (validate_*) run the Python validator:
+        # excluded by name, so this job never depends on whether uv happens to
+        # be on the runner.
         run: >-
           ctest --test-dir build-san --output-on-failure --no-tests=error
           --test-output-size-passed 1048576 --test-output-size-failed 1048576
-          --output-junit ctest-junit.xml --exclude-regex '^validate_example_content$'
+          --output-junit ctest-junit.xml --exclude-regex '^validate_'
       - name: Report the tests (fails on any skipped or missing test)
         if: ${{ !cancelled() && steps.ctest.outcome != 'skipped' }}
         run: >-
           python3 -I .github/scripts/junit_gate.py build-san/ctest-junit.xml
           --title "CTest under ASan and UBSan: Linux, Clang"
-          --require tandem_engine_tests
+          --doctest tandem_engine_tests
           --require tandem_engine_fuzz_smoke
-          --require tandem_host_tests
-          --require tandem_headless_tests
+          --doctest tandem_host_tests
+          --doctest tandem_headless_tests
           --require tandem_headless_walkthrough_example
+          --require tandem_headless_walkthrough_lighthouse
+          --require tandem_cues_writes_files
           --note "desktop simulator: not built (SDL leak noise); the 'build and test' jobs run it"
-          --note "validate_example_content: excluded (Python); the 'build and test' jobs run it"
+          --note "validate_*: the content validation tests are excluded (Python); the 'build and test' jobs run them"
 
   firmware-host:
     name: firmware host tests (Linux, GCC)
@@ -201,24 +211,47 @@ jobs:
         run: >-
           python3 -I .github/scripts/junit_gate.py build-fw-tests/ctest-junit.xml
           --title "Firmware host tests: Linux, GCC"
-          --require tandem_firmware_host_tests
+          --doctest tandem_firmware_host_tests
           --note "the firmware image itself: the separate 'firmware' workflow (PlatformIO)"
-      # The post-build image check and link-map audit, on synthetic images.
-      - name: Image check tests
+      # The firmware's Python tools on synthetic input, every
+      # scripts/test_*.py: the post-build image check and link-map audit, the
+      # wrong-device gate that runs before every flash write (against a fake
+      # esptool), and the serial status summary. Each must end in a plain
+      # "OK" after running at least one test: "OK (skipped=...)", expected
+      # failures or "NO TESTS RAN" fail the job.
+      - name: Firmware script tests
         run: |
-          log="$RUNNER_TEMP/image-check-tests.log"
-          python3 -I firmware/cardputer/scripts/test_image_check.py 2>&1 | tee "$log"
-          ran=$(grep -E '^Ran [0-9]+ tests? in' "$log" || true)
-          if [ -z "$ran" ] || grep -Eq '^(OK|FAILED) \(.*skipped=' "$log"; then
-            echo "::error title=Image check tests::a test was skipped, or the run was not reported"
-            exit 1
-          fi
           {
-            echo "### Image check tests"
-            echo
-            echo "${ran}: all passed, none skipped (unittest)."
+            echo "### Firmware script tests (unittest)"
             echo
           } >>"$GITHUB_STEP_SUMMARY"
+          failed=""
+          found=0
+          for test in firmware/cardputer/scripts/test_*.py; do
+            [ -f "$test" ] || continue
+            found=$((found + 1))
+            name=$(basename "$test")
+            log="$RUNNER_TEMP/$name.log"
+            echo "::group::$name"
+            rc=0
+            python3 -I "$test" >"$log" 2>&1 || rc=$?
+            cat "$log"
+            echo "::endgroup::"
+            ran=$(grep -E '^Ran [0-9]+ tests? in' "$log" | tail -n 1 || true)
+            last=$(grep -v '^[[:space:]]*$' "$log" | tail -n 1 || true)
+            if [ "$rc" -ne 0 ] || [ -z "$ran" ] || [ "${ran#Ran 0 }" != "$ran" ] || [ "$last" != OK ]; then
+              echo "::error title=Firmware script tests::$name: exit $rc, '${ran:-no Ran line}', last line '$last'"
+              echo "- \`$name\`: **failed, skipped or not run** (exit $rc; ${ran:-no tests reported}; last line: $last)" >>"$GITHUB_STEP_SUMMARY"
+              failed="$failed $name"
+            else
+              echo "- \`$name\`: ${ran% in *}, all passed, none skipped" >>"$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          if [ "$found" -eq 0 ]; then
+            echo "::error title=Firmware script tests::no firmware/cardputer/scripts/test_*.py found"
+            exit 1
+          fi
+          [ -z "$failed" ]
 
   validator:
     name: content validator (Python ${{ matrix.python }})

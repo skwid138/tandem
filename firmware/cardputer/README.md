@@ -46,7 +46,7 @@ One-time setup of PlatformIO Core 6.2.0:
 
 ```sh
 uv venv --python 3.13.18 .cache/pio-venv
-uv pip install --python .cache/pio-venv/bin/python 'platformio==6.2.0'
+uv pip install --python .cache/pio-venv/bin/python --require-hashes -r firmware/cardputer/requirements-pio.txt
 ```
 
 Build both environments:

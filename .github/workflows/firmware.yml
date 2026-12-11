@@ -33,9 +33,12 @@ on:
 permissions:
   contents: read
 
+# One group per pull request, so a newer push cancels its older run; any other
+# run (a push to main, a manual dispatch) gets a group of its own and is never
+# cancelled or replaced while it waits (see ci.yml).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 defaults:
   run:
@@ -43,8 +46,9 @@ defaults:
 
 env:
   UV_VERSION: "0.13.10"
-  # PlatformIO Core and the Python it runs on, as in firmware/cardputer/README.md.
-  PIO_VERSION: "6.2.0"
+  # The Python PlatformIO Core runs on, as in firmware/cardputer/README.md.
+  # PlatformIO Core 6.2.0 and its dependencies are locked with hashes in
+  # firmware/cardputer/requirements-pio.txt.
   PIO_PYTHON: "3.13.18"
   PLATFORMIO_SETTING_ENABLE_TELEMETRY: "no"
   PLATFORMIO_DISABLE_PROGRESSBAR: "true"
@@ -69,17 +73,20 @@ jobs:
           # The PlatformIO packages are cached below; the venv is rebuilt.
           enable-cache: false
 
+      # Every package is checked against the lock's SHA-256 (--require-hashes),
+      # because what PlatformIO installs next feeds the package cache that
+      # main's runs share.
       - name: Install PlatformIO Core
         run: |
           uv venv --python "$PIO_PYTHON" .cache/pio-venv
-          uv pip install --python .cache/pio-venv/bin/python "platformio==$PIO_VERSION"
+          uv pip install --python .cache/pio-venv/bin/python --require-hashes -r firmware/cardputer/requirements-pio.txt
           uv pip freeze --python .cache/pio-venv/bin/python
           .cache/pio-venv/bin/pio --version
 
       # The pinned platform, toolchain and framework packages (about 1.2 GB
-      # to download for Linux), keyed on every pin in platformio.ini. Not
-      # PlatformIO's own download cache (.cache/platformio/.cache), which would
-      # store every archive a second time.
+      # to download for Linux), keyed on every pin in platformio.ini and the
+      # PlatformIO Core lock. Not PlatformIO's own download cache
+      # (.cache/platformio/.cache), which would store every archive twice.
       - name: Restore the PlatformIO packages
         id: restore
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -87,7 +94,7 @@ jobs:
           path: |
             .cache/platformio/packages
             .cache/platformio/platforms
-          key: platformio-${{ runner.os }}-${{ runner.arch }}-pio${{ env.PIO_VERSION }}-${{ hashFiles('firmware/cardputer/platformio.ini') }}
+          key: platformio-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('firmware/cardputer/platformio.ini', 'firmware/cardputer/requirements-pio.txt') }}
 
       - name: Install the pinned platform, packages and libraries
         working-directory: firmware/cardputer

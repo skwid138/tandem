@@ -16,10 +16,10 @@ These are the exact names GitHub shows, for use as required status checks:
 
 | Check | Job | Runs |
 |---|---|---|
-| `build and test (Linux, GCC)` | `ci.yml` `desktop` | CMake build of everything with GCC 15 on Ubuntu 26.04 and SDL2 2.32 from apt; all CTest tests, including the walkthroughs, the simulator under SDL's dummy video driver, the font table check and the content validation of `content/example` |
+| `build and test (Linux, GCC)` | `ci.yml` `desktop` | CMake build of everything with GCC 15 on Ubuntu 26.04 and SDL2 2.32 from apt; all CTest tests, including the walkthroughs, the simulator under SDL's dummy video driver, the font table check and the content validation of the reference adventures (`content/example`, `content/lighthouse`) |
 | `build and test (macOS, Apple clang)` | `ci.yml` `desktop` | the same on macOS 26 with Apple clang and Homebrew's `sdl2-compat` |
 | `sanitizers (Linux, Clang, ASan and UBSan)` | `ci.yml` `sanitizers` | engine, host and headless runner tests built with AddressSanitizer (leak detection on) and UndefinedBehaviorSanitizer, every finding fatal; Clang 21, the image's default `clang++` |
-| `firmware host tests (Linux, GCC)` | `ci.yml` `firmware-host` | `firmware/cardputer/host-tests` (CTest) and the image check's tests (`scripts/test_image_check.py`) |
+| `firmware host tests (Linux, GCC)` | `ci.yml` `firmware-host` | `firmware/cardputer/host-tests` (CTest), and every `firmware/cardputer/scripts/test_*.py`: the image check, the wrong-device gate that runs before flash writes (against a fake esptool) and the status summary. Each must end in a plain `OK`; a skip, an expected failure or no tests fails the job |
 | `content validator (Python 3.12)` | `ci.yml` `validator` | in `tools/validate`: `uv sync --locked`, ruff, ruff format, mypy, pytest, and the validator on `content/example` |
 | `content validator (Python 3.13)` | `ci.yml` `validator` | the same on 3.13 |
 | `content validator (Python 3.14)` | `ci.yml` `validator` | the same on 3.14 |
@@ -35,12 +35,13 @@ CTest exits 0 when a test is skipped or disabled, and when an optional test was 
 
 - fails on any failed, skipped, disabled or not-run test, including a doctest case skipped inside a test that CTest counts as passed;
 - fails when a test the job lists with `--require` is missing from the report, which is how a test that was silently not registered is caught;
+- reads doctest's summary line and fails closed on one it can't read in full (doctest's `--no-skipped-summary` drops the skipped count) or on a run with no test case; a test listed with `--doctest` must also show that summary, because doctest's `--minimal` prints nothing when everything passes;
 - fails closed on anything it doesn't recognise: an unknown status, counts that disagree with the listed tests, an empty or unreadable report;
 - writes every test it saw, and what the job leaves to another job on purpose (`--note`), to the job's summary page.
 
-Its tests (`.github/scripts/test_junit_gate.py`) include an end-to-end run against a real CTest; CI sets `REQUIRE_CMAKE=1` so that test can never skip there. A targeted mutation check (each guarded condition broken in a scratch copy, 2026-12-10) found two conditions no test covered; tests were added, and all 15 mutants now fail the suite.
+Its tests (`.github/scripts/test_junit_gate.py`) include an end-to-end run against a real CTest; CI sets `REQUIRE_CMAKE=1` so that test can never skip there. A targeted mutation check (each guarded condition broken in a scratch copy, 2026-12-10) first found two conditions no test covered; tests were added. After the doctest checks were added, all 22 mutants fail the suite.
 
-The required test names are listed in `ci.yml`. Renaming or removing one of those tests means updating `ci.yml` in the same change.
+The required test names (`--require`, `--doctest`) are listed in `ci.yml`. Renaming or removing one of those tests means updating `ci.yml` in the same change. A new test needs no change: it is gated as soon as it is registered, and so is a new `firmware/cardputer/scripts/test_*.py`.
 
 ## Running the checks locally
 
@@ -66,7 +67,7 @@ Apple clang supports ASan and UBSan too (leak detection is a Linux feature):
 ```sh
 cmake -S . -B build-san -DTANDEM_BUILD_SIMULATOR=OFF -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
 cmake --build build-san -j
-ctest --test-dir build-san --output-on-failure --exclude-regex '^validate_example_content$'
+ctest --test-dir build-san --output-on-failure --exclude-regex '^validate_'
 ```
 
 ### Firmware host tests
@@ -76,6 +77,8 @@ cmake -S firmware/cardputer/host-tests -B build-fw-tests
 cmake --build build-fw-tests -j
 ctest --test-dir build-fw-tests --output-on-failure
 python3 -I firmware/cardputer/scripts/test_image_check.py
+python3 -I firmware/cardputer/scripts/test_device_gate.py
+python3 -I firmware/cardputer/scripts/test_status_summary.py
 ```
 
 ### Content validator
@@ -105,8 +108,8 @@ actionlint picks up `.github/actionlint.yaml`, which only silences its unknown-l
 - `permissions: contents: read` at the top of every workflow; no job asks for more. The repository's default token is read-only as well.
 - Every action is pinned to a full commit SHA, with its version in a comment, and Dependabot proposes updates weekly ([`.github/dependabot.yml`](../.github/dependabot.yml): GitHub Actions and the validator's `uv.lock`).
 - `actions/checkout` runs with `persist-credentials: false`. No workflow uses a secret, publishes anything, or uploads an artifact.
-- Downloads are checked: uv against setup-uv's bundled SHA-256 (`require-checksums: true`), actionlint against its release checksum. The PlatformIO registry checks its own packages; PlatformIO Core itself is pinned by version on PyPI.
-- Superseded runs of a pull request are cancelled (`concurrency`); runs on `main` always finish.
+- Downloads are checked: uv against setup-uv's bundled SHA-256 (`require-checksums: true`), actionlint against its release checksum, and PlatformIO Core with its Python dependencies against the hashes in [`firmware/cardputer/requirements-pio.txt`](../firmware/cardputer/requirements-pio.txt) (`--require-hashes`), since what it installs feeds the package cache that `main`'s runs share. The PlatformIO registry checks its own packages.
+- A new push to a pull request cancels that pull request's older run. Every other run (each push to `main`, each manual dispatch) gets a concurrency group of its own (`github.run_id`), so it is never cancelled. A shared group for `main` would not do: GitHub keeps at most one pending run per group and cancels the one it replaces, and `queue: max`, which lifts that, can't be combined with `cancel-in-progress` and isn't known to actionlint 1.7.12 [V: [workflow syntax, `concurrency`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency), 2026-12-10].
 - Runner images are pinned by label (`ubuntu-26.04`, `macos-26`), so a move of `ubuntu-latest` can't silently change the compiler. Moving to a new image is a deliberate edit. Labels and compilers: [actions/runner-images](https://github.com/actions/runner-images#available-images) README and `images/ubuntu/toolsets/toolset-2604.json` (GCC 15.2 as `g++`, Clang 21 as `clang++`) at commit `1937559d`, 2026-12-10 [V]; Ubuntu 26.04's `libsdl2-dev` is SDL 2.32.10 [V: packages.ubuntu.com, 2026-12-10].
 
 ## Firmware in CI
@@ -127,6 +130,7 @@ Cost and size:
 
 Reproducibility:
 
+- PlatformIO Core 6.2.0 and its 22 dependencies are locked with hashes in `firmware/cardputer/requirements-pio.txt`, resolved for every platform from `requirements-pio.in` as of 2026-12-10T18:00Z, which reproduces the venv the recorded firmware builds used, package for package. Dependabot doesn't watch this lock: PlatformIO is pinned on purpose, together with the research notes. Refresh it by hand, with the command at the top of the file and a new `--exclude-newer` date, when PlatformIO is upgraded or one of its dependencies has a security fix.
 - `scripts/reproducible.py` sets `SOURCE_DATE_EPOCH` to the commit time and maps build paths, and the version string `X.Y.Z+g<commit>` is part of the image. The workflow builds the `cardputer` image twice from clean on the same runner and fails unless the two are byte-identical. It also fails on a `.dirty` version.
 - A CI digest is **not** expected to match the digests recorded on the development Mac: a pull request builds GitHub's merge commit, so the version string differs, and toolchain packages for other hosts embed their own paths [S: the maintainer's cardputer-lab `research/meshcore-builds/README.md`]. CI therefore checks rebuild stability on Linux, not equality with the Mac.
 
