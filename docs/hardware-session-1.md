@@ -131,7 +131,7 @@ PlatformIO's monitor keeps the port open, takes it exclusively, sets DTR and RTS
 
    **Expect:** no other lines, then `lsof exit 1`. A listed process holds the port: quit it first.
 
-The monitor reconnects only where the device is power-cycled without download mode: stages 5 to 8 and the later stages. Stage 10's uses `--no-reconnect`. Either way, quit it before download mode.
+The monitor reconnects only where the device is power-cycled without download mode: stages 5 to 9 and the later stages. Stage 10's uses `--no-reconnect`. Either way, quit it before download mode.
 
 ### Session setup (every Terminal window)
 
@@ -191,7 +191,7 @@ python3 -I -c 'import sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() a
 | 6 | SD access and content loading | the game creates `/tandem/saves/...` | **yes** |
 | 7 | Keyboard | saves, as play does | with 6 |
 | 8 | Save and load across a power cycle | saves | with 6 |
-| 9 | Memory, stack and frame timing | nothing | — (reads logs) |
+| 9 | Memory, stack and frame timing | saves, as play does (a fourth power-up and two minutes of play, then the logs) | with 6 |
 | 10 | Diagnostics build (optional) | **the device's flash**, then `/tandem/saves/_diag/` | **yes**, per write |
 | 11 | Close: status register and evidence | nothing (reads in download mode) | **yes**: opens the serial port |
 
@@ -393,7 +393,7 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
 
    - It logs to `$EV/logs/device-monitor-<date>-<time>.log` and reconnects when the device restarts [V PlatformIO 6.2.0 `device/monitor`]. The port is usually the same as in download mode [I]; if not, `ls /dev | grep cu.usbmodem`. Quit with Ctrl+C. Each new monitor run starts a new log file; stage 9 reads them all.
    - `--dtr 0 --rts 0` doesn't leave the lines alone: it drives both inactive when the monitor opens the port. Whether that, or opening the port at all, resets the chip on this controller is [?][HW]. A reset there only restarts the game, and the next status line's `reset=` says why.
-   - This monitor reconnects, so it follows the planned power-ups of stages 5 to 8. Quit it before any download-mode step ([above](#before-every-download-mode-step)).
+   - This monitor reconnects, so it follows the planned power-ups of stages 5, 6, 8 and 9. Quit it before any download-mode step ([above](#before-every-download-mode-step)).
 
 3. Press **Enter** in the monitor. Lines printed before the monitor opened are lost, so any input from the host repeats the `boot` line, then adds a current `ask` line ([format](../firmware/cardputer/README.md#status-lines)).
 
@@ -401,7 +401,7 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
 - **Expect, on serial:** `[tandem] status v=1 ev=boot ...` with `flash_refused=0 formats_refused=0`, a `boot=` id and `reset=poweron` (or `usb`), then `ev=ask`. Record `heap_total`, `heap_free`, `heap_largest` from the `boot` line.
 - **Failure:** a blank, white or garbled screen; wrong orientation or colours; a reboot loop (repeated `ev=boot` lines whose `up_ms` restarts near zero); `flash_refused` or `formats_refused` above 0. Then stop, keep the log and a photo, and use [Recovery](#recovery-path).
 
-### Stage 6: SD access and content loading — **Approval** (covers stages 6–8)
+### Stage 6: SD access and content loading — **Approval** (covers stages 6–9)
 
 1. Unplug USB. Insert the card. Connect USB. Keep the monitor running: it reconnects. Press Enter in it once the screen shows.
 2. **Expect:** within a couple of seconds, the library with one entry, "The Two Keys" (the firmware lists every adventure on the card, #2). Choose it (`1` or Enter): the title screen. On serial, `ev=boot` (a new `boot=` id, `reset=poweron`) then `ev=start` (the library scanned). Record `heap_free` and `heap_largest` of `start`.
@@ -425,7 +425,7 @@ On the game's screens (the mapping table is in [docs/keyboard.md](keyboard.md); 
 1. Play a few actions into the role. Photograph the scene. Each action that saves gives an `ev=slow` line if it took 20 ms or more.
 2. Unplug USB. Wait 5 s. Connect USB. Press Enter in the monitor once the screen shows: it replays the boot line for stage 9's evidence.
 3. **Expect:** the title screen, then the same role resumes where it was (choose the role again if the title asks).
-4. On the Mac, with the card, list what the game wrote, and compare the whole card with stage 4's manifest:
+4. Unplug USB (the third power-up's run ends here; the monitor keeps waiting). Take the card out and put it into the Mac's card reader. List what the game wrote, and compare the whole card with stage 4's manifest:
 
    ```sh
    CARD=/Volumes/TANDEM
@@ -446,17 +446,19 @@ On the game's screens (the mapping table is in [docs/keyboard.md](keyboard.md); 
 
 ### Stage 9: memory, stack and frame timing (from the logs)
 
-Play on for at least two minutes with text appearing (the typewriter), without a power cycle, so that at least 12 `ev=play` lines are logged from one run (one every 10 s while playing; play a little longer to be safe). Then, in the second window, quit the monitor (Ctrl+C) and judge every log of the session as session 1's evidence:
+1. USB unplugged, put the card back into the device. Connect USB: the fourth power-up. Press Enter in the monitor once the screen shows (it replays the boot line), choose the adventure and the role you played: it resumes again.
+2. Play on for at least two minutes with text appearing (the typewriter), without a power cycle, so that at least 12 `ev=play` lines are logged from this run (one every 10 s while playing; play a little longer to be safe).
+3. In the second window, quit the monitor (Ctrl+C), and judge every log of the session as session 1's evidence. Run this before stage 10: the diagnostics build logs to the same folder, and its software reset (`sw`) is not a session 1 power-up.
 
-```sh
-python3 -I "$FW/scripts/status_summary.py" --session 1 "$EV"/logs/device-monitor-*.log > "$EV/status-summary.json"
-echo "exit $?"
-cat "$EV/status-summary.json"
-```
+   ```sh
+   python3 -I "$FW/scripts/status_summary.py" --session 1 "$EV"/logs/device-monitor-*.log > "$EV/status-summary.json"
+   echo "exit $?"
+   cat "$EV/status-summary.json"
+   ```
 
-- **Expect:** `status_summary: session 1: complete`, `exit 0`, no `problems`. `evidence` shows what the logs hold, and session 1 needs all of it: `boots_with_reset` at least 3 (the power-ups in stages 5, 6 and 8, by distinct `boot=` id), `starts` and `slow_lines` at least 1 (stage 6), `play_lines_most_in_one_boot` at least 12 and `play_frames` above 0 (this stage), `dropped` 0. `boots` counts every start, one more for each extra power cycle; `boot_resets` lists each with its reason, `poweron` (or `usb`) for all of these.
-- **`session 1: problems`, `exit 1`:** a fault, named in `problems`: a crash, watchdog, brownout or unknown reset (from `reset=`, or a `[tandem] last reset` line), refused writes, a low stack, a `.dirty` build, a status line that didn't parse. Stop and report it with the log lines; don't go on to stage 10.
-- **`session 1: incomplete`, `exit 1`:** no fault was found, but `session.missing` names evidence the logs don't hold. Too few play lines, no frames or no slow line: start the monitor again (stage 5's block), play on (choosing a role again gives a slow line), quit it and run this block again; the summary only reads the logs. Fewer than 3 boots, or no start line: that stage's lines were lost (usually no Enter after a power-up) and can't be recovered. `dropped` above 0: lines the firmware couldn't send while nothing read the port are missing. Either way, record which evidence is partial in the report. The session may go on to stages 10 and 11.
+- **Expect:** `status_summary: session 1: complete`, `exit 0`, no `problems`. `session.boots` lists every boot id the logs show, from any line (so also a boot whose boot line was lost), with its reason: four of them, the power-ups of stages 5, 6, 8 and 9, each `poweron` (or `usb`), and one more for each extra power cycle. `evidence` shows what session 1 needs: `boots_with_reset` at least 4, `boot_lines` and `starts` and `slow_lines` at least 1 (stages 5 and 6), `play_by_boot` with one boot of at least 12 `lines` and `frames` above 0 (this stage), `dropped` 0. A line repeated exactly (an ask's replay, or a log read twice) counts once; `repeated_lines` says how many.
+- **`session 1: problems`, `exit 1`:** a fault, named in `problems`: a crash, watchdog, brownout or unknown reset (from `reset=`, or a `[tandem] last reset` line), any other reset that isn't `poweron` or `usb` (`sw`, `ext`, `deepsleep`, `jtag`, `sdio`: the game build never restarts itself, and the diagnostics build comes later), refused writes, a low stack, a `.dirty` build, a status line that didn't parse. Stop and report it with the log lines; don't go on to stage 10.
+- **`session 1: incomplete`, `exit 1`:** no fault was found, but `session.missing` names evidence the logs don't hold. Too few play lines in one run, no frames in that run, or no slow line: start the monitor again (stage 5's block), play on (choosing a role again gives a slow line), quit it and run this block again; the summary only reads the logs. Fewer than 4 boots, or no boot or start line: that stage's lines were lost (usually no Enter after a power-up) and can't be recovered. `dropped` above 0: lines the firmware couldn't send while nothing read the port are missing. Either way, record which evidence is partial in the report. The session may go on to stages 10 and 11.
 - Without `--session 1` the summary only reports problems, and exits 0 on partial logs.
 - **Record:** the summary's `boot`, `start`, `play` and `slow` figures, and `heap_min_lowest` and `stack_free_min_lowest`. See [Reading the status lines](#reading-the-status-lines) for what they mean and the thresholds.
 
