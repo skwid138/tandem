@@ -86,6 +86,8 @@ Two independent reviews of the firmware at `3ac50f8`; branch `fix/firmware-revie
 
 ## Sizes
 
+**Update after review round 4 (2026-12-11):** the game image is 723,472 B and now takes a 0xC0000 slot: it grew past 720,896 B, the 0xB0000 boundary, by 2,576 B. The diagnostics build is 730,368 B, still in 0xC0000. Both fit the 0x200000 budget with 1.25 MiB to spare. The static stack bound is unchanged (13,408 B game, 13,888 B diagnostics), because the worst path is still the retry into a library rescan, not a save. These sizes are from builds of the integration branch after review round 4 ([record](../reviews/2026-12-11-round-4.md)). The table below is the round-3 record.
+
 Commit `c5a8abb` (branch `fix/5-review-3`: `integration/round-2` at `2bfbdee`, which has the engine's #1 to #4 and the firmware's retry and library, plus review 3's fixes), version `0.1.0+gc5a8abb`. The commits after it change only the stack tool and documents. "Image" is `firmware.bin`, what Launcher installs. "Slot" is the image rounded up to 64 KiB. "Static RAM" is `.dram0.data + .dram0.bss`. IRAM code is 67,072 B [V, measured].
 
 | Environment | Image (B) | Slot | Static RAM (B) | `.flash.text` / `.flash.rodata` (B) |
