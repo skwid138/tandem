@@ -151,8 +151,8 @@ Nine, in `engine/include/tandem/cue.hpp`: `Reveal`, `Keystroke`, `Move`, `Select
 
 - `Reveal`: in `tick()`, when the typewriter shows more text, at most once per 50 ms of *reveal* time (`RevealPacer`). The rate is the same at any tick rate, so a test sees exactly what a device would. The key that completes a reveal makes no cue: it "does nothing else".
 - `Accepted` and `Rejected`: where `submitAnswer()` judges an answer. Enter on an empty line makes none.
-- Everything else comes from what a key visibly changed (`cuesForKey`), comparing a few fields before and after the key: screen, menu confirmation, scene, selection, scroll, input length, error and save-failed flags.
-  - `Problem` when the error screen appears or a save newly fails.
+- Everything else comes from what a key visibly changed (`cuesForKey`), comparing a few fields before and after the key: screen, menu confirmation, scene, selection, scroll, input length, how many errors have been shown, and the save-failed flag.
+  - `Problem` when an error is shown or a save newly fails. An error is shown when a load fails, when Enter on the error screen retries and fails again (each failed attempt), and when a restart out of unreadable saves can't be written. Going back to an error already shown, from its menu, is navigation (`Back`, or `Select` for Continue). A successful retry is the ordinary screen change (`Select`), and so is the confirmed restart that starts the role over.
   - `Ending` when an ending screen appears because an action got there: the scene changed with this key, or the key left the message of an action that moved. Returning to an ending from the menu or the inventory, coming back after a refused restart, or choosing a role whose story is over is ordinary navigation.
   - Then, only if the key queued nothing so far, at most one of: `Select` or `Back` (by the key's command) when the screen or the menu's confirmation changed; `Keystroke` when the prompt's input changed; `Move` when the selection or scroll moved. A key that changes nothing, such as Down on the last entry, is silent.
 - Starting or reloading a game makes no cue.
@@ -274,7 +274,7 @@ Nine, in `engine/include/tandem/cue.hpp`: `Reveal`, `Keystroke`, `Move`, `Select
 | `tandem-cues`, WAV writer | `platform/headless/cue_audition.{hpp,cpp}`, `cues_main.cpp`; `platform/host/wav_writer.{hpp,cpp}` | `test_cue_audition.cpp`, `test_wav_writer.cpp`, `tandem_cues_*` |
 | Simulator sound | `platform/desktop/sound_output.{hpp,cpp}`, small changes to the simulator, options and key mapping | `test_sound_output.cpp`, `test_simulator_sound.cpp`, `tandem_sim_smoke_sound` |
 
-**Mutation check.** `python3 -I engine/tests/cue_mutation_check.py <scratch-dir>` breaks 38 predicates, one at a time, in a clean export of HEAD, using `mutation_check.py`'s runner. They cover the ring, the pacing, `cuesForKey`, what `game.cpp` feeds it, and the voice's priority, fades, Off and noise seed. At `27029bf`, 35 are killed and 3 are equivalent [V]; the script says why:
+**Mutation check.** `python3 -I engine/tests/cue_mutation_check.py <scratch-dir>` breaks 39 predicates, one at a time, in a clean export of HEAD, using `mutation_check.py`'s runner. They cover the ring, the pacing, `cuesForKey`, what `game.cpp` feeds it, and the voice's priority, fades, Off and noise seed. At `1f9067a` (rebased on the error-screen retry, #1), 36 are killed and 3 are equivalent, and every mutant builds [V]; the script says why:
 
 - `K5`: an ending screen's scene can't change.
 - `G2`: a key that completes a reveal changes nothing visible.
@@ -284,7 +284,7 @@ Nine, in `engine/include/tandem/cue.hpp`: `Reveal`, `Keystroke`, `Move`, `Select
 
 - **Firmware backend:** the [proposed firmware backend](#proposed-firmware-backend): the minimal ES8311 and `i2s_std` driver with a task on core 0 rendering `CueVoice` into the DMA ring.
   - Estimate: image ≈ +17–19 KB (probe B's +15 KB plus `CueVoice` and the backend), IRAM +0.5 KB, heap ≈ 6.3 KB, CPU under 1 % of a core while a cue plays, latency about 5–11 ms.
-  - Already measured on this branch (`27029bf`, `cardputer` environment, scratch clone): the firmware builds with GCC 14 and `-Werror`, and links the cue queue and rules through `Game::handleKey`. That costs +544 B of image (707,328 B; slot unchanged at 0xB0000) and no static RAM; the ring lives in the heap-allocated game. `CueVoice` isn't linked until a backend uses it. The image check and hazard audit report no failures [V].
+  - Already measured on this branch (`1f9067a` against its base `a79ac75`, `cardputer` environment, scratch clone): the firmware builds with GCC 14 and `-Werror`, and links the cue queue and rules through `Game::handleKey`. That costs +576 B of image (709,936 B against 709,360 B; slot unchanged at 0xB0000) and no static RAM; the ring lives in the heap-allocated game. `CueVoice` isn't linked until a backend uses it. The image check and hazard audit report no failures [V].
   - Includes the diagnostics page with a 1 kHz pitch check.
   - Then a hardware session for the [list below](#what-only-hardware-can-answer).
 - **Firmware gates:** no microphone capture, and no M5Unified `Speaker_Class::begin` beside the own driver; each proven by a deliberately broken build.
