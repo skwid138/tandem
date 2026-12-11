@@ -208,6 +208,22 @@ TEST_CASE("the duplicate check reads the card again when an adventure is chosen,
   CHECK(g.snapshot().error.find("a/adventure.toml: the id 'foo' is also used by z-old/adventure.toml.") == 0);
 }
 
+TEST_CASE("if the card can't be scanned when an adventure is chosen, nothing plays") {
+  MemoryStorage s = exampleContent();
+  addAdventure(s, "mini", "mini", "Mini");
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  REQUIRE(g.snapshot().screen == "library");
+  s.listStatus = ListResult::Status::Failed;  // the duplicate check has nothing to go on
+  type(g, "1");
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error == "The content folder can't be listed.");
+  CHECK(saves.readPaths.empty());
+  s.listStatus = ListResult::Status::Ok;
+  press(g, Key::Enter);  // a retry scans again, and plays
+  CHECK(g.snapshot().screen == "title");
+}
+
 TEST_CASE("hidden directories don't count toward the 16, up to a headroom of 8") {
   MemoryStorage s;
   for (int i = 0; i < 16; ++i) {
