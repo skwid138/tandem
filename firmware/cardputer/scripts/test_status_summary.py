@@ -99,6 +99,63 @@ class SummaryTest(unittest.TestCase):
                 problems = status_summary.summarise(lines)["problems"]
                 self.assertTrue(any(text in p for p in problems), problems)
 
+    def test_a_reboot_with_an_identical_boot_line_is_not_hidden(self):
+        # The security review's log: the boot line is sampled at a fixed point
+        # with the play counters at zero, so after a crash it can repeat
+        # exactly. Only an ask may replay it.
+        lines = [
+            line("boot"),
+            line("play", up_ms=11000, frames=5),
+            "[tandem] last reset: a crash; waiting for a key",
+            line("boot"),
+            line("play", up_ms=11000, frames=5),
+        ]
+        s = status_summary.summarise(lines)
+        self.assertEqual(s["boots"], 2)
+        self.assertEqual(s["resets"], ["a crash"])
+        self.assertTrue(any("restarted 1 time" in p for p in s["problems"]), s["problems"])
+        self.assertTrue(any("a crash" in p for p in s["problems"]), s["problems"])
+
+    def test_an_identical_boot_line_without_an_ask_is_a_reboot(self):
+        s = status_summary.summarise([line("boot"), line("start"), line("boot"), line("start")])
+        self.assertEqual(s["boots"], 2)
+        self.assertEqual(s["starts"], 2)
+        self.assertTrue(any("restarted" in p for p in s["problems"]))
+
+    def test_replays_count_once_with_or_without_a_start(self):
+        with_start = [line("boot"), line("start", up_ms=5000), line("play", up_ms=15000),
+                      line("boot"), line("start", up_ms=5000), line("ask", up_ms=16000)]
+        without = [line("boot"), line("boot"), line("ask", up_ms=2000)]
+        for lines in (with_start, without):
+            s = status_summary.summarise(lines)
+            self.assertEqual(s["boots"], 1)
+            self.assertEqual(s["problems"], [])
+        self.assertEqual(status_summary.summarise(with_start)["starts"], 1)
+
+    def test_a_replay_needs_a_matching_earlier_line(self):
+        # A boot line followed by an ask but unlike any earlier one is a boot.
+        s = status_summary.summarise([line("boot"), line("boot", up_ms=700), line("ask", up_ms=900)])
+        self.assertEqual(s["boots"], 2)
+
+    def test_a_replayed_boot_needs_its_start_replayed_too(self):
+        # A real reboot with an identical boot line, then a new start, then an
+        # ask whose replays were lost: the start is new, so the boot is real.
+        s = status_summary.summarise([line("boot"), line("start", up_ms=5000), line("boot"),
+                                      line("start", up_ms=6000), line("ask", up_ms=7000)])
+        self.assertEqual(s["boots"], 2)
+        self.assertEqual(s["starts"], 2)
+
+    def test_a_reset_line_alone_is_a_problem(self):
+        s = status_summary.summarise([line("boot"), "[tandem] last reset: a watchdog; waiting for a key"])
+        self.assertEqual(s["resets"], ["a watchdog"])
+        self.assertTrue(any("a watchdog" in p for p in s["problems"]), s["problems"])
+
+    def test_status_lines_that_dont_parse_are_counted(self):
+        broken = FIRMWARE_SAMPLE.replace("frames=12", "frames 12")
+        s = status_summary.summarise([line("boot"), broken, FIRMWARE_SAMPLE[:150]])
+        self.assertEqual(s["unparsed"], 2)
+        self.assertTrue(any("2 status line(s)" in p for p in s["problems"]), s["problems"])
+
     def test_stack_floor_is_not_a_problem(self):
         self.assertEqual(status_summary.summarise([line("boot", stack_free_min=1024)])["problems"], [])
 

@@ -3,8 +3,15 @@
 
 Reads logs written by `pio device monitor` (with or without its time filter),
 finds every `[tandem] status v=1 ...` line (format: firmware/cardputer/README.md,
-"Status lines") and prints one JSON summary on stdout: the boot and start
-figures, the extremes during play, slow keys, reboots, and problems.
+"Status lines") and every `[tandem] last reset: ...` line, and prints one JSON
+summary on stdout: the boot and start figures, the extremes during play, slow
+keys, restarts, and problems.
+
+An `ask` replays the kept boot and start lines unchanged, so a repeated line
+is a replay only where an ask put it: it equals an earlier line of its kind
+and the ask follows at once (after the replayed start, if any). A real boot
+can repeat its line exactly (it is sampled at a fixed point with the play
+counters at zero), and that must still count as a restart.
 
 Exit codes: 0 summary without problems, 1 problems found (listed in the JSON,
 also on stderr), 2 usage error. Stdlib only; run with python3 -I.
@@ -16,6 +23,7 @@ import sys
 from pathlib import Path
 
 MARKER = "[tandem] status "
+RESET_MARKER = "[tandem] last reset: "
 NUMERIC = ("up_ms", "heap_total", "heap_free", "heap_largest", "heap_min", "stack_size", "stack_free_min",
            "frames", "push_avg_us", "push_max_us", "render_avg_us", "render_max_us", "key_max_us", "key_us",
            "dropped", "flash_refused", "formats_refused")
@@ -45,22 +53,49 @@ def parse_line(line):
     return fields
 
 
+def parse_reset(line):
+    """The reason in a `[tandem] last reset: <why>; waiting for a key` line, or None."""
+    at = line.find(RESET_MARKER)
+    if at < 0:
+        return None
+    return line[at + len(RESET_MARKER):].split(";", 1)[0].strip()
+
+
+def is_replay(records, i):
+    """Whether records[i] (a boot or start line) is an ask's replay of an earlier one."""
+    r = records[i]
+    if r not in records[:i]:
+        return False
+    after = records[i + 1:i + 3]
+    if r["ev"] == "boot" and after and after[0]["ev"] == "start":
+        return len(after) == 2 and after[1]["ev"] == "ask" and after[0] in records[:i]
+    return bool(after) and after[0]["ev"] == "ask"
+
+
 def summarise(lines):
-    records = [r for r in (parse_line(line) for line in lines) if r is not None]
+    records = []
+    resets = []
+    unparsed = 0
+    for line in lines:
+        r = parse_line(line)
+        if r is not None:
+            records.append(r)
+        elif MARKER in line:
+            unparsed += 1
+        reason = parse_reset(line)
+        if reason is not None:
+            resets.append(reason)
     problems = []
+    if unparsed:
+        problems.append(f"{unparsed} status line(s) could not be parsed")
+    for reason in resets:
+        problems.append(f"the device restarted after {reason} (a '[tandem] last reset' line)")
     if not records:
-        return {"version": 1, "lines": 0, "problems": ["no status lines found"]}
+        problems.insert(0, "no status lines found")
+        return {"version": 1, "lines": 0, "unparsed": unparsed, "resets": resets, "problems": problems}
 
-    # An ask replays boot and start unchanged: count each distinct one once.
-    def distinct(event):
-        seen = []
-        for r in records:
-            if r["ev"] == event and r not in seen:
-                seen.append(r)
-        return seen
-
-    boots = distinct("boot")
-    starts = distinct("start")
+    boots = [r for i, r in enumerate(records) if r["ev"] == "boot" and not is_replay(records, i)]
+    starts = [r for i, r in enumerate(records) if r["ev"] == "start" and not is_replay(records, i)]
     play = [r for r in records if r["ev"] == "play"]
     slow = [r for r in records if r["ev"] == "slow"]
     firmware = sorted({r.get("fw", "") for r in records})
@@ -68,6 +103,8 @@ def summarise(lines):
     summary = {
         "version": 1,
         "lines": len(records),
+        "unparsed": unparsed,
+        "resets": resets,
         "firmware": firmware,
         "boots": len(boots),
         "starts": len(starts),
