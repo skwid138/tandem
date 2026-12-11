@@ -14,7 +14,7 @@ The usual desktop pattern, writing a temporary file and renaming it over the old
 
 - Each role has two slot files, `<adventure>/slot0/<role>.sav` and `<adventure>/slot1/<role>.sav`, relative to the saves `Storage` root. The platform chooses that root: `/tandem/saves` on the SD card, and one directory per simulated player on the desktop. The slots sit in separate directories, so their directory entries never share a directory sector. A torn write of that sector, while a file is closed, then can't damage both slots at once [I; ESP-IDF v5.5.5 FatFs source, embedded research]. (Corrected 2026-12-10: this sentence first said "FAT sector". The two files can still share a sector of the FAT itself; see the residual risks.)
 - A save record is text: a format line, a sequence number, the adventure and role, the scene, the flags and the items, then a CRC-32 over everything before it.
-- **Saving** overwrites the slot that does *not* hold the newest valid record, with the sequence number one higher.
+- **Saving** overwrites the slot that does *not* hold the newest valid record, with the sequence number one higher. (Amended in review round 4, [R2](#nothing-is-written-over-slots-that-changed-r2): first it reads both slots again, and writes nothing unless they still hold what the game loaded or last saved.)
 - **Loading** reads both slots, keeps those that parse, have a matching CRC, a known format and the right adventure and role, and uses the one with the higher sequence. If neither is valid, the role starts fresh, and the screen says so if a save file existed. (Amended 2026-12-10, #1: if a slot's read *fails* and no slot is valid, the role doesn't start fresh; see [Unreadable slots fail closed](#unreadable-slots-fail-closed-2026-12-10-1). Amended again in review round 4, [R1](#a-slot-that-cant-be-read-holds-the-role-even-beside-a-valid-one-r1): a slot whose read fails holds the role even beside a valid one.)
 - **Content that changed since the save** (an updated game on the card): unknown items are dropped, flags are kept, and if the saved scene no longer exists the role goes back to its start scene.
 
@@ -46,9 +46,10 @@ The decision stands. This section records how it was confirmed, what the impleme
 - **Naming.** No `<role>.N.sav` scheme was ever implemented. A firmware host test for path joining used `archivist.0.sav` as an arbitrary sample string; it is aligned with the real layout in [#5](https://github.com/skwid138/tandem/issues/5).
 - **Why two directories.** In one directory, both slots' directory entries would very likely sit in the same 512-byte directory sector. A torn write of that sector could then damage both entries at once (embedded research, `docs/research/embedded-platform.md`, "Power-loss failure modes").
 - **Saving** (`SaveSlots::save`):
-  1. Overwrite the slot that doesn't hold the newest valid record, with the sequence number one higher.
-  2. Read that slot back, decode it, and compare the sequence, scene, flags and items with what was saved.
-  3. Only then does that slot become the newest.
+  1. Read both slots again: the newest must still hold exactly the record last loaded or saved, and the other an older record, nothing of this role, or the game's own save that didn't verify (review round 4, R2). Otherwise write nothing.
+  2. Overwrite the slot that doesn't hold the newest valid record, with the sequence number one higher.
+  3. Read that slot back, decode it, and compare the sequence, scene, flags and items with what was saved.
+  4. Only then does that slot become the newest.
 
   A record over the size limit, or a sequence at its maximum, is never written.
 - **Resetting** (`SaveSlots::reset`): writes the fresh state twice, once to each slot in turn. The first verified write decides the result: both slots could be read, so their sequences are known, and the fresh state outranks the old progress. The second clears older progress from the other slot; if it fails, that slot keeps a lower-numbered record, and the next save goes there.
@@ -85,7 +86,7 @@ These are proven only as logic, by host tests: injected torn, failed, short and 
 ### Residual risks (not engineered away)
 
 - **Shared FAT sector [I].** Both slots' cluster chains can sit in the same FAT sector. A torn FAT-sector write can damage both slots, or other files.
-- **Card internals [S/?].** SD cards don't promise atomic sector writes, and their controllers may cache acknowledged writes.
+- **Card internals [S/?].** SD cards don't promise atomic sector writes, and their controllers may cache acknowledged writes. Since review round 4 (R2), a lost write that shows when the slots are read before the next save makes that save refuse, instead of writing over the last good record; one hidden by a cache still can't be seen.
 - **Cached read-back [I].** A read-back may come from a cache rather than the medium, which weakens G2's evidence. That is acceptable, because a lost write is caught at the next load by A2.
 - **First save [I].** The first save in an adventure also creates `slot0/` and `slot1/`, which writes directory and FAT sectors once.
 - **What's unknown.** How often these happen on real cards is [HW]. The hardware validation plan includes save and load across power cycles. Padding records to a fixed size and overwriting in place is a recorded option (embedded research, "Recommendation"), to be used only if hardware testing shows lost saves.
@@ -128,4 +129,15 @@ An external review of PR #14 (at `b47bff7`) found four ways the slots could act 
 - **Now:** a failing slot beside a valid one is treated like a failing slot alone (`Found::Unavailable`): nothing loads, nothing is saved, and the error names the file; Enter retries (refresh, then reopen).
 - **The way out:** that error's menu adds "Play from the last readable save", only when the other slot holds a valid record. Its confirmation names the file that can't be read and says it will be replaced and whatever it holds lost. Confirmed, the card is refreshed, the slots are opened again with the player's consent (`open(..., replaceUnreadable)`), and the valid record loads; the next save goes to the failing slot, as it always would. Without this, the only way out would be Restart, which discards everything.
 - **Unchanged:** a torn, corrupt or oversized file, or a record of another adventure or role, holds nothing to keep, so it is still ignored and overwritten. Restart this role stays on the menu.
+
+### Nothing is written over slots that changed (R2)
+
+- **Before:** after a failed write the game refreshes the storage, but `SaveSlots` kept the slot and sequence it had learned before. With a different card holding the same adventure and role, a desktop save folder replaced by a restored backup, or a second copy of the game saving to the same folder, the next save could overwrite that card's newest record, or land below its higher sequence and be lost at the next load. Either the player's progress or the other card's was destroyed. The desktop needed no refresh for this: `HostStorage` reads fresh every time.
+- **Now:** `SaveSlots` remembers the bytes of the record it last loaded or verified, and the bytes of its last unverified write. Before every write (a save, or each write of a reset) it reads both slots again; this is no refresh, and the game's one-refresh-per-attempt policy is unchanged. It writes only if:
+  - the newest slot still holds exactly the remembered record, or, when no record is known, neither slot holds one of this role;
+  - the other slot holds no record of this role that isn't older, except the game's own unverified write (a write that failed may still have landed);
+  - no slot's read fails, except the other slot's beside the remembered record: the game read it when it opened the slots, wrote it since, or the player agreed to replace it (R1). The remembered record is what tells this card from another.
+- **Otherwise nothing is written,** and the save fails with `Failure::Changed` (or `Storage`, when a read failed). The footer says the save failed; leaving the role asks first, saying "its save files have changed since this role loaded them". The ways out are the existing ones: leave without it, then choose the role again, which loads what the slots now hold; Restart this role; or switching the device off and on.
+- **Cost:** two extra small reads per save, and saves come one per state change.
+- **Residual [I]:** a card holding a byte-identical copy of the remembered record (a cloned card) passes the check; if its other slot then can't be read, it is treated as this game's. Two copies of the game saving the same role to one folder are refused, not merged.
 

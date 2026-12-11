@@ -92,14 +92,27 @@ class SaveSlots {
   // compares it with what was saved. On any failure the bookkeeping stays
   // put, so a retry targets the same slot and the last good record is never
   // the one overwritten.
+  //
+  // Before writing, it reads both slots again (review round 4, R2) and
+  // writes nothing (Failure::Changed) unless they still hold what this game
+  // knows: the newest slot exactly the record last loaded or saved, the other
+  // an older record, nothing, or this game's own save that didn't verify.
+  // With no record known, neither slot may hold one. So a different card, a
+  // restored backup or another copy of the game saving to the same folder
+  // never loses its progress to this game's, and this game's verified save
+  // is never outranked behind its back. A slot that can't be read is
+  // accepted only beside the known newest record (this game read it, wrote
+  // it, or the player agreed to replace it); otherwise nothing is written
+  // (Failure::Storage).
   bool save(const PortableState& state);
 
   // Discards progress: writes `fresh` to both slots, one after the other, so
   // no slot holds the old progress afterwards. A tear in either write leaves
   // a valid record (the old progress or the fresh state). Returns true once
   // the fresh state is the newest verified record: then the old progress
-  // can't return, even if the second write failed. Like save(), writes
-  // nothing and returns false after Found::Unavailable.
+  // can't return, even if the second write failed, because both slots were
+  // read and their sequences are known. Like save(), writes nothing and
+  // returns false after Found::Unavailable, or if the slots have changed.
   bool reset(const PortableState& fresh);
 
   // reset(), except that after Found::Unavailable it writes over the slots
@@ -130,16 +143,26 @@ class SaveSlots {
     Exhausted,  // the newest record has the largest sequence (only a crafted one)
     Storage,    // the write, or reading it back, failed
     Closed,     // after Found::Unavailable the slots refuse to save
+    Changed,    // the slots no longer hold what this game loaded or saved
   };
   Failure lastFailure() const { return lastFailure_; }
 
  private:
+  // Whether the slots still hold what this game knows; see save().
+  bool unchanged();
+
   Storage& storage_;
   std::string adventureId_;
   std::string roleId_;
   std::string unreadablePath_;
   int newestSlot_ = -1;  // -1: no valid record known
   std::uint64_t newestSequence_ = 0;
+  // The newest record's bytes, as loaded or last verified: what the newest
+  // slot must still hold before the next write.
+  std::string newestRecord_;
+  // The last record written to the other slot that hasn't verified (it may
+  // have landed all the same), or "".
+  std::string attempt_;
   // The last open() could read the slots, so saving is allowed. False before
   // any open() and after Found::Unavailable.
   bool usable_ = false;

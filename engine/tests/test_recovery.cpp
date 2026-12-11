@@ -836,3 +836,51 @@ TEST_CASE("after a restart that isn't done, a retry reads the slots again before
   CHECK(g.snapshot().screen == "scene");
   CHECK(g.snapshot().items.empty());
 }
+
+// ---- saves changed behind the game's back (review round 4, R2) ----------------
+
+TEST_CASE("another card put in mid-game is never saved over; leaving says why, and the role then loads that card") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  RemovableStorage saves(card);
+  Game g(content, saves, Game::Options{"mini", ""});
+  type(g, "1");
+  REQUIRE(chooseAction(g, "Take the lamp"));  // card A: slot 0, sequence 1
+  saves.pull();
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");  // fails: the ending is in memory only
+  REQUIRE(g.snapshot().screen == "ending");
+
+  // Card B goes in: the same adventure and role, its own progress.
+  detail::PortableState b;
+  b.scene = "hall";
+  b.flags = {"from_b"};
+  card.files.clear();
+  card.files[kSlot0] = detail::encodeSaveRecord(4, "mini", "solo", b);
+  const std::map<std::string, std::string> cardB = card.files;
+  saves.insert();
+
+  // A reload keeps the ending in memory, and writes nothing.
+  g.reloadContent();
+  REQUIRE(g.snapshot().screen == "ending");
+  CHECK(card.files == cardB);
+
+  // Leaving tries to save once more: card B's slots aren't the ones this
+  // role loaded, so nothing is written, and the question says why.
+  press(g, Key::Escape);
+  REQUIRE(menuNumber(g, "Choose another role") > 0);
+  g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another role"))));
+  CHECK(g.snapshot().screen == "menu");
+  CHECK(shows(g, "Your latest progress isn't saved: its save files have changed since this role loaded them. "
+                 "Leave without it? It will be lost."));
+  CHECK(card.files == cardB);
+  press(g, Key::Enter);  // leave anyway
+  REQUIRE(g.snapshot().screen == "title");
+  type(g, "1");  // the role loads what card B holds
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().flags == std::vector<std::string>{"from_b"});
+  CHECK(g.snapshot().items.empty());
+  REQUIRE(chooseAction(g, "Take the lamp"));  // and saves follow card B's record
+  CHECK(sequenceIn(card.files[kSlot1]) == 5);
+  CHECK(card.files[kSlot0] == cardB.at(kSlot0));
+}

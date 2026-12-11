@@ -94,6 +94,8 @@ constexpr std::string_view kLibraryUnreadable = "The content folder can't be lis
 // blamed on the card.
 constexpr std::string_view kUnsavedStorage = "Your latest progress isn't saved: the saves can't be written right now.";
 constexpr std::string_view kUnsavedClosed = "Your latest progress isn't saved: the saves can't be read right now.";
+constexpr std::string_view kUnsavedChanged =
+    "Your latest progress isn't saved: its save files have changed since this role loaded them.";
 constexpr std::string_view kUnsavedTooLarge =
     "Your latest progress can't be saved: this adventure records more than a save can hold.";
 constexpr std::string_view kUnsavedExhausted =
@@ -338,6 +340,8 @@ struct Game::Impl {
         return kUnsavedExhausted;
       case SaveSlots::Failure::Closed:
         return kUnsavedClosed;
+      case SaveSlots::Failure::Changed:
+        return kUnsavedChanged;
       case SaveSlots::Failure::None:
       case SaveSlots::Failure::Storage:
         break;

@@ -241,8 +241,11 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
   usable_ = false;
   readable_ = false;
   unreadablePath_.clear();
+  newestRecord_.clear();
+  attempt_.clear();
   bool anyFile = false;
   SaveRecord newest;
+  std::string newestBytes;
   for (int slot = 0; slot < 2; ++slot) {
     const std::string path = slotPath(adventureId, roleId, slot);
     const ReadResult data = storage_.read(path, kMaxSaveRecordBytes);
@@ -265,6 +268,7 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
       newestSlot_ = slot;
       newestSequence_ = record.sequence;
       newest = std::move(record);
+      newestBytes = data.data;
     }
   }
   // A slot that couldn't be read may hold the newest progress: saves
@@ -281,6 +285,7 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
   }
   usable_ = true;
   if (newestSlot_ >= 0) {
+    newestRecord_ = std::move(newestBytes);
     out = std::move(newest.state);
     return Found::Record;
   }
@@ -304,14 +309,20 @@ bool SaveSlots::save(const PortableState& state) {
   const std::uint64_t sequence = newestSlot_ < 0 ? 1 : newestSequence_ + 1;
   const PortableState canonical = canonicalState(state);
   const std::string path = slotPath(adventureId_, roleId_, target);
-  const std::string record = encodeSaveRecord(sequence, adventureId_, roleId_, canonical);
+  std::string record = encodeSaveRecord(sequence, adventureId_, roleId_, canonical);
   // Never write what open() would refuse to read.
   if (record.size() > kMaxSaveRecordBytes) {
     lastFailure_ = Failure::TooLarge;
     return false;
   }
+  if (!unchanged()) {
+    return false;  // lastFailure_ says why
+  }
   lastFailure_ = Failure::Storage;  // until the record has read back as itself
-  if (!storage_.write(path, record)) {
+  // Until it verifies, the target slot may hold this record: a write that
+  // failed can still have landed. unchanged() accepts it there.
+  attempt_ = std::move(record);
+  if (!storage_.write(path, attempt_)) {
     return false;
   }
   // The save counts only once it reads back as this very record (ADR-0004):
@@ -331,7 +342,53 @@ bool SaveSlots::save(const PortableState& state) {
   }
   newestSlot_ = target;
   newestSequence_ = sequence;
+  newestRecord_ = std::move(attempt_);
+  attempt_.clear();
   lastFailure_ = Failure::None;
+  return true;
+}
+
+// Before any write (review round 4, R2): the slots must still hold what this
+// game last loaded or saved. Otherwise a different card with the same
+// adventure and role, a restored backup, or another copy of the game saving
+// to the same folder could lose its progress to this game's, or this game's
+// new save could sit below a higher sequence it never saw. The newest record
+// must be exactly the one known: that is what tells this card from another.
+// Two reads per save, and saves come one per state change.
+bool SaveSlots::unchanged() {
+  for (int slot = 0; slot < 2; ++slot) {
+    const ReadResult data = storage_.read(slotPath(adventureId_, roleId_, slot), kMaxSaveRecordBytes);
+    if (data.status == ReadResult::Status::Failed) {
+      // Beside the known newest record (checked in its own turn), this game
+      // read this slot at open(), wrote it since, or the player agreed to
+      // replace it: it can't hold newer progress. Without that record,
+      // nothing tells this card from another.
+      if (slot == newestSlot_ || newestSlot_ < 0) {
+        lastFailure_ = Failure::Storage;
+        return false;
+      }
+      continue;
+    }
+    if (slot == newestSlot_) {
+      if (!data.ok() || data.data != newestRecord_) {
+        lastFailure_ = Failure::Changed;
+        return false;
+      }
+      continue;
+    }
+    SaveRecord record;
+    if (!data.ok() || !decodeSaveRecord(data.data, adventureId_, roleId_, record)) {
+      continue;  // holds no progress of this role
+    }
+    if (record.sequence < newestSequence_) {
+      continue;  // older than the newest record (with none known, nothing is)
+    }
+    if (data.data == attempt_) {
+      continue;  // this game's own save, which didn't verify
+    }
+    lastFailure_ = Failure::Changed;
+    return false;
+  }
   return true;
 }
 
@@ -391,17 +448,20 @@ bool SaveSlots::resetDespiteUnreadable(const PortableState& fresh) {
       unreadablePath_ = path;
     }
   }
+  attempt_.clear();
   if (!clear || newest < 0) {
     // Not started over: the slots stay closed, and a retry opens them again.
     readable_ = false;
     newestSlot_ = -1;
     newestSequence_ = 0;
+    newestRecord_.clear();
     lastFailure_ = Failure::Storage;
     return false;
   }
   usable_ = true;
   newestSlot_ = newest;
   newestSequence_ = static_cast<std::uint64_t>(newest) + 1;
+  newestRecord_ = std::move(records[newest]);
   lastFailure_ = Failure::None;
   return true;
 }
