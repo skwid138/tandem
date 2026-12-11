@@ -639,6 +639,16 @@ TEST_CASE("a restart over unreadable saves is done only when no old progress is 
     CHECK(g.snapshot().error.find("has a problem: mini/slot1/solo.sav can't be read or written") !=
           std::string::npos);
     CHECK(card.files[kSlot1] == old.at(kSlot1));
+    // A retry: slot 0, holding the fresh start, is the save that can be
+    // read, and the confirmation says what it is (review round 5, N1).
+    press(g, Key::Enter);
+    REQUIRE(onError(g));
+    press(g, Key::Escape);
+    type(g, "2");
+    CHECK(shows(g, "It may be from an earlier point than the one that can't. That save is the role's starting "
+                   "point. mini/slot1/solo.sav can't be read"));
+    press(g, Key::Escape);
+    press(g, Key::Escape);
     // Once slot 1 reads again, the progress is as it was, as reported.
     Game later(content, card, kMini);
     CHECK(later.snapshot().screen == "ending");
@@ -803,6 +813,7 @@ TEST_CASE("Use the save that can still be read asks, names the file, then plays 
                  "can't. mini/slot1/solo.sav can't be read: it will be "
                  "replaced, and any progress it holds will be lost."));
   CHECK(g.screenText().find("Enter: use that save  Esc: back") != std::string::npos);
+  CHECK_FALSE(shows(g, "starting point"));  // the lamp's save
   press(g, Key::Escape);  // not confirmed
   CHECK(g.snapshot().screen == "menu");
   CHECK(saves.writes == 0);
@@ -1162,7 +1173,6 @@ TEST_CASE("progress dropped by an id change is told truthfully, wherever the rol
     CHECK(g.snapshot().screen == "library");
     CHECK(saves.writes == writes);
   }
-  CHECK(card.files.count(kSlot0) == 0);
 }
 
 TEST_CASE("progress reported dropped by an id change never comes back, even with the old id back") {

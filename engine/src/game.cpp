@@ -107,6 +107,10 @@ constexpr std::string_view kConfirmRestart =
 // It may go back: the save that can't be read may be the newer one.
 constexpr std::string_view kConfirmPlayReadable =
     "Play on from the save that can still be read? It may be from an earlier point than the one that can't. ";
+// When the save that can be read is the role's starting point, such as the
+// fresh start a restart that failed part-way left behind (review round 5
+// re-check, N1).
+constexpr std::string_view kConfirmReadableIsStart = "That save is the role's starting point. ";
 constexpr std::string_view kConfirmPlayReadableEnd =
     " can't be read: it will be replaced, and any progress it holds will be lost.";
 // A reload dropped progress that couldn't be saved (review round 5, U3, U9):
@@ -628,6 +632,17 @@ struct Game::Impl {
     return r.freshLeft ? kRestartFreshLeft : std::string_view();
   }
 
+  // Whether the record the consent would play on from is the role's start:
+  // its start scene, no flags, no items.
+  bool readableIsStart() const {
+    const int index = adventureLoaded ? adventure.findRole(chosenRole) : -1;
+    SaveRecord record;
+    return index >= 0 &&
+           decodeSaveRecord(consent.readable, adventure.id, chosenRole, record) &&
+           record.state.scene == adventure.roles[static_cast<std::size_t>(index)].start && record.state.flags.empty() &&
+           record.state.items.empty();
+  }
+
   // The saves error's "Use the save that can still be read", confirmed: the
   // role loads from the slot that can be read, and its next save replaces
   // the one that can't. Like a restart from that error, it remounts the card
@@ -794,7 +809,12 @@ struct Game::Impl {
         confirmEntry = MenuEntry::PlayReadable;
         // What the confirmation names is what the consent covers.
         consent = slots.consent();
-        confirmText = std::string(kConfirmPlayReadable) + slots.unreadablePath() + std::string(kConfirmPlayReadableEnd);
+        confirmText = std::string(kConfirmPlayReadable);
+        if (readableIsStart()) {
+          confirmText += kConfirmReadableIsStart;
+        }
+        confirmText += slots.unreadablePath();
+        confirmText += kConfirmPlayReadableEnd;
         rebuild();
         break;
       case MenuEntry::Restart:
