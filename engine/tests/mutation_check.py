@@ -432,6 +432,42 @@ def run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
 
 
+# make compares modification times, which can leak one mutant into the next
+# build (seen on macOS with GNU Make 3.81, /usr/bin/ar and ranlib): a restored
+# source can look no newer than the object compiled from its mutant, and a
+# rebuilt object no newer than the static library archived a moment before.
+# The two helpers below are the defence; other harnesses (the cue and clue
+# checks) should use them rather than copy them.
+
+
+class FreshWriter:
+    """Writes a source with a modification time newer than anything built so
+    far. A fixed step from a fixed start isn't enough: once the builds have
+    taken longer than the head start, real time overtakes the stamps and a
+    restored source looks older than its mutant's object. So each stamp is
+    the later of the last stamp and now, plus two seconds (make 3.81 compares
+    whole seconds)."""
+
+    def __init__(self) -> None:
+        self.last = time.time()
+
+    def write(self, path: Path, text: str) -> None:
+        path.write_text(text)
+        self.last = max(self.last, time.time()) + 2
+        os.utime(path, (self.last, self.last))
+
+
+def discard_objects(build: Path, rel: str) -> None:
+    """Deletes what was compiled from the source `rel`, so the next build
+    compiles it again whatever the clocks say: its own object files (CMake
+    names them <file>.o, in every target) for a .cpp, or every object of the
+    engine and its tests for a header, whose dependents aren't known here."""
+    name = Path(rel).name
+    pattern = name + ".o" if name.endswith(".cpp") else "*.o"
+    for obj in build.rglob(pattern):
+        obj.unlink()
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
@@ -454,24 +490,18 @@ def main() -> int:
         return 2
     tests = build / "engine" / "tandem_engine_tests"
 
-    # make compares modification times, which leaks one mutant into the next
-    # in two ways seen on macOS (GNU Make 3.81, /usr/bin/ar and ranlib): a
-    # restored source can look no newer than the object built from its
-    # mutant, and a rebuilt object can look no newer than the static library
-    # archived a moment before, so the library keeps the mutant's object.
-    # Every write therefore gets a strictly increasing time in the future,
-    # and the library and test binary are deleted before every build.
-    clock = [time.time() + 60]
-
-    def write(path: Path, text: str) -> None:
-        path.write_text(text)
-        clock[0] += 2
-        os.utime(path, (clock[0], clock[0]))
+    # See FreshWriter and discard_objects: every write is newer than any
+    # object, what the written file compiled to is deleted before the build,
+    # and so are the library and the test binary.
+    writer = FreshWriter()
+    write = writer.write
 
     failing: list[str] = []
 
-    def build_and_test() -> str:
+    def build_and_test(changed: str | None = None) -> str:
         failing.clear()
+        if changed is not None:
+            discard_objects(build, changed)
         for stale in (build / "engine" / "libtandem_engine.a", tests):
             stale.unlink(missing_ok=True)
         b = run(["cmake", "--build", str(build), "-j", "--target", "tandem_engine_tests"], scratch)
@@ -500,7 +530,7 @@ def main() -> int:
             return 2
         write(path, text.replace(original, mutant))
         try:
-            result = build_and_test()
+            result = build_and_test(rel)
         finally:
             write(path, text)
         if result == "survived" and mid in EQUIVALENT:
@@ -514,6 +544,9 @@ def main() -> int:
             shown = "; ".join(failing[:3]) + (f"; +{len(failing) - 3} more" if len(failing) > 3 else "")
             print(f"     by: {shown}")
     # Every file is restored: the tree must pass again, or a mutant leaked.
+    # Everything the mutants touched compiles afresh first.
+    for rel in sorted({m[1] for m in MUTANTS}):
+        discard_objects(build, rel)
     final = build_and_test()
     print(f"restored tree: {'passes' if final == 'survived' else final}")
     if final != "survived":
