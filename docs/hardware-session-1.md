@@ -86,6 +86,7 @@ The owner's lab Cardputer, which holds a real MeshCore identity, may be on the s
 - Output paths are absolute (`$EV/...`). GNU coreutils first on `PATH` don't matter here: copies use `/bin/cp`; `shasum`, `diskutil` and `dot_clean` are macOS tools.
 - **Evidence** goes to `private/hardware-session-1/<UTC time>/` in your clone: logs, JSON records, images, photos. `private/` and `*.log` are git-ignored. Never put a MAC, serial number or port name into an issue, PR or tracked file. Photos show only the example adventure.
 - **Approvals:** each stage marked **Approval** is a separate go/no-go by the owner. An approval covers one stage only: never its retry, a rollback, or the next stage.
+- **Dry run (2026-12-10, no device):** every block was pasted, in order, into an interactive `zsh -f` in a fresh clone at another path. A fake device stood behind the esptool commands, `diskutil` was a stub, and a scratch folder stood in for the card. The monitor block was replaced by a synthetic log. The build, digests, merged images, gate, writes and summary ran as written. That checks the commands' syntax and paths, not the device's behaviour [HW].
 
 ### Session setup (every Terminal window)
 
@@ -290,11 +291,11 @@ Leave download mode: unplug USB.
 4. Copy the neutral example adventure. `-X` skips macOS extended attributes, and `dot_clean -m` removes any `._*` files [V macOS `cp(1)`, `dot_clean(1)`]:
 
    ```sh
-   ls -A "$CARD" > "$EV/card-root-before.txt"
    mkdir -p "$CARD/tandem/adventures"
    /bin/cp -R -X "$REPO/content/example" "$CARD/tandem/adventures/"
    dot_clean -m "$CARD/tandem"
    diff -r "$REPO/content/example" "$CARD/tandem/adventures/example" && echo CONTENT-OK
+   ls -A "$CARD" > "$EV/card-root-before.txt"
    find "$CARD/tandem" -print > "$EV/card-before.txt"
    cat "$EV/card-before.txt"
    diskutil eject "$CARD"
@@ -357,7 +358,7 @@ On the game's screens (the mapping table is in [docs/keyboard.md](keyboard.md); 
    diskutil eject "$CARD"
    ```
 
-   **Expect:** `/tandem/saves/example/slot0/<role>.sav` and `slot1/<role>.sav` (the engine alternates slots, ADR-0004); `CARD-ROOT-UNCHANGED`, apart from folders macOS itself adds on mount, such as `.Spotlight-V100` or `.fseventsd`.
+   **Expect:** `/tandem/saves/example/slot0/<role>.sav` and `slot1/<role>.sav` (the engine alternates slots, ADR-0004); `CARD-ROOT-UNCHANGED`: the card's top level still holds only `tandem` and whatever macOS put there when it mounted the card (such as `.Spotlight-V100` or `.fseventsd`).
 
 - **Failure:** the role starts over after the power cycle; "Saving failed! Progress may be lost." with the card in; files outside `/tandem`.
 - The card pulled mid-game and power-loss durability are later stages ([plan stage 5 and 8](hardware-validation-plan.md#stages)).
