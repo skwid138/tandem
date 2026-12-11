@@ -10,11 +10,12 @@ Two players each play their own role on their own device. Each finds information
 
 - **Engine:** portable C++17, built without exceptions and without allocation per frame, so the same code runs on the desktop and on the device.
 - **Content:** plain TOML files. Story and puzzles can be written and revised without touching code. A validator explains each mistake, and a walkthrough file proves that each role can be finished.
-- **Simulator:** both players side by side in one window, with live reload of the content files.
+- **Library:** several adventures on one SD card, each role with its own saved progress.
+- **Simulator:** both players side by side in one window, with live reload of the content files and optional sound cues.
 - **Headless runner:** plays walkthroughs and key scripts without a window and writes screenshots, for tests and CI.
 - **Firmware:** a PlatformIO build for the Cardputer ADV whose build refuses to link flash-write, NVS and SD-format code. It has not run on hardware yet.
 
-This repository holds the engine, its tools and one neutral reference adventure, *The Two Keys* ([`content/example/`](content/example/)). Real adventures are written separately and are not part of this repository.
+This repository holds the engine, its tools and two neutral reference adventures: *The Two Keys* ([`content/example/`](content/example/)), where each answer is passed from one player to the other, and *The Dark Lighthouse* ([`content/lighthouse/`](content/lighthouse/)), where both answers are worked out from what both players see. Real adventures are written separately and are not part of this repository.
 
 ## Status
 
@@ -22,13 +23,18 @@ Early development (started 2026-12-10). Four states are kept apart: implemented,
 
 | Part | Implemented | Automatically validated | Interactively tested | Hardware-validated |
 |---|---|---|---|---|
-| Platform contract (`Game`, `Framebuffer`, `KeyEvent`, `Storage`, `screenText`) | Yes | Unit tests | n/a | n/a |
-| Content format v1 and example adventure | Spec, example and walkthrough | The validator passes it clean; walkthroughs of both roles pass through the engine (CTest) | Partly: owner smoke test in the simulator (2026-12-10), example not played to the end | n/a |
-| Engine core: loader, rules, screens, in-game menu, typewriter, 6×10 font, saves | Yes (`engine/`) | 142 test cases. Torn-write, power-loss and verified-save tests. The mutation check (`engine/tests/mutation_check.py`) kills 33 of 34 mutants; one is equivalent. Size, nesting and count limits. A toml++ hardening corpus and a fuzz smoke test. A C++20 compile guard. No allocation per frame or key | Owner smoke test through the simulator (2026-12-10): typewriter, inventory, action menu and a typed-answer puzzle | Not started (SD durability, RAM, keyboard and legibility are [HW]) |
-| Headless runner (`tandem-headless`) | Yes (`platform/headless/`) | CLI tests; walkthrough on the example | n/a | n/a |
-| Desktop simulator (`tandem-sim`) | Yes (`platform/desktop/`) | Unit tests; dummy-video tests compare each view's pixels with its game; smoke runs | Owner smoke test on macOS (2026-12-10): launched, showed both views; typewriter, inventory, action menu and a typed answer worked. Not a full playthrough | n/a |
-| Content validator (`tandem-validate`) | Yes (`tools/validate/`) | 196 pytest tests, ruff, mypy --strict (TOML 1.0), on Python 3.12, 3.13 and 3.14 | n/a | n/a |
-| Cardputer firmware (`firmware/cardputer/`) | Yes: pinned PlatformIO build, app-only Launcher guest image | Byte-identical rebuilds (706,784 B; slot 0xB0000 of 0x200000). Image, slot-budget and symbol gates, each proven by a deliberately broken build that is rejected. Flash and SD-format writes refused at link time. Its own keyboard reader. 55 host test cases. Two independent firmware reviews ([round 2](docs/reviews/2026-12-10-round-2-firmware.md)) | Not started | Not started ([hardware validation plan](docs/hardware-validation-plan.md)) |
+| Platform contract (`Game`, `Framebuffer`, `KeyEvent`, `Storage` with `refresh` and `listDirectories`, `screenText`, `takeCues`) | Yes | Unit tests | n/a | n/a |
+| Content format v1 and reference adventures | Spec; `example` and `lighthouse` with walkthroughs | The validator passes both clean; walkthroughs of all four roles pass through the engine (CTest) | Partly: owner smoke test of `example` in the simulator (2026-12-10), not played to the end; `lighthouse` not yet played | n/a |
+| Engine core: loader, rules, screens, in-game menu, typewriter, 6×10 font, saves | Yes (`engine/`) | 243 test cases. Torn-write, power-loss and verified-save tests. Mutation check (`engine/tests/mutation_check.py`): 111 of 113 killed, 2 equivalent, covering saves, retry, the restart override and the library. Size, nesting, count and id-length limits. A toml++ hardening corpus and a fuzz smoke test. A C++20 compile guard. No allocation per frame or key | Owner smoke test through the simulator (2026-12-10): typewriter, inventory, action menu and a typed-answer puzzle | Not started (SD durability, RAM, keyboard and legibility are [HW]) |
+| Error recovery ([#1](https://github.com/skwid138/tandem/issues/1)): Enter retries from the error screen after a storage refresh; unreadable saves fail closed, with a confirmed override; an empty Enter leaves a prompt | Engine, simulator, headless and firmware (the SD card is remounted) | Recovery tests with removable and faulty storage; firmware host tests for the remount and the unmounted-card guard | Not yet | Not started (a [stage](docs/hardware-validation-plan.md) is ready) |
+| Adventure library ([#2](https://github.com/skwid138/tandem/issues/2)): several adventures, independent saves, duplicate ids unplayable | Engine, `tandem-sim --library`, `tandem-headless play --library`, firmware (library mode by default) | Discovery, duplicates, broken entries, save isolation, leaving keeps progress, no per-frame allocation; mutation-checked | Not yet | Not started |
+| Derived answers ([#3](https://github.com/skwid138/tandem/issues/3)): `derived_from` | Spec, validator, engine loader, `lighthouse` | Loader and validator agree; clue mutation check 44 of 45 killed, 1 equivalent, with canaries | Not yet | n/a |
+| Sound cues ([#4](https://github.com/skwid138/tandem/issues/4)): nine neutral cues, each paired with something on screen | Engine cues and synthesis, headless capture, `tandem-cues` WAV audition, simulator `--sound` (F10). No sound on the device yet | Cue and sound tests (golden sample hashes); cue mutation check 36 of 39 killed, 3 equivalent | Nobody has listened yet | Not started (firmware backend deferred; [research](docs/research/audio.md)) |
+| Headless runner (`tandem-headless`) | Yes (`platform/headless/`) | CLI tests; walkthroughs of both adventures | n/a | n/a |
+| Desktop simulator (`tandem-sim`) | Yes (`platform/desktop/`) | Unit tests; dummy-video and dummy-audio tests compare each view with its game; smoke runs | Owner smoke test on macOS (2026-12-10): launched, showed both views; typewriter, inventory, action menu and a typed answer worked. Not a full playthrough | n/a |
+| Content validator (`tandem-validate`) | Yes (`tools/validate/`) | 254 pytest tests, ruff, mypy --strict (TOML 1.0), on Python 3.12, 3.13 and 3.14 | n/a | n/a |
+| Cardputer firmware (`firmware/cardputer/`) | Yes: pinned PlatformIO build, app-only Launcher guest image, library mode, status lines for heap, stack and frame timing | Byte-identical rebuilds (game 718,752 B, slot 0xB0000; diagnostics slot 0xC0000; budget 0x200000). Image, slot-budget and symbol gates, each proven by a deliberately broken build. Flash and SD-format writes refused at link time. 84 host test cases. Three independent firmware reviews ([round 3](docs/reviews/2026-12-10-round-3.md)) | Not started | Not started ([session-1 runbook](docs/hardware-session-1.md), [validation plan](docs/hardware-validation-plan.md)) |
+| Hardware session tooling ([#5](https://github.com/skwid138/tandem/issues/5)) | Read-only wrong-device gate, SD-card erase check, status-line summary, a staged runbook | 38 + 8 + 20 script tests, mutation-checked; every runbook block dry-run in zsh against a fake device | n/a | Not started (needs the owner's approval per stage) |
 
 A simulator run or a desktop test is evidence about the engine and the content, never about the device. CI runs the automated checks on every pull request; each job lists what it ran, and a skipped test fails it ([docs/development.md](docs/development.md)).
 
@@ -69,7 +75,7 @@ ctest --test-dir build --output-on-failure
 
 - `-DTANDEM_BUILD_SIMULATOR=OFF` builds without SDL2.
 - Without `uv`, CMake prints `uv not found: the content validation test is not registered` and CTest runs without that test. CI treats a missing test as a failure; locally, check the CMake output.
-- macOS's `make` 3.81 judges file freshness to the second. An edit saved within a second of the previous build can be missed. If a result looks stale, build again from clean (`rm -rf build`); the engine's mutation script does this for every mutant.
+- macOS's `make` 3.81 judges file freshness to the second. An edit saved within a second of the previous build can be missed. If a result looks stale, build again from clean (`rm -rf build`). The mutation scripts don't rely on timestamps: they delete the mutated file's objects before each build and check the restored tree at the end.
 
 CI runs these steps with GCC on Ubuntu 26.04 and with Apple clang on macOS 26, plus a sanitizer build, the firmware host tests and the validator on Python 3.12 to 3.14. [docs/development.md](docs/development.md) has each job's local commands and the exact check names.
 
@@ -96,7 +102,7 @@ The game keys are provisional until the Cardputer keyboard is verified. Every op
 
 ## Writing an adventure
 
-An adventure is a directory of TOML files: `adventure.toml` (title and roles), one file per role (scenes, items and actions) and an optional `walkthrough.toml`. The co-op comes from clues: the answer to one role's prompt appears in the other role's text.
+An adventure is a directory of TOML files: `adventure.toml` (title and roles), one file per role (scenes, items and actions) and an optional `walkthrough.toml`. The co-op comes from clues: the answer to one role's prompt appears in the other role's text, or is worked out from what both players see (a derived answer, `derived_from`).
 
 1. Copy `content/example/` to `private/adventures/<name>/` and change its `id` and `title`. `private/` is git-ignored, so personal adventures never reach Git.
 2. Check it: `uv run --project tools/validate tandem-validate --format text private/adventures/<name>`
@@ -119,7 +125,7 @@ The engine knows nothing about SDL, Arduino or the device. `tandem::Game` and th
 engine/       portable engine: include/tandem (public contract), src, tests
 platform/     host storage, headless runner, SDL2 desktop simulator
 firmware/     Cardputer firmware (PlatformIO)
-content/      example/: the reference adventure (neutral placeholder content)
+content/      example/ and lighthouse/: the reference adventures (neutral placeholder content)
 tools/        validate/: Python content validator
 third_party/  vendored, pinned single-header libraries (see PROVENANCE.md)
 docs/         architecture, content format, development and CI, ADRs, research, hardware validation
