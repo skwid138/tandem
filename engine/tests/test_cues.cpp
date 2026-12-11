@@ -216,13 +216,20 @@ TEST_CASE("a key that already queued a cue gets no navigation cue") {
   CHECK(forKey(before, after, false, true).empty());
 }
 
-TEST_CASE("the error screen appearing, or a save newly failing, is Problem") {
+TEST_CASE("an error shown, or a save newly failing, is Problem") {
   KeyMark before;
   KeyMark error;
   error.screen = 7;
-  error.error = true;
+  error.errorsShown = 1;
   CHECK(names(forKey(before, error)) == "problem");
   CHECK(forKey(error, error).empty());  // still on it: nothing new
+  KeyMark again = error;
+  again.errorsShown = 2;  // shown again: a retry failed
+  CHECK(names(forKey(error, again)) == "problem");
+  KeyMark menu;
+  menu.screen = 8;
+  menu.errorsShown = 2;
+  CHECK(names(forKey(menu, again, true)) == "back");  // back to the error already shown
   KeyMark failed;
   failed.saveFailed = true;
   failed.screen = 2;
@@ -507,4 +514,85 @@ TEST_CASE("an undrained game keeps its first 16 cues") {
   REQUIRE(cues.size() == 16);
   CHECK(cues.front() == Cue::Select);
   CHECK(cues.back() == Cue::Move);
+}
+
+// ---- the error screen's retry and restart (docs/architecture.md) ------------
+
+TEST_CASE("the error screen: a failed retry is Problem, a successful one Select") {
+  MemoryStorage backing = miniContent();
+  RemovableStorage card(backing);
+  card.pull();
+  MemoryStorage saves;
+  Game g(card, saves, Game::Options{"mini", "solo"});
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(drained(g) == "");  // starting on an error is silent, like any start
+  press(g, Key::Enter);     // the card is still out
+  CHECK(drained(g) == "problem");
+  press(g, Key::Enter);  // and again: each failed attempt says so
+  CHECK(drained(g) == "problem");
+  press(g, Key::Down);  // nothing to scroll
+  CHECK(drained(g) == "");
+  card.insert();
+  press(g, Key::Enter);
+  REQUIRE(g.snapshot().screen == "scene");
+  CHECK(drained(g) == "select");
+}
+
+TEST_CASE("unreadable saves: the menu and back are navigation; a confirmed restart is Select") {
+  const std::string slot0 = "mini/slot0/solo.sav";
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  {
+    Game first(content, card, Game::Options{"mini", "solo"});
+    REQUIRE(chooseAction(first, "Take the lamp"));
+  }
+  const std::string bad = card.files[slot0];
+  FaultyStorage saves(card);
+  saves.readFilter = [&card, slot0, bad](const std::string& path, const ReadResult& data) {
+    const auto it = card.files.find(path);
+    return path == slot0 && it != card.files.end() && it->second == bad ? statusRead(ReadResult::Status::Failed)
+                                                                        : data;
+  };
+  Game g(content, saves, Game::Options{"mini", "solo"});
+  REQUIRE(g.snapshot().screen == "error");
+  press(g, Key::Enter);  // a retry still can't read it
+  CHECK(drained(g) == "problem");
+  press(g, Key::Escape);  // the menu
+  CHECK(drained(g) == "back");
+  press(g, Key::Escape);  // back to the error as it was: not a new problem
+  CHECK(drained(g) == "back");
+  REQUIRE(g.snapshot().screen == "error");
+  press(g, Key::Escape);
+  press(g, Key::Enter);  // Continue: the error again, still not a new problem
+  CHECK(drained(g) == "back select");
+  press(g, Key::Escape);
+  press(g, Key::Down);
+  press(g, Key::Enter);  // Restart this role: asks first
+  CHECK(drained(g) == "back move select");
+  press(g, Key::Enter);  // confirmed: the role starts over
+  REQUIRE(g.snapshot().screen == "scene");
+  CHECK(drained(g) == "select");
+}
+
+TEST_CASE("a restart out of unreadable saves that can't be written either is Problem") {
+  const std::string slot0 = "mini/slot0/solo.sav";
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  {
+    Game first(content, card, Game::Options{"mini", "solo"});
+    REQUIRE(chooseAction(first, "Take the lamp"));
+  }
+  FaultyStorage saves(card);
+  saves.readFilter = [slot0](const std::string& path, const ReadResult& data) {
+    return path == slot0 ? statusRead(ReadResult::Status::Failed) : data;
+  };
+  saves.failAllWrites = true;
+  Game g(content, saves, Game::Options{"mini", "solo"});
+  REQUIRE(g.snapshot().screen == "error");
+  press(g, Key::Escape);
+  type(g, "2");
+  drain(g);
+  press(g, Key::Enter);  // confirmed, but the saves can't take it
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(drained(g) == "problem");
 }

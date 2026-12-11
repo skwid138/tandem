@@ -58,7 +58,10 @@ class RevealPacer {
 // the Game handles the key.
 struct KeyMark {
   std::uint8_t screen = 0;  // an opaque screen id: only compared
-  bool error = false;       // the error screen
+  // How many errors the Game has shown: a load, a retry or a restart that
+  // failed. Returning to an error already shown (from its menu) doesn't
+  // count.
+  std::uint32_t errorsShown = 0;
   bool ending = false;      // the ending screen
   // A message after an action that moves the player: continuing enters the
   // new scene.
@@ -75,7 +78,8 @@ inline constexpr std::size_t kMaxKeyCues = 2;
 
 // The cues one key press makes from what it visibly changed, after the cues
 // the Game queued itself while handling it (Accepted, Rejected):
-// - Problem when the error screen appeared or saving newly failed;
+// - Problem when an error was shown (a load, a retry from the error screen
+//   or a restart failed) or saving newly failed;
 // - Ending when an action's outcome reached an ending screen;
 // - then, only if nothing was queued for this key yet, at most one of:
 //   Select or Back (`backKey`) when the screen or the menu's confirmation

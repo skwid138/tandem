@@ -20,7 +20,7 @@ enum class Cue : std::uint8_t {
   Accepted,   // a prompt's answer was accepted
   Rejected,   // a prompt's answer was rejected
   Ending,     // an action led to an ending scene, which is now on screen
-  Problem,    // the error screen appeared, or saving failed (the footer says so)
+  Problem,    // an error was shown (a load, a retry or a restart failed), or saving failed (the footer says so)
 };
 
 inline constexpr std::size_t kCueCount = 9;

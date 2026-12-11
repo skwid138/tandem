@@ -61,7 +61,7 @@ bool RevealPacer::due(std::uint64_t revealMs) {
 std::size_t cuesForKey(const KeyMark& before, const KeyMark& after, bool backKey, bool queuedByKey,
                        Cue out[kMaxKeyCues]) {
   std::size_t n = 0;
-  if ((after.error && !before.error) || (after.saveFailed && !before.saveFailed)) {
+  if (after.errorsShown != before.errorsShown || (after.saveFailed && !before.saveFailed)) {
     out[n++] = Cue::Problem;
   }
   // An ending counts as reached when an action took the player there: the

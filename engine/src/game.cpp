@@ -483,6 +483,7 @@ struct Game::Impl {
   }
 
   void showError() {
+    ++errorsShown;  // a new error, or the same one again after a failed retry (Cue::Problem)
     screen = ScreenId::Error;
     savesError = false;
     errorNotice = {};
@@ -1125,7 +1126,7 @@ struct Game::Impl {
   KeyMark keyMark() const {
     KeyMark m;
     m.screen = static_cast<std::uint8_t>(screen);
-    m.error = screen == ScreenId::Error;
+    m.errorsShown = errorsShown;
     m.ending = screen == ScreenId::Ending;
     m.messageMoves = screen == ScreenId::Message && afterMessage == ScreenId::Scene && afterMessageReveal;
     m.confirming = confirming;
@@ -1202,6 +1203,7 @@ struct Game::Impl {
 
   CueQueue cues;
   RevealPacer revealPacer;
+  std::uint32_t errorsShown = 0;
 };
 
 Game::Game(Storage& content, Storage& saves, Options options)
