@@ -74,6 +74,9 @@ constexpr std::string_view kUnreadableSave =
     "Your saved progress could not be read, so this role starts from the beginning.";
 constexpr std::string_view kMenuTitle = "Menu";
 constexpr std::string_view kMenuContinue = "Continue";
+// The same entry when the menu was opened from the error screen, where
+// nothing is being played.
+constexpr std::string_view kMenuBack = "Back";
 constexpr std::string_view kMenuRestart = "Restart this role";
 constexpr std::string_view kMenuChooseRole = "Choose another role";
 constexpr std::string_view kMenuChooseAdventure = "Choose another adventure";
@@ -1052,7 +1055,7 @@ struct Game::Impl {
           entry.entry = static_cast<std::int16_t>(k);
           entry.number = static_cast<std::uint8_t>(k + 1);
           const MenuEntry e = menu[static_cast<std::size_t>(k)];
-          appendText(e == MenuEntry::Continue     ? kMenuContinue
+          appendText(e == MenuEntry::Continue     ? (menuReturn == ScreenId::Error ? kMenuBack : kMenuContinue)
                      : e == MenuEntry::Restart    ? kMenuRestart
                      : e == MenuEntry::ChooseRole ? kMenuChooseRole
                                                   : kMenuChooseAdventure,
@@ -1127,7 +1130,9 @@ struct Game::Impl {
       case ScreenId::Error:
         return savesError || options.library ? hints::kErrorMenu : hints::kError;
       case ScreenId::Menu:
-        return confirming ? hints::kConfirm : hints::kMenu;
+        return !confirming                   ? hints::kMenu
+               : menuReturn == ScreenId::Error ? hints::kConfirmFromError
+                                               : hints::kConfirm;
     }
     return "";
   }

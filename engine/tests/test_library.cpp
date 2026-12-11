@@ -283,8 +283,8 @@ TEST_CASE("an unplayable entry shows its error; Enter retries; the menu leads ba
   press(g, Key::Enter);
   CHECK(shows(g, "Still failing after 1 retry."));
   press(g, Key::Escape);
-  CHECK(g.screenText().rfind("Menu\n1. Continue\n2. Choose another adventure\n\n", 0) == 0);
-  type(g, "1");  // Continue: back to the error
+  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Choose another adventure\n\n", 0) == 0);
+  type(g, "1");  // Back: to the error
   CHECK(g.snapshot().screen == "error");
   press(g, Key::Escape);
   type(g, "2");

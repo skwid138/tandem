@@ -482,7 +482,7 @@ TEST_CASE("unreadable saves don't lock the role out: Esc, Restart this role and 
 
   press(g, Key::Escape);
   CHECK(g.snapshot().screen == "menu");
-  CHECK(g.screenText().rfind("Menu\n1. Continue\n2. Restart this role\n\n", 0) == 0);
+  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Restart this role\n\n", 0) == 0);
   press(g, Key::Enter);  // Continue: back to the error as it was
   CHECK(onError(g));
   CHECK(g.snapshot().error.find("Save file mini/slot0/solo.sav can't be read.") == 0);
@@ -493,6 +493,8 @@ TEST_CASE("unreadable saves don't lock the role out: Esc, Restart this role and 
   press(g, Key::Escape);
   type(g, "2");
   CHECK(shows(g, "Start this role over from the beginning?"));
+  // Nothing is being played here, so the way out is "back".
+  CHECK(g.screenText().find("Enter: start over  Esc: back") != std::string::npos);
   press(g, Key::Escape);  // not confirmed
   CHECK(g.snapshot().screen == "menu");
   CHECK(saves.writes == 0);
@@ -550,7 +552,7 @@ TEST_CASE("the menu on an unreadable-saves error offers no other role, and a con
   REQUIRE(onError(g));
   press(g, Key::Escape);
   // Choosing another role here would drop any progress held only in memory.
-  CHECK(g.screenText().rfind("Menu\n1. Continue\n2. Restart this role\n\n", 0) == 0);
+  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Restart this role\n\n", 0) == 0);
   press(g, Key::Escape);
   // A retry that now fails on the content shows a content error: no menu.
   content.files["example/archivist.toml"] = "x = [";

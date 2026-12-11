@@ -90,6 +90,9 @@ const char* const kError = "Fix it, then Enter: try again  ;/.";
 const char* const kErrorMenu = "Enter: try again  Esc: menu  ;/.";
 const char* const kMenu = "1-9/Enter: choose  Esc: back";
 const char* const kConfirm = "Enter: start over  Esc: keep playing";
+// The confirmation in a menu opened from the error screen: nothing is being
+// played there.
+const char* const kConfirmFromError = "Enter: start over  Esc: back";
 const char* const kRevealing = "Any key: show all";
 const char* const kSaveFailed = "Saving failed! Progress may be lost.";
 }  // namespace hints

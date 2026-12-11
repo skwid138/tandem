@@ -82,7 +82,7 @@ The layout is a title bar, 11 body rows of 39 columns (X.org misc-fixed 6×10), 
 | Inventory | items carried and their descriptions |
 | Ending | the ending scene; the role's story is over |
 | Error | what failed to load and where; Enter tries again (refreshing the storage first), and a failed attempt says how many have failed. When the saves can't be read, or in the library, Escape opens the menu (Continue; Restart this role for the saves; Choose another adventure in the library) |
-| Menu | Escape from a scene or an ending: Continue, Restart this role, Choose another role (when the role isn't fixed), Choose another adventure (in the library). Leaving a role whose last save failed tries to save once more, and stays if that fails |
+| Menu | Escape from a scene or an ending: Continue, Restart this role, Choose another role (when the role isn't fixed), Choose another adventure (in the library). Opened from the error screen, Continue reads Back and the restart's confirmation offers "Esc: back". Leaving a role whose last save failed tries to save once more, and stays if that fails |
 
 The interaction principles are fixed even though the exact keys are not:
 - Any key finishes a typewriter reveal at once. That key does nothing else.
