@@ -254,9 +254,12 @@ TEST_CASE("presents are capped by the interval, and the last change still goes o
   options.contentRoot = (dir.path / "no-content").string();  // a static error screen
   constexpr std::uint32_t kInterval = 200;
   auto sim = start(options, kInterval);
+  // Taken before the first frame: the pacer starts its interval inside
+  // frame(), so a time taken after it returns can be later than the pacer's
+  // and make a correct present look early on a slow runner.
+  const auto firstPresent = std::chrono::steady_clock::now();
   sim->frame(0);
   REQUIRE(sim->presentCount() == 1);
-  const auto firstPresent = std::chrono::steady_clock::now();
 
   sim->handleEvent(keyDown(SDLK_F2));  // a change right after a present
   sim->frame(0);
