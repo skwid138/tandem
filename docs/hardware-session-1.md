@@ -115,7 +115,7 @@ The owner's lab Cardputer, which holds a real MeshCore identity, may be on the s
 - **Before every download-mode step** (stages 1, 3, 10, 11, and the recovery path): see [below](#before-every-download-mode-step). GNU coreutils first on `PATH` don't matter here: copies use `/bin/cp`; `shasum`, `diskutil` and `dot_clean` are macOS tools.
 - **Evidence** goes to `private/hardware-session-1/<UTC time>/` in your clone: logs, JSON records, images, photos. `private/` and `*.log` are git-ignored. Never put a MAC, serial number or port name into an issue, PR or tracked file. Photos show only the example adventure.
 - **Approvals:** each stage marked **Approval** is a separate go/no-go by the owner. An approval covers one stage only: never its retry, a rollback, or the next stage.
-- **Dry run (2026-12-10, no device):** every block was pasted, in order, into an interactive `zsh -f` in a fresh clone at another path. A fake device stood behind the esptool commands, `diskutil` was a stub, and a scratch folder stood in for the card. The monitor block was replaced by a synthetic log. The build, digests, merged images, gate, writes and summary ran as written. That checks the commands' syntax and paths, not the device's behaviour [HW]. The blocks changed after review 3 were dry-run again the same way.
+- **Dry run (2026-12-10, no device):** every block was pasted, in order, into an interactive `zsh -f` in a fresh clone at another path. A fake device stood behind the esptool commands, `diskutil` was a stub, and a scratch folder stood in for the card. The monitor block was replaced by a synthetic log. The build, digests, merged images, gate, writes and summary ran as written. That checks the commands' syntax and paths, not the device's behaviour [HW]. The blocks changed after review 3 were dry-run again the same way. After review 4, all 34 blocks parse in zsh and bash (`zsh -n`, `bash -n`); stage 4's copy-and-manifest block, stage 8's comparison and stage 9's summary ran in a `zsh -f` against a scratch card folder and synthetic logs, with only a stub `diskutil` on `PATH`. The other new stage 4 blocks run `diskutil list` and `card_check.py`, which were not run against any disk this round: `card_check.py` is tested against a fake `diskutil` only, and its key names for a card reader are [?][HW].
 
 ### Before every download-mode step
 
@@ -651,7 +651,7 @@ Also not one of session 1's stages. With a build that includes #2, the game open
 
    **Expect:** `example` and `second` (and `_diag` if the diagnostics build ran), each with `slot0/` and `slot1/` files for the roles played.
 
-6. Restore the card for other stages: remove `second` and `zbroken` the same way, or prepare it again from stage 4.
+6. Restore the card for other stages: remove `second` and `zbroken` the same way, or prepare it again from stage 4 with new names for its records (for example `card-target-2.json` and `card-manifest-before-2.json`): a record or manifest is never replaced. The stage 8 comparison only holds against a manifest taken after the last change made on the Mac.
 
 ## Sources
 
