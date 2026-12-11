@@ -123,8 +123,9 @@ The engine's error screen tries again on Enter, after the firmware remounts the 
 - **Do, a card pulled mid-game:**
   1. Pull the card and make a state change. **Expect** "Saving failed! Progress may be lost."
   2. Put the card back and make another state change. **Expect** no "Saving failed": one refresh, then a successful save. On the computer, the role's newer slot holds the latest state.
+  3. Optional, with a second card that holds saves of the same adventure and role: pull the card, make a state change, put the *other* card in, make another. **Expect** "Saving failed! Progress may be lost.", and on Choose another role (or adventure) "Your latest progress isn't saved: its save files have changed since this role loaded them. Leave without it?". On the computer, that card's save files are unchanged (SHA-256 before and after). Choosing the role again loads what that card holds.
 - **Saves that can't be read:** if the engine ever shows "Save file ... can't be read", its footer is `Enter: try again  Esc: menu  ;/.`, and Escape opens the menu: Back, then Play from the last readable save if the other save file can be read, then Restart this role. There is no reliable way to cause it on purpose: record it, and which file it names, if it happens [HW].
-- **Record:** the `ev=slow` status lines for each Enter (`key_us` is the remount plus the reload). Also record which error appears when the card is pulled *without* an Enter, for example while choosing another role. A stale FatFs mount must read as Failed, never Missing: a Missing save would start the role over [HW].
+- **Record:** the `ev=slow` status lines for each Enter (`key_us` is the remount plus the reload). Also record which error appears when the card is pulled *without* an Enter, for example while choosing another role. A stale FatFs mount must read as Failed, never Missing: a Missing save would start the role over [HW]. (Before a save, a Missing newest slot is refused as a change since review round 4, so this matters for loading only.)
 - **Failure:**
   - Enter does nothing;
   - a reboot, or a return to Launcher;
