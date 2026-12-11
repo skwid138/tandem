@@ -136,11 +136,13 @@ An external review of PR #14 (at `b47bff7`) found four ways the slots could act 
 - **Now:** `SaveSlots` remembers the bytes of the record it last loaded or verified, and the bytes of its last unverified write. Before every write (a save, or each write of a reset) it reads both slots again; this is no refresh, and the game's one-refresh-per-attempt policy is unchanged. It writes only if:
   - the newest slot still holds exactly the remembered record, or, when no record is known, neither slot holds one of this role;
   - the other slot holds no record of this role that isn't older, except the game's own unverified write (a write that failed may still have landed);
-  - no slot's read fails, except the other slot's beside the remembered record: the game read it when it opened the slots, wrote it since, or the player agreed to replace it (R1). The remembered record is what tells this card from another.
+  - no slot's read fails, except the one the player agreed to replace (R1, "Play from the last readable save"), until a save replaces it. That the game read a slot when it opened them, or wrote it since, is no proof: another copy of the game may have saved there in the meantime. (The first version accepted those; the model test found the counterexample, below.) A slot that stays unreadable couldn't verify a save anyway.
+  - The remembered record is what tells this card from another.
 - **Otherwise nothing is written,** and the save fails with `Failure::Changed` (or `Storage`, when a read failed). The footer says the save failed; leaving the role asks first, saying "its save files have changed since this role loaded them". The ways out are the existing ones: leave without it, then choose the role again, which loads what the slots now hold; Restart this role; or switching the device off and on.
 - **Cost:** two extra small reads per save, and saves come one per state change.
 - **A reload that keeps the progress in memory never reopens the slots** (since R4, below), so it can't take its bearings from a changed card and then write the progress in memory over it.
-- **Residual [I]:** a card holding a byte-identical copy of the remembered record (a cloned card) passes the check; if its other slot then can't be read, it is treated as this game's. Two copies of the game saving the same role to one folder are refused, not merged.
+- **Found by the model test** (`engine/tests/test_save_model.cpp`, seed 15): another copy of the game saved a newer record into the other slot; this game refused to save over it (`Changed`), then that slot stopped reading, and the next save wrote over it because the slot had read fine at open. Regression test: "a newer save from another copy of the game, then unreadable, is never written over".
+- **Residual [I]:** a card holding a byte-identical copy of the remembered record (a cloned card) passes the check. Two copies of the game saving the same role to one folder are refused, not merged. A slot the player agreed to replace is written while it can't be read, whatever another copy may have saved there since.
 
 ### Progress never moves to another adventure id (R4)
 

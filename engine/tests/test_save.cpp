@@ -30,13 +30,6 @@ bool sameState(const PortableState& a, const PortableState& b) {
   return a.scene == b.scene && a.flags == b.flags && a.items == b.items;
 }
 
-// Whether `path` on the card holds a record of `state`.
-bool sameStateIn(const MemoryStorage& card, const std::string& path, const PortableState& state) {
-  const auto it = card.files.find(path);
-  SaveRecord r;
-  return it != card.files.end() && decodeSaveRecord(it->second, "mini", "solo", r) && sameState(r.state, state);
-}
-
 // Gives a body (everything before the crc line) a valid crc line, so tests
 // can build records that are intact but wrong in another way.
 std::string reseal(const std::string& body) {
@@ -1194,25 +1187,25 @@ TEST_CASE("with no record known, a record that appeared is never written over") 
   CHECK(slots.save(stepState(1)));
 }
 
-TEST_CASE("a slot that can't be read before a save: accepted only beside the known newest record") {
+TEST_CASE("a slot that can't be read before a save is written only if the player agreed to replace it") {
   MemoryStorage card = twoSaves();  // slot 1 newest
   FaultyStorage storage(card);
   SaveSlots slots(storage);
   PortableState loaded;
   REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
-  // The newest record can't be read: nothing tells this card from another.
-  storage.readFilter = [](const std::string& p, const ReadResult& d) {
-    return p == kSlot1 ? statusRead(ReadResult::Status::Failed) : d;
-  };
-  const int writes = storage.writes;
-  CHECK_FALSE(slots.save(stepState(3)));
-  CHECK(slots.lastFailure() == SaveSlots::Failure::Storage);
-  CHECK(storage.writes == writes);
-  // The other slot (read at open, older) can't be read: the save replaces it.
-  storage.readFilter = [&card](const std::string& p, const ReadResult& d) {
-    return p == kSlot0 && sameStateIn(card, kSlot0, stepState(1)) ? statusRead(ReadResult::Status::Failed) : d;
-  };
-  CHECK(slots.save(stepState(3)));
+  for (const std::string& failing : {kSlot1, kSlot0}) {
+    // The newest record can't be read: nothing tells this card from another.
+    // The other slot can't be read: it was read at open, but may have been
+    // written since (see the next test).
+    CAPTURE(failing);
+    storage.readFilter = [failing](const std::string& p, const ReadResult& d) {
+      return p == failing ? statusRead(ReadResult::Status::Failed) : d;
+    };
+    const int writes = storage.writes;
+    CHECK_FALSE(slots.save(stepState(3)));
+    CHECK(slots.lastFailure() == SaveSlots::Failure::Storage);
+    CHECK(storage.writes == writes);
+  }
   // With no record known, a slot that can't be read could be anything.
   MemoryStorage empty;
   FaultyStorage fresh(empty);
@@ -1225,4 +1218,48 @@ TEST_CASE("a slot that can't be read before a save: accepted only beside the kno
   CHECK_FALSE(none.save(stepState(1)));
   CHECK(none.lastFailure() == SaveSlots::Failure::Storage);
   CHECK(fresh.writes == 0);
+  // The player agreed to replace slot 1 (Play from the last readable save):
+  // it is written while it can't be read, until a save replaces it.
+  // Slot 1 can't be read until it holds stepState(5).
+  const std::string five = encodeSaveRecord(2, "mini", "solo", stepState(5));
+  FaultyStorage agreed(card);
+  agreed.readFilter = [&card, five](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 && card.files[kSlot1] != five ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  SaveSlots consented(agreed);
+  REQUIRE(consented.open("mini", "solo", loaded, true) == SaveSlots::Found::Record);
+  agreed.fault = {agreed.writes + 1, 10, false, false, false};
+  CHECK_FALSE(consented.save(stepState(4)));  // torn: slot 1 is still the one to replace
+  CHECK(consented.save(stepState(5)));
+  // Once replaced, slot 1 holds the newest record, and must read as such.
+  agreed.readFilter = [](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  CHECK_FALSE(consented.save(stepState(6)));
+  CHECK(consented.lastFailure() == SaveSlots::Failure::Storage);
+}
+
+TEST_CASE("a newer save from another copy of the game, then unreadable, is never written over") {
+  // Found by the model test (seed 15): the other slot was read at open, so
+  // a read failure there was taken as harmless. But another copy of the game
+  // had saved there since, and this game had even refused to save over it.
+  for (const bool seenFirst : {true, false}) {
+    CAPTURE(seenFirst);
+    MemoryStorage card = twoSaves();  // this game: slot 1 newest, sequence 2
+    FaultyStorage storage(card);
+    SaveSlots slots(storage);
+    PortableState loaded;
+    REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
+    card.files[kSlot0] = encodeSaveRecord(3, "mini", "solo", stepState(70));  // the other copy
+    const auto other = card.files;
+    if (seenFirst) {
+      CHECK_FALSE(slots.save(stepState(3)));
+      CHECK(slots.lastFailure() == SaveSlots::Failure::Changed);
+    }
+    storage.readFilter = [](const std::string& p, const ReadResult& d) {
+      return p == kSlot0 ? statusRead(ReadResult::Status::Failed) : d;
+    };
+    CHECK_FALSE(slots.save(stepState(4)));
+    CHECK(card.files == other);
+  }
 }

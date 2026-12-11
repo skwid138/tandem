@@ -240,10 +240,12 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
   newestSequence_ = 0;
   usable_ = false;
   readable_ = false;
+  replaceable_ = -1;
   unreadablePath_.clear();
   newestRecord_.clear();
   attempt_.clear();
   bool anyFile = false;
+  int failed = -1;
   SaveRecord newest;
   std::string newestBytes;
   for (int slot = 0; slot < 2; ++slot) {
@@ -258,6 +260,7 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
     // good progress (a card pulled or not yet remounted).
     if (data.status == ReadResult::Status::Failed && unreadablePath_.empty()) {
       unreadablePath_ = path;
+      failed = slot;
     }
     SaveRecord record;
     if (!data.ok() || !decodeSaveRecord(data.data, adventureId, roleId, record)) {
@@ -284,6 +287,7 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
     return Found::Unavailable;
   }
   usable_ = true;
+  replaceable_ = failed;  // with replaceUnreadable: the slot the player agreed to replace
   if (newestSlot_ >= 0) {
     newestRecord_ = std::move(newestBytes);
     out = std::move(newest.state);
@@ -344,6 +348,7 @@ bool SaveSlots::save(const PortableState& state) {
   newestSequence_ = sequence;
   newestRecord_ = std::move(attempt_);
   attempt_.clear();
+  replaceable_ = -1;  // replaced
   lastFailure_ = Failure::None;
   return true;
 }
@@ -359,11 +364,13 @@ bool SaveSlots::unchanged() {
   for (int slot = 0; slot < 2; ++slot) {
     const ReadResult data = storage_.read(slotPath(adventureId_, roleId_, slot), kMaxSaveRecordBytes);
     if (data.status == ReadResult::Status::Failed) {
-      // Beside the known newest record (checked in its own turn), this game
-      // read this slot at open(), wrote it since, or the player agreed to
-      // replace it: it can't hold newer progress. Without that record,
-      // nothing tells this card from another.
-      if (slot == newestSlot_ || newestSlot_ < 0) {
+      // Only the slot the player agreed to replace (open() with
+      // replaceUnreadable) may be written unread. Any other may have been
+      // written since it was last read, by another copy of the game, so it
+      // may hold newer progress; that the game read it once is no proof
+      // (found by the model test, test_save_model.cpp). A slot that stays
+      // unreadable couldn't verify a save anyway.
+      if (slot != replaceable_) {
         lastFailure_ = Failure::Storage;
         return false;
       }
@@ -449,6 +456,7 @@ bool SaveSlots::resetDespiteUnreadable(const PortableState& fresh) {
     }
   }
   attempt_.clear();
+  replaceable_ = -1;
   if (!clear || newest < 0) {
     // Not started over: the slots stay closed, and a retry opens them again.
     readable_ = false;

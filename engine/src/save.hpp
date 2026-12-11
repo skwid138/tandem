@@ -101,9 +101,8 @@ class SaveSlots {
   // restored backup or another copy of the game saving to the same folder
   // never loses its progress to this game's, and this game's verified save
   // is never outranked behind its back. A slot that can't be read is
-  // accepted only beside the known newest record (this game read it, wrote
-  // it, or the player agreed to replace it); otherwise nothing is written
-  // (Failure::Storage).
+  // written only if the player agreed to replace it (open() with
+  // replaceUnreadable); otherwise nothing is written (Failure::Storage).
   bool save(const PortableState& state);
 
   // Discards progress: writes `fresh` to both slots, one after the other, so
@@ -168,6 +167,9 @@ class SaveSlots {
   bool usable_ = false;
   // Found::Unavailable, beside a valid record (hasReadableRecord()).
   bool readable_ = false;
+  // The slot the player agreed to replace although it couldn't be read
+  // (open() with replaceUnreadable), until a save replaces it; else -1.
+  int replaceable_ = -1;
   Failure lastFailure_ = Failure::None;
 };
 
