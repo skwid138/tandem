@@ -64,7 +64,10 @@ TEST_CASE("hidden directories are skipped; one without a loadable adventure.toml
   CHECK(dirsOf(lib) == std::vector<std::string>{"assets", "broken", "empty", "good", "noformat"});
   for (const char* dir : {"assets", "broken", "empty", "noformat"}) {
     CAPTURE(std::string(dir));
-    const LibraryEntry& e = entry(lib, dir);
+    // A named string, not a temporary: GCC 15's -Wdangling-reference can't
+    // tell that the returned reference points into lib.
+    const std::string name(dir);
+    const LibraryEntry& e = entry(lib, name);
     CHECK(e.state == LibraryEntry::State::Broken);
     CHECK(e.id.empty());
     CHECK(e.label == std::string(dir) + " (can't be loaded)");
