@@ -4,10 +4,12 @@ A first plan for the owner to check the firmware on a real Cardputer ADV. **Noth
 
 Status: firmware built and checked automatically (see [docs/research/embedded-platform.md](research/embedded-platform.md)); **hardware-validated: nothing yet.**
 
+**The first session** ([#5](https://github.com/skwid138/tandem/issues/5)) has its own step-by-step runbook: [docs/hardware-session-1.md](hardware-session-1.md). It covers the recovery path, factory-only data, wrong-device protection, exact commands, evidence and stop points for the game alone on a new Cardputer ADV, and refers back here for each stage's expectations.
+
 ## Which device
 
 - **Do not use the lab's existing Cardputer ADV for game testing** while it holds the MeshCore identity, unless the lab's backup procedure has been followed first: a verified full-flash backup and identity check as described in cardputer-lab's [`docs/guides/meshcore-identity-backup.md`](https://github.com/skwid138/cardputer-lab/blob/main/docs/guides/meshcore-identity-backup.md) (L1 full flash image, L2 verification), stored where the lab keeps private backups. A lost identity cannot be recreated.
-- **Preferred:** a second, disposable Cardputer ADV for stages 1–5 (standalone). The game firmware is built to write nothing to the flash, but installing any firmware is itself a flash write.
+- **Preferred:** a second, disposable Cardputer ADV for stages 1–5 (standalone). The game firmware is built to write nothing to the flash, but installing any firmware is itself a flash write. Session 1 uses a new, unprovisioned ADV (no identity, no personal data). For that device only, the owner waived a factory flash backup ([runbook](hardware-session-1.md#the-target-and-its-exception)).
 - **Under Launcher** (stage 7) the install is done by Launcher on the lab's device, following the lab's own slot plan and gates. This repository supplies the image, its SHA-256 and its check report; deploying it is cardputer-lab's work.
 
 ## Preconditions (every stage)
@@ -20,14 +22,18 @@ Status: firmware built and checked automatically (see [docs/research/embedded-pl
 
 ## How the firmware would be written (owner only, with approval)
 
-- **Standalone, disposable device:** the owner builds, then writes with PlatformIO (`pio run -e <env> -t upload`) or writes the merged image from `firmware/cardputer/README.md` with esptool. Either writes the bootloader, partition table, `boot_app0.bin` and the app. If download mode is needed: side switch off, hold G0, connect USB-C, release G0 (cardputer-lab hardware reference).
+- **Standalone, disposable device:** the owner builds, then writes with PlatformIO (`pio run -e <env> -t upload`) or writes a merged image with esptool. Either writes the bootloader, partition table, `boot_app0.bin` and the app. Session 1 uses the merged image, made with the image headers kept as built (the same bytes PlatformIO's upload writes), behind the wrong-device gate ([runbook](hardware-session-1.md), stages 2 and 3). If download mode is needed: side switch off, hold G0, connect USB-C, release G0 (cardputer-lab hardware reference).
 - **Under Launcher:** only `firmware.bin`, through Launcher, per the lab's procedure (stage 7).
-- **Recovery** for a standalone device: rewrite its previous firmware (or the lab's backup image) in download mode. The firmware never disables USB, JTAG or download mode and burns no eFuses.
+- **Recovery** for a standalone device: rewrite its previous firmware (the lab's device: only its own backup image, by the lab's procedure) in download mode. The firmware never disables USB, JTAG or download mode and burns no eFuses. For session 1's device: [the runbook's recovery path](hardware-session-1.md#recovery-path), including M5Stack's published factory images.
 - **Recovery from a crash loop** (bad content that crashes the game): after a crash, watchdog or brownout reset the game shows "The game restarted ... Press any key to continue" and loads nothing until a key is pressed. If it crashes again: switch off, take the SD card out, check or replace the adventure files on a computer (from `content/example/`), and try again. Without a card the game only shows "No SD card".
 
-## Flash mode note (owner, with the lab)
+## Flash mode note
 
-The image header says DIO (PlatformIO writes `dio` for a `qio` board), and the precompiled libraries run the flash in QIO (`CONFIG_ESPTOOLPY_FLASHMODE_QIO`). At boot, ESP-IDF's `esp_flash_init_main` calls the chip driver's `set_io_mode`; in QIO mode it reads the flash status register and, only if the Quad Enable bit is clear, writes it once with QE set. It never clears QE (ESP-IDF v5.5.5 `spi_flash_chip_generic.c`, `force_check = false`). This is a write to the flash's non-volatile status register that the firmware's guards cannot block, because it happens before the app runs. **Before stage 7, confirm with the lab which flash mode the resident MeshCore build and Launcher use.** If both already run QIO, QE is set and nothing is written; nothing in ESP-IDF clears it again, so the two builds cannot keep flipping it [I; HW: read the status register before and after, read only, with the lab's tools].
+The image header says DIO (PlatformIO writes `dio` for a `qio` board), and the precompiled libraries run the flash in QIO (`CONFIG_ESPTOOLPY_FLASHMODE_QIO`). At boot, ESP-IDF's `esp_flash_init_main` calls the chip driver's `set_io_mode`; in QIO mode it reads the flash status register and, only if the Quad Enable bit is clear, writes it once with QE set. It never clears QE (ESP-IDF v5.5.5 `spi_flash_chip_generic.c`, `force_check = false`). This is a write to the flash's non-volatile status register that the firmware's guards cannot block, because it happens before the app runs.
+
+- **Under Launcher (stage 7): answered from source and release binaries** (read-only, no device). M5Launcher 3.0.0's bootloader and app run QIO: its bootloader is byte-identical to its framework's `bootloader_qio_80m` (ESP-IDF v5.5.4). zbruceli MeshCore v0.5.0, and builds of it for the `m5stack-stamps3` board, link Arduino-ESP32 2.0.17's `qio_qspi` libraries. So Launcher's bootloader sets QE before the game starts, and the game's check writes nothing. Nothing in ESP-IDF clears QE again, so the builds can't keep flipping it [V source, coordinator's flash-mode research 2026-12-10].
+- **Standalone (the merged image, stages 1–5):** the game's own bootloader is the framework's `bootloader_qio_80m.elf` in a DIO image header (PlatformIO's `_get_board_flash_mode` writes `dio` for a `qio` board; the ELF links `bootloader_enable_qio_mode`), so it sets QE once if it is clear [V build, I behaviour].
+- **Still [HW]:** a read-only status-register read before the first write and after the first boot (and again around the Launcher stage), each with the owner's approval. On the ADV's GigaDevice-class flash (JEDEC manufacturer `c8`), QE is bit 9 of `esptool read-flash-status --bytes 2`. It must be set, or go from clear to set exactly once, and never clear afterwards. The first session records it: [docs/hardware-session-1.md](hardware-session-1.md).
 
 ## Stages
 
@@ -42,8 +48,8 @@ Each stage lists what to do, what should happen, what counts as a failure, and h
 ### Stage 1: boot and screen (`cardputer-diag`, no SD card)
 
 - **Do:** write `cardputer-diag`, remove the SD card, switch on. Optionally open the USB serial console (115200). The diagnostics build first shows "Diagnostics: writes test files to the SD card ... Press any key to start"; press a key.
-- **Expect:** a "No SD card" screen in a 6 × 8 font, readable, right way up, the version line at the bottom matching the build. Serial: `[tandem] tandem-adventure 0.1.0+g...` and a `boot:` line with heap figures, `flash writes refused 0` and `formats refused 0`. The `boot:` line is printed after the frame is allocated: **record its free heap and largest block**, the figures the engine's content-size limits depend on (estimate 230–280 KB).
-- **Failure:** repeated boot banners (reboot loop), a blank or white screen, wrong orientation, `flash writes refused` above 0.
+- **Expect:** a "No SD card" screen in a 6 × 8 font, readable, right way up, the version line at the bottom matching the build. Serial: `[tandem] tandem-adventure 0.1.0+g...` and a status line `[tandem] status v=1 ev=boot ...` with `flash_refused=0` and `formats_refused=0` (format: [firmware/cardputer/README.md](../firmware/cardputer/README.md#status-lines); if the console opened too late, press Enter in it to get the `boot` line again). It is sampled after the frame is allocated: **record its `heap_total`, `heap_free` and `heap_largest`**, the figures the engine's content-size limits depend on (estimate 230–280 KB free).
+- **Failure:** repeated boot banners (reboot loop), a blank or white screen, wrong orientation, `flash_refused` above 0.
 - **Recovery:** switch off; reflash the previous firmware in download mode.
 
 ### Stage 2: SD, content load and frame (`cardputer-diag`, SD card in)
@@ -110,7 +116,7 @@ Edit files **on the test card only**, never in the repository:
 
 - **Do (cardputer-lab):** install `cardputer` `firmware.bin` as a guest with the lab's gates, then start it from Launcher. Before and after, read back (read only) and hash the NVS, otadata and coredump partitions and check the MeshCore identity with the lab's tools.
 - **Software reset:** with `cardputer-diag` installed the same way, type `reset` and Enter on the diagnostics screen; it calls `esp_restart()`. **Expect** (per the lab's Launcher research) the diagnostics build to come back, not Launcher.
-- **Expect:** the game boots to the title screen. Power off and on returns to Launcher. A software reset returns to the game. NVS, otadata and coredump hashes unchanged; MeshCore identity unchanged; `flash writes refused 0` in the log.
+- **Expect:** the game boots to the title screen. Power off and on returns to Launcher. A software reset returns to the game. NVS, otadata and coredump hashes unchanged; MeshCore identity unchanged; `flash_refused=0` in the status lines.
 - **Failure:** any changed partition hash or identity check; the game not starting from Launcher (bootloader compatibility); Launcher not returning on power-on.
 - **Recovery:** the lab's restore procedure, with its own approvals.
 

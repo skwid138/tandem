@@ -1,0 +1,469 @@
+# Hardware session 1: the game alone on a new Cardputer ADV
+
+The runbook for the first hardware session ([#5](https://github.com/skwid138/tandem/issues/5)). One new, unprovisioned Cardputer ADV plays the game alone, with the merged image written at 0x0. It covers the target, the recovery path, factory-only data, wrong-device protection, then the stages in order, then what comes later. The general plan, with expectations for every stage, is [docs/hardware-validation-plan.md](hardware-validation-plan.md). This runbook is the exact procedure for session 1 and refers to the plan for details.
+
+**Nothing here has been executed.** Prepared 2026-12-10 from source, documentation and builds only. Every [HW] item is open until the owner runs it.
+
+Labels: **[V]** verified against a cited primary source (or measured here) · **[S]** secondary source · **[I]** inference · **[HW]** needs physical validation · **[?]** unresolved.
+
+## The target and its exception
+
+- **Device:** one new Cardputer ADV (ESP32-S3FN8, 8 MB flash, no PSRAM). Never powered on, no MeshCore identity, no personal data. A new microSD card.
+- **No factory flash backup is required for this device.** This is the owner's explicit exception for this one unprovisioned device. It never applies to a provisioned device, such as the lab's, whose backups follow cardputer-lab's procedure. An optional 30-second read is offered in stage 1 anyway.
+- **Never restore another device's identity or device-specific flash data onto this device.** This session writes only images built from this repository or M5Stack's published factory images, never a flash image read from another device.
+- **Power: the side switch stays off for the whole session, and USB powers the device.** That is how download mode is entered, so the chip runs on USB alone [V M5Stack docs]; that the game boots the same way is [I][HW]. If the screen stays dark on USB alone, switch on and note it. Battery-only play is a later stage. Connect and disconnect the card and cables only with USB unplugged (the plan's precondition 4).
+- **The Cap LoRa-1262 stays off for session 1.** M5Stack's Mesh Kit guide says to remove the Cap before flashing, without a reason [S: cardputer-lab hardware reference]. The game never uses the radio. The Cap stages come later (plan stage 6), with the antenna attached before power-on.
+
+## Recovery path
+
+| Fact | Evidence |
+|---|---|
+| ROM download mode: side switch **off**, hold **G0**, connect USB-C, release G0 once powered. The screen stays dark. USB powers the device even with the switch off | [V] M5Stack docs, [Cardputer-Adv](https://docs.m5stack.com/en/core/Cardputer-Adv) and its [factory-restore guide](https://docs.m5stack.com/en/guide/restore_factory/cardputer_adv), read 2026-12-10 |
+| Strapping: GPIO0 low (G0 has a 10 kΩ pull-up) and GPIO46 low at reset select download boot | [V] cardputer-lab hardware reference (ESP32-S3 datasheet v2.2, ADV schematic v1.0) |
+| The download-mode loader is in mask ROM. No flash write can remove it, and nothing here burns eFuses or enables secure boot or flash encryption, which could restrict it. The gate refuses a device with either enabled | [V] ESP32-S3 boot architecture; `device_gate.py` |
+| The USB port is the chip's own USB-Serial/JTAG controller (`/dev/cu.usbmodem*` on macOS). The ROM brings it up in download mode whatever the flash holds | [V] [ESP-IDF USB-Serial/JTAG console guide](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-guides/usb-serial-jtag-console.html) (v5.5) |
+| If an application reconfigures the USB pins or disables the controller, the port disappears. Recovery is manual download mode (GPIO0 low and a reset) | [V] same guide. The game does neither: it uses that controller as its console (`ARDUINO_USB_MODE=1`, `ARDUINO_USB_CDC_ON_BOOT=1`) [V build flags] |
+| esptool can also reset a running chip into download mode through that controller, while the running firmware keeps it enabled. This runbook never relies on it: every esptool call uses `--before no-reset` | [V] esptool v5.4.0 `loader.py`; [I] for this firmware |
+| After a panic the libraries reboot at once (`CONFIG_ESP_SYSTEM_PANIC_REBOOT_DELAY_SECONDS 0`), so a crash loop makes the port come and go. Manual download mode still works, because the ROM decides before any application code runs | [V] libs' `sdkconfig.h`; [I] behaviour [HW] |
+| The game cannot crash-loop through content: after a panic, watchdog or brownout reset it shows "The game restarted" and waits for a key before loading anything | [V] `src/main.cpp`; [HW] |
+
+**Recover a device that won't boot, crash-loops or has no port:**
+
+1. Switch off, unplug USB. Take out the SD card (removes the content as a cause).
+2. Hold G0, connect USB-C (a data cable, directly, no hub), release G0. The screen stays dark.
+3. Find the port (stage 1, steps 1 and 3). No new port: try another cable or Mac port, and repeat.
+4. Run the gate's `check` (stage 3) to confirm it's this device, then write a known-good image with its own approval: this session's game image (`tandem-game-merged.bin`), or M5Stack's factory image (below).
+5. If the gate refuses or esptool can't connect, stop and report. Don't improvise writes.
+
+An interrupted write is recoverable the same way: the ROM is unaffected. Don't boot the half-written image; enter download mode and write again. A retry is a new write and needs its own approval.
+
+**Back to the factory firmware.** M5Stack publishes the ADV's factory demo as merged images written at 0x0 [V GitHub API, 2026-12-10]:
+
+| Release | Asset | SHA-256 | Published |
+|---|---|---|---|
+| `m5stack/M5Cardputer-UserDemo` `ADV-V0.3` | `K132-Adv-Cardputer-Adv-UserDemo-V0.3_0x0.bin` (2,690,480 B) | `7bb1532427c875445b16186b6139afa371f67ddbdc83ae5bfe4a9089c7883b74` | 2025-11-17 |
+| same, `ADV-V0.2` | `K132-Adv-Cardputer-Adv-UserDemo-V0.2_0x0.bin` (2,666,240 B) | `aef6b3f57d5ef801d424c6429d18f491ab9ef6ce091e4e9cd3a1157c3d5f0e57` | 2025-10-23 |
+
+M5Burner offers the same firmware [S]. Whether this unit shipped with one of these versions is unknown [?]. Writing one is a device write and needs its own approval, behind the gate.
+
+## Factory-only data: what a full write makes irrecoverable
+
+The merged image covers 0x0 up to the end of the game app (about 0x0BD000). `esptool merge-bin` fills every gap with 0xFF [V esptool v5.4.0 `cmds.py` `merge_bin`], so writing it at 0x0 replaces everything in that range. Flash beyond it is left as it was.
+
+| Data | Where | After the write | Matters? |
+|---|---|---|---|
+| Base MAC, chip revision, ADC calibration, flash and security configuration | eFuse (one-time programmable), not flash | **Untouched.** `write-flash` cannot reach eFuse, and nothing here runs `espefuse` | [V] ESP-IDF/esptool. **Never run any `espefuse` command** |
+| ROM bootloader (download mode) | mask ROM | Untouched | [V] |
+| Factory bootloader | flash 0x0 | Replaced by the game's | Re-obtainable from M5Stack's published images, if the unit's version is published [?] |
+| Factory partition table | flash 0x8000 | Replaced by Arduino's `default_8MB.csv` | The factory layout is known: `nvs` 0x9000/0x4000, `otadata` 0xD000/0x2000, `phy_init` 0xF000/0x1000, `factory` 0x10000/4 MB [V] UserDemo `ADV-V0.3` `partitions.csv`; cardputer-lab firmware catalog |
+| NVS contents | flash 0x9000–0xCFFF (factory layout) | Erased (0xFF padding) | The demo's settings namespace `cardputer` [V source `settings.cc`] and M5GFX's board-autodetect result [I]. **PHY (RF) calibration data**: none on a never-powered unit. In any case ESP-IDF does a full calibration and stores the result when NVS has none, about 100 ms once [V ESP-IDF [RF calibration](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-guides/RF_calibration.html)]. M5 factory-test records: none documented [?]. **Nothing the game or a later firmware needs** [I] |
+| `phy_init` partition | flash 0xF000 | Erased | Not used by default (`CONFIG_ESP_PHY_INIT_DATA_IN_PARTITION` off: the PHY init data is built in) [V ESP-IDF docs; UserDemo `sdkconfig.defaults` doesn't set it] |
+| Factory app | flash 0x10000, about 2.6 MB | The first ~0.7 MB overwritten; the rest orphaned (never booted, harmless) until a later write | Re-obtainable as above [?] |
+| Flash status register: Quad Enable (QE) bit | inside the flash chip, non-volatile, invisible to flash reads | The game's QIO bootloader sets QE once if it is clear; nothing ever clears it | Harmless and normal for QIO firmware. Recorded before and after (stages 1, 3, 9) [HW]. See the [plan's flash-mode note](hardware-validation-plan.md#flash-mode-note) |
+| SD card | the card | Untouched by flashing | — |
+
+**Conclusion [I]:** the only bytes that can't come back are this unit's exact factory NVS contents and, if its factory build isn't one of the published versions, that build. Neither holds anything the game, MeshCore or Launcher needs. The owner waived the backup for this device. Stage 1's optional read would preserve both anyway.
+
+## Wrong-device protection
+
+The owner's lab Cardputer, which holds a real MeshCore identity, may be on the same Mac. Layers, each enough alone to stop a write to it:
+
+1. **Physical:** unplug the lab device from the Mac for the whole session. Its MAC goes on a deny list instead.
+2. **Download mode only:** every esptool call in this runbook uses `--before no-reset --after no-reset`. A device running firmware is never reset and cannot answer [V esptool v5.4.0 `loader.py`: `no-reset` skips the reset sequence]. Only a device the owner put into download mode by hand can be read or written.
+3. **Port:** the target's port is the one that appears when the new device is plugged in (stage 1).
+4. **`identify`** ([`firmware/cardputer/scripts/device_gate.py`](../firmware/cardputer/scripts/device_gate.py), read-only): records the target only if it is an ESP32-S3 with exactly one MAC, 8 MB of flash, and secure boot and flash encryption off. Its MAC must be on no deny list, and its partition table must have **no filesystem partition**. The factory layout has none; the lab's MeshCore identity lives in one (`mcdata`, SPIFFS). The record is never overwritten.
+5. **`check` before every write,** chained with `&&`: the same reads, and the MAC must equal the recorded target's. A refusal or an esptool failure stops the chain, so nothing is written.
+
+**Why not the lab's gates:** cardputer-lab's `rgate`, `fgate`, `pgate` and `egate` bind each write to a verified backup image and a recovery session of a provisioned device (`tools/recovery/recovery.sh`, `docs/guides/meshcore-identity-backup.md`). A new device with no backup has nothing to bind. The part that applies is mirrored here without depending on the lab: `macrec` (exactly one MAC), `security_ok`, and the `gate && write` pattern. Additions: the partition-table test and `--before no-reset`.
+
+**Limits:** checks run at fixed points. Each esptool call is its own connection, so a device swapped between `check` and the write is not excluded; physical separation covers that. The gate is tested against a fake esptool that prints esptool v5.4.0's output (36 tests; mutation check: 24 of 25 mutants killed, the other equivalent) [V], not against hardware [HW].
+
+## How to run the command blocks
+
+- Use Terminal with zsh (or bash). **Blocks contain no comments.** Interactive zsh doesn't treat `#` as a comment by default, so a pasted comment becomes arguments. Every explanation is in the text around the blocks.
+- Paste one block, then compare its output with **Expect** before going on.
+- Placeholders are UPPERCASE: `/ABSOLUTE/PATH/TO/TANDEM`, `/dev/cu.usbmodemXXXX`, `/Volumes/TANDEM`, `/dev/diskN`. Replace them before pressing Enter.
+- Every command that talks to the device names its port as `"${PORT:?set PORT first}"`: if `PORT` isn't set in this window, the shell stops the whole line before anything runs.
+- Output paths are absolute (`$EV/...`). GNU coreutils first on `PATH` don't matter here: copies use `/bin/cp`; `shasum`, `diskutil` and `dot_clean` are macOS tools.
+- **Evidence** goes to `private/hardware-session-1/<UTC time>/` in your clone: logs, JSON records, images, photos. `private/` and `*.log` are git-ignored. Never put a MAC, serial number or port name into an issue, PR or tracked file. Photos show only the example adventure.
+- **Approvals:** each stage marked **Approval** is a separate go/no-go by the owner. An approval covers one stage only: never its retry, a rollback, or the next stage.
+- **Dry run (2026-12-10, no device):** every block was pasted, in order, into an interactive `zsh -f` in a fresh clone at another path. A fake device stood behind the esptool commands, `diskutil` was a stub, and a scratch folder stood in for the card. The monitor block was replaced by a synthetic log. The build, digests, merged images, gate, writes and summary ran as written. That checks the commands' syntax and paths, not the device's behaviour [HW].
+
+### Session setup (every Terminal window)
+
+```sh
+cd /ABSOLUTE/PATH/TO/TANDEM
+REPO="$(git rev-parse --show-toplevel)"
+FW="$REPO/firmware/cardputer"
+ESPTOOL="$REPO/.cache/platformio/packages/tool-esptool/esptool"
+PIO="$REPO/.cache/pio-venv/bin/pio"
+GATE="$FW/scripts/device_gate.py"
+export PLATFORMIO_CORE_DIR="$REPO/.cache/platformio"
+export PLATFORMIO_SETTING_ENABLE_TELEMETRY=no
+"$ESPTOOL" version
+git -C "$REPO" status --short
+git -C "$REPO" log -1 --format='%H %cs %s'
+```
+
+- **Expect:** `esptool v5.4.0` and `5.4.0`; no output from `git status` (a clean tree); the commit you mean to test. The PlatformIO toolchain must already be set up (firmware README, "Build").
+- **Stop if** the tree isn't clean: the build would be `.dirty` and its digest tied to no commit.
+
+The first window creates the evidence folder, once:
+
+```sh
+mkdir -p "$REPO/private/hardware-session-1"
+EV="$REPO/private/hardware-session-1/$(date -u +%Y%m%dT%H%M%SZ)"
+mkdir -m 700 "$EV"
+echo "$EV"
+```
+
+Every other window, or after a restart, picks up the newest folder. Check that the printed path is the session's:
+
+```sh
+EV="$(ls -d "$REPO"/private/hardware-session-1/2* | tail -n 1)"
+echo "$EV"
+```
+
+The deny list: copy the lab device's MAC record into the session. cardputer-lab's backup procedure keeps one `mac.txt` per backup folder.
+
+```sh
+/bin/cp /ABSOLUTE/PATH/TO/LAB/BACKUP/mac.txt "$EV/deny-macs.txt"
+python3 -I -c 'import sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() and not l.startswith("#")), "MAC(s) on the deny list")' "$EV/deny-macs.txt"
+```
+
+- **Expect:** `1 MAC(s) on the deny list`.
+- With no MAC record for the lab device, write a file with only a comment instead, and keep the lab device unplugged: `echo '# no other device recorded' > "$EV/deny-macs.txt"`.
+
+## Stages
+
+| # | Stage | Writes | Approval |
+|---|---|---|---|
+| 0 | Before the session | nothing | — |
+| 1 | Identify the device | nothing (reads in download mode) | **yes**: opens the serial port |
+| 2 | Build and record digests | nothing on the device | — |
+| 3 | Write the game (merged image) | **the device's flash** | **yes** |
+| 4 | Prepare the SD card | **the SD card** (formatting erases it) | **yes** |
+| 5 | First boot and display | nothing (the game writes nothing without a card) | **yes**: runs new firmware, opens the serial port |
+| 6 | SD access and content loading | the game creates `/tandem/saves/...` | **yes** |
+| 7 | Keyboard | saves, as play does | with 6 |
+| 8 | Save and load across a power cycle | saves | with 6 |
+| 9 | Memory, stack and frame timing | nothing | — (reads logs) |
+| 10 | Diagnostics build (optional) | **the device's flash**, then `/tandem/saves/_diag/` | **yes**, per write |
+| 11 | Close: status register and evidence | nothing (reads in download mode) | **yes**: opens the serial port |
+
+### Stage 0: before the session (host only, no device)
+
+- Unplug the lab Cardputer from this Mac. Close every serial monitor and esptool window.
+- Remove the Cap LoRa-1262 from the new device if it is fitted (switch off first).
+- Have a data-capable USB-C cable (no hub), the new microSD card, and a phone for photos.
+
+### Stage 1: identify the device (read-only) — **Approval:** opens the serial port
+
+1. List the ports before the device is connected:
+
+   ```sh
+   ls /dev | grep cu.usbmodem > "$EV/ports-before.txt"
+   cat "$EV/ports-before.txt"
+   ```
+
+   **Expect:** no line, or only devices you can name. No other Cardputer may be connected.
+
+2. **Download mode:** side switch off, hold G0, connect USB-C, release G0. The screen stays dark.
+
+3. List again and compare:
+
+   ```sh
+   ls /dev | grep cu.usbmodem > "$EV/ports-after.txt"
+   diff "$EV/ports-before.txt" "$EV/ports-after.txt"
+   ```
+
+   **Expect:** exactly one new line, `> cu.usbmodem...`. That is the target's port. **Stop if** none or more than one appear.
+
+4. Identify. Replace `XXXX` with the new port's suffix:
+
+   ```sh
+   PORT=/dev/cu.usbmodemXXXX
+   echo "$PORT" > "$EV/port.txt"
+   python3 -I "$GATE" identify --port "${PORT:?set PORT first}" --deny-mac-file "$EV/deny-macs.txt" --out "$EV/target.json" > "$EV/identify.json"
+   echo "exit $?"
+   ```
+
+   - **Expect:** `device_gate: identify: OK, target <MAC> on <PORT>` and `exit 0`. `$EV/identify.json` shows `"chip"` starting `ESP32-S3`, `"flash_size": "8MB"`, `"flash_manufacturer": "c8"` (GigaDevice, per the lab's records [S]), and partitions `nvs`, `otadata`, `phy_init`, `factory` (or none, if the table is erased).
+   - **Record:** `flash_status` and `quad_enable`. QE is bit 9 of the two-byte status value (status register 2, bit 1, on GigaDevice parts): `0x0200` means set, `0x0000` clear. Either is fine before the first write: the factory demo is built for DIO [V UserDemo `sdkconfig.defaults`] and may never have set it.
+   - **Stop on** `exit 1`: read the `REFUSED:` lines. A filesystem partition or a deny-listed MAC means this is not the new device. **Stop on** `exit 5`: no device in download mode on that port. Never edit the gate or its inputs to get past a refusal.
+
+5. **Optional (the owner waived it):** keep the factory flash. 8 MiB, about 30 s, read-only. It holds no personal data, but keep it in `private/` only:
+
+   ```sh
+   python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-read.json" && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset read-flash 0 ALL "$EV/factory-flash.bin" && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset verify-flash 0x0 "$EV/factory-flash.bin"
+   echo "exit $?"
+   chmod 400 "$EV/factory-flash.bin"
+   ```
+
+   **Expect:** `exit 0` and a `verify-flash` match. Never add `--no-stub` (the ROM read path has no digest check) or `--diff` [S: cardputer-lab backup guide, esptool 5.7.0].
+
+The device can stay connected in download mode through stage 2.
+
+### Stage 2: build and record digests (host only)
+
+```sh
+rm -rf "$FW/.pio/build"
+"$PIO" run -d "$FW" -e cardputer -e cardputer-diag > "$EV/build.log" 2>&1
+echo "exit $?"
+grep -E 'firmware version|Image check' "$EV/build.log"
+```
+
+- **Expect:** `exit 0`; twice `tandem firmware version: 0.1.0+g<commit>` with **no** `.dirty`; twice `Image check: ... sha256 ...`; no `Image check FAILED`. A few minutes with a warm cache.
+- **Stop on** `.dirty`, a failed check, or a build error.
+
+Make both merged images from the build, with the image headers kept exactly as built. `keep` gives the same bytes PlatformIO's own upload writes. PlatformIO builds the bootloader from the framework's `bootloader_qio_80m.elf` with a DIO header, and its upload passes `--flash-mode dio --flash-freq 80m --flash-size 8MB`, which are the build's own header values [V `platform-espressif32` 8.0.0 `builder/main.py`, the framework's `platformio-build.py`, headers read from the build]. Passing `--flash-mode qio` instead, as the firmware README did before this session, would rewrite the bootloader's header.
+
+```sh
+B="$FW/.pio/build"
+BOOTAPP="$REPO/.cache/platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin"
+"$ESPTOOL" --chip esp32s3 merge-bin --output "$EV/tandem-game-merged.bin" --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$B/cardputer/bootloader.bin" 0x8000 "$B/cardputer/partitions.bin" 0xe000 "$BOOTAPP" 0x10000 "$B/cardputer/firmware.bin"
+"$ESPTOOL" --chip esp32s3 merge-bin --output "$EV/tandem-diag-merged.bin" --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$B/cardputer-diag/bootloader.bin" 0x8000 "$B/cardputer-diag/partitions.bin" 0xe000 "$BOOTAPP" 0x10000 "$B/cardputer-diag/firmware.bin"
+/bin/cp "$B/cardputer/firmware.bin" "$EV/tandem-game-app.bin"
+/bin/cp "$B/cardputer-diag/firmware.bin" "$EV/tandem-diag-app.bin"
+/bin/cp "$B/cardputer/image-check.json" "$EV/image-check-game.json"
+/bin/cp "$B/cardputer-diag/image-check.json" "$EV/image-check-diag.json"
+(cd "$EV" && shasum -a 256 tandem-*.bin > SHA256SUMS)
+chmod 400 "$EV"/tandem-*.bin "$EV/SHA256SUMS"
+cat "$EV/SHA256SUMS"
+grep -c '"failures": \[\]' "$EV/image-check-game.json" "$EV/image-check-diag.json"
+```
+
+- **Expect:** each `merge-bin` ends `Wrote 0x... bytes ... ready to flash to offset 0x0` (about 0xBD000, 775 KB). `tandem-game-app.bin` and `tandem-diag-app.bin` have the SHA-256 values of the `Image check:` lines in `build.log`. Both image-check files report `1` (no failures).
+- **Record:** the commit, the four digests. If the commit is the one in [embedded-platform.md, Sizes](research/embedded-platform.md#sizes), the app digests must equal those recorded there (reproducible builds) [V for that commit on one Mac].
+- The writes below use these copies in `$EV`, never the build folder, so a rebuild can't change what is written.
+
+### Stage 3: write the game — **Approval:** a flash write
+
+The device must still be in download mode from stage 1. If it was unplugged since, enter download mode again (stage 1, step 2); `check` confirms it's the same device.
+
+```sh
+python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-write-game.json" && (cd "$EV" && shasum -a 256 -c SHA256SUMS) && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$EV/tandem-game-merged.bin" > "$EV/write-game.log" 2>&1
+echo "exit $?"
+tail -n 4 "$EV/write-game.log"
+```
+
+- **Expect:** `device_gate: check: OK`, four `OK` lines from `shasum`, `exit 0`, and `Hash of data verified.` in the log (esptool v5 verifies every write with an on-chip MD5 [V esptool v5.4.0 `cmds.py`]). About 10 s.
+- **Stop on** any non-zero exit. A refusal or a digest mismatch wrote nothing. A failed or interrupted write: don't boot; see [Recovery](#recovery-path). Another attempt needs a new approval.
+
+Record the status register right after the write (read-only, same approval):
+
+```sh
+python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-after-write-game.json"
+echo "exit $?"
+grep -E '"flash_status"|"quad_enable"' "$EV/check-after-write-game.json"
+```
+
+**Expect:** `exit 0` and the same `flash_status` as in stage 1: esptool doesn't change QE [I].
+
+Leave download mode: unplug USB.
+
+### Stage 4: prepare the SD card on the Mac — **Approval:** writes the card (formatting erases it)
+
+1. Insert the card into the Mac and find it:
+
+   ```sh
+   diskutil list external physical
+   ```
+
+   Identify the card by its size. Note its `/dev/diskN` and volume name.
+
+2. Check the filesystem. Replace the volume path:
+
+   ```sh
+   CARD=/Volumes/TANDEM
+   diskutil info "$CARD" | grep -E 'Device Node|File System Personality|Disk Size'
+   ```
+
+   **Expect:** `MS-DOS FAT32` (FAT16 also works). exFAT (most cards over 32 GB) and APFS don't mount on the device [V ESP-IDF `ffconf.h` `FF_FS_EXFAT 0`].
+
+3. **Only if it isn't FAT:** format it as FAT32 on MBR. This erases the whole disk `N`. Check `N` twice against step 1: the wrong `N` erases another disk.
+
+   ```sh
+   diskutil eraseDisk FAT32 TANDEM MBRFormat /dev/diskN
+   ```
+
+   Then `CARD=/Volumes/TANDEM`.
+
+4. Copy the neutral example adventure. `-X` skips macOS extended attributes, and `dot_clean -m` removes any `._*` files [V macOS `cp(1)`, `dot_clean(1)`]:
+
+   ```sh
+   mkdir -p "$CARD/tandem/adventures"
+   /bin/cp -R -X "$REPO/content/example" "$CARD/tandem/adventures/"
+   dot_clean -m "$CARD/tandem"
+   diff -r "$REPO/content/example" "$CARD/tandem/adventures/example" && echo CONTENT-OK
+   ls -A "$CARD" > "$EV/card-root-before.txt"
+   find "$CARD/tandem" -print > "$EV/card-before.txt"
+   cat "$EV/card-before.txt"
+   diskutil eject "$CARD"
+   ```
+
+   **Expect:** `CONTENT-OK`; `/tandem/adventures/example/` with `adventure.toml`, `archivist.toml`, `gardener.toml`, `walkthrough.toml`; no `saves` folder (the firmware creates it). Record the card's make, model and size (not its serial number).
+
+### Stage 5: first boot and display, no card — **Approval:** runs the new firmware, opens the serial port
+
+1. Card **out**, side switch off. Connect USB. The game boots.
+2. In a second Terminal window (session setup and the `EV` block first), start the monitor. Replace the port:
+
+   ```sh
+   PORT=/dev/cu.usbmodemXXXX
+   "$PIO" device monitor -d "$EV" -p "${PORT:?set PORT first}" -b 115200 --dtr 0 --rts 0 -f time -f log2file
+   ```
+
+   - It logs to `$EV/logs/device-monitor-<date>-<time>.log` and reconnects when the device restarts [V PlatformIO 6.2.0 `device/monitor`]. The port is usually the same as in download mode [I]; if not, `ls /dev | grep cu.usbmodem`. Quit with Ctrl+C. Each new monitor run starts a new log file; stage 9 reads them all.
+   - `--dtr 0 --rts 0` leaves the reset lines alone. Whether opening the port resets the chip on this controller is [?][HW]; a reset there only restarts the game.
+
+3. Press **Enter** in the monitor. Lines printed before the monitor opened are lost, so any input from the host repeats the `boot` line, then adds a current `ask` line ([format](../firmware/cardputer/README.md#status-lines)).
+
+- **Expect, on screen:** "No SD card" with three lines of help and "Press any key to try again", in a 6 × 8 font, right way up, not mirrored; the version line at the bottom equals `fw=` and the build. Photograph it. The text is readable at arm's length [HW].
+- **Expect, on serial:** `[tandem] status v=1 ev=boot ...` with `flash_refused=0 formats_refused=0`, then `ev=ask`. Record `heap_total`, `heap_free`, `heap_largest` from the `boot` line.
+- **Failure:** a blank, white or garbled screen; wrong orientation or colours; a reboot loop (repeated `ev=boot` lines whose `up_ms` restarts near zero); `flash_refused` or `formats_refused` above 0. Then stop, keep the log and a photo, and use [Recovery](#recovery-path).
+
+### Stage 6: SD access and content loading — **Approval** (covers stages 6–8)
+
+1. Unplug USB. Insert the card. Connect USB. Keep the monitor running: it reconnects. Press Enter in it once the screen shows.
+2. **Expect:** the game's title screen within a couple of seconds; on serial, `ev=boot` (new `up_ms`) then `ev=start`: the adventure loaded. Record `heap_free` and `heap_largest` of `start`.
+3. Choose a role (`1`, or `;` `.` and Enter). **Expect:** the role's first scene; on serial `ev=slow` with `key_us` (the role load time) and the heap right after it.
+- **Failure:** "No SD card" with the card in (mount or bus problem; try once more after reinserting, then stop); "Adventure missing" (path); the engine's error screen (record its text); a reboot.
+- **Optional, the retry path:** unplug USB, card out, connect USB: "No SD card". Insert the card while it runs, press any key: the title screen, without restarting.
+
+### Stage 7: keyboard
+
+On the game's screens (the mapping table is in [docs/keyboard.md](keyboard.md); every key is checked with the diagnostics build in stage 10):
+
+- Move through choices with bare `;` `.` and with Fn + `;` `.`; Enter selects. In a scene, bare `` ` `` and Fn + `` ` `` (Escape) open the in-game menu ([plan stage 5](hardware-validation-plan.md#stage-5-play-cardputer)).
+- At a prompt, type a short answer quickly, with Backspace, and with Shift for capitals.
+- Hold an arrow and Backspace: they repeat after about half a second.
+- Type as fast as you can for half a minute.
+
+**Expect:** every key acts once; no missed, doubled or stuck keys; nothing typed ends up in the wrong place. Responsiveness feels immediate [HW: judgement; `key_max_us` in the play lines is the handling time]. **Failure:** write down which key, what happened, and whether Fn or Shift was held.
+
+### Stage 8: save and load across a power cycle
+
+1. Play a few actions into the role. Photograph the scene. Each action that saves gives an `ev=slow` line if it took 20 ms or more.
+2. Unplug USB. Wait 5 s. Connect USB.
+3. **Expect:** the title screen, then the same role resumes where it was (choose the role again if the title asks).
+4. On the Mac, with the card, list what the game wrote, and check that nothing outside `/tandem` changed:
+
+   ```sh
+   CARD=/Volumes/TANDEM
+   find "$CARD/tandem" -type f -exec ls -l {} + > "$EV/card-after.txt"
+   cat "$EV/card-after.txt"
+   ls -A "$CARD" > "$EV/card-root-after.txt"
+   diff "$EV/card-root-before.txt" "$EV/card-root-after.txt" && echo CARD-ROOT-UNCHANGED
+   /bin/cp -R -X "$CARD/tandem/saves" "$EV/card-saves"
+   diskutil eject "$CARD"
+   ```
+
+   **Expect:** `/tandem/saves/example/slot0/<role>.sav` and `slot1/<role>.sav` (the engine alternates slots, ADR-0004); `CARD-ROOT-UNCHANGED`: the card's top level still holds only `tandem` and whatever macOS put there when it mounted the card (such as `.Spotlight-V100` or `.fseventsd`).
+
+- **Failure:** the role starts over after the power cycle; "Saving failed! Progress may be lost." with the card in; files outside `/tandem`.
+- The card pulled mid-game and power-loss durability are later stages ([plan stage 5 and 8](hardware-validation-plan.md#stages)).
+
+### Stage 9: memory, stack and frame timing (from the logs)
+
+Play on for at least two minutes with text appearing (the typewriter), so that several `ev=play` lines are logged. Then, in the second window, quit the monitor (Ctrl+C) and summarise every log of the session:
+
+```sh
+python3 -I "$FW/scripts/status_summary.py" "$EV"/logs/device-monitor-*.log > "$EV/status-summary.json"
+echo "exit $?"
+cat "$EV/status-summary.json"
+```
+
+- **Expect:** `exit 0` and no `problems`. `boots` counts the device's starts in the logs (one per power-up in stages 5–8, and none from crashes). `exit 1` names each problem: an unexplained restart, refused writes, a low stack, a `.dirty` build.
+- **Record:** the summary's `boot`, `start`, `play` and `slow` figures, and `heap_min_lowest` and `stack_free_min_lowest`. See [Reading the status lines](#reading-the-status-lines) for what they mean and the thresholds.
+
+### Stage 10: diagnostics build (optional) — **Approval:** a flash write; another to put the game back
+
+The diagnostics build checks every key's mapping, the SD card with a write/read-back self-test, a measured content load (time, heap, stack) and the panel's edges and colours. It writes test files only under `/tandem/saves/_diag/`, and only after a key press.
+
+1. Download mode (stage 1, step 2), then:
+
+   ```sh
+   python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-write-diag.json" && (cd "$EV" && shasum -a 256 -c SHA256SUMS) && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$EV/tandem-diag-merged.bin" > "$EV/write-diag.log" 2>&1
+   echo "exit $?"
+   tail -n 4 "$EV/write-diag.log"
+   grep -E '"flash_status"|"quad_enable"' "$EV/check-before-write-diag.json"
+   ```
+
+   **Expect:** as in stage 3. `check-before-write-diag.json` also records the status register **after the game has booted**: `quad_enable` must now be `true` [HW].
+
+2. Unplug USB, card in, connect USB, start the monitor (stage 5). Then follow the [plan's stages 2 and 3](hardware-validation-plan.md#stage-2-sd-content-load-and-frame-cardputer-diag-sd-card-in): the notice, a key, the self-test (`SD self-test 6/6 ok`), the measured load (`after load stack min free`), the test pattern (a 1-pixel white border on all four edges over dark blue), frame push times, then every key on the key screen.
+3. Type `reset` and Enter: **expect** "Software reset", then the diagnostics notice again.
+4. To leave the device with the game: download mode, then stage 3's write block again (a new approval).
+
+### Stage 11: close the session — **Approval:** opens the serial port (reads only)
+
+Record the status register once more after all the boots, and confirm the device is still the target:
+
+```sh
+python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-close.json"
+echo "exit $?"
+grep -E '"flash_status"|"quad_enable"' "$EV/identify.json" "$EV/check-close.json"
+```
+
+- Do it in download mode (stage 1, step 2).
+- **Expect:** `exit 0`. `quad_enable` is `true` at the close. It was either already `true` at identify, or went from `false` to `true` once. It is never `false` after a QIO boot [HW]. Anything else is a finding for the flash-mode note.
+- Then unplug USB. List the evidence with `ls -l "$EV" "$EV/logs"`.
+
+**Report** (in the issue: results only; no MAC, serial number, port name or personal path): the commit and digests, which stages passed, the figures from stage 9, the QE values from stages 1 and 11, every failure with its photo or log line, and anything that surprised you.
+
+## Reading the status lines
+
+The firmware's status lines ([format](../firmware/cardputer/README.md#status-lines)) measure the **application's heap**, not the chip's memory. The two differ by a lot.
+
+**Physical SRAM: 512 KiB on the ESP32-S3** [V ESP-IDF v5.5.5 `soc/esp32s3/include/soc/soc.h`]:
+
+- SRAM0: 32 KiB, instruction bus only (0x40370000–0x40377FFF);
+- SRAM1: 416 KiB on both buses (data address 0x3FC88000–0x3FCEFFFF);
+- SRAM2: 64 KiB, data bus only (0x3FCF0000–0x3FCFFFFF).
+
+**What comes off before the heap,** in this build [V libs' `sdkconfig.h`, `heap/port/esp32s3/memory_layout.c`, the link map]:
+
+- instruction cache: 16 KiB of SRAM0 (`CONFIG_ESP32S3_INSTRUCTION_CACHE_16KB`); the rest of SRAM0 is instruction-only and holds the start of the IRAM code;
+- data cache: 32 KiB at the top of SRAM2 (`CONFIG_ESP32S3_DATA_CACHE_32KB`);
+- IRAM code: 67,072 B (code that must run with the flash cache off: interrupt handlers, the flash driver, the flash guard's stubs);
+- static data and BSS: 29,116 B (`.dram0.data` + `.dram0.bss`; size table in [embedded-platform.md](research/embedded-platform.md#sizes)).
+
+The ROM's own data area near the top of SRAM1 is handed back to the heap once the app runs ("recycled by heap allocator in app_main task"). The 8 KiB of RTC FAST memory, outside the 512 KiB, is added to the heap (`CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP`). So **`heap_total`, the internal byte-addressable heap, is expected to be about 378 KiB** (387,064 B: from this build's `_heap_start`, 0x3FC9B7C0, to 0x3FCF0000, plus 32 KiB of SRAM2 and the RTC FAST memory) [I], not 512 KiB. `heap_total` is the authority [HW].
+
+**Before the `boot` line** the heap has already paid for FreeRTOS and its task stacks (the 16 KiB loop task among them), the USB serial buffers (2 KiB transmit), M5Unified, M5GFX and the keyboard driver, and the 64,800-byte frame buffer. The SD mount (about 13 KB: a FatFs window and two file buffers of 4 KB) comes later, when the game starts. Estimate for `heap_free` at `boot`: 230–280 KB [I].
+
+| Figure | What it says | Expect / stop |
+|---|---|---|
+| `heap_total` | the application's heap: all of it, used or not | about 378 KiB [I]; record it |
+| `heap_free` at `boot` | what is left for the SD mount, the engine and content | record; estimate 230–280 KB [I] |
+| `heap_largest` | the biggest single allocation possible now. The engine reads each file whole into one buffer (role files up to 24 KB) and the parser needs more on top | stop and report if it falls below about 40 KB during play [I] |
+| `heap_min` | the lowest `heap_free` ever since boot: the peak. Peak use beyond the boot state = `heap_free` at `boot` − the lowest `heap_min` | record the summary's `heap_min_lowest`; the reviewer's estimate is about 120 KB peak while loading a 20 KB role file [I] |
+| `heap_largest` far below `heap_free` | fragmentation | record; no threshold yet |
+| `stack_size`, `stack_free_min` | the loop task's 16,384-byte stack, and the bytes of it never touched since boot (the high-water mark; FreeRTOS fills stacks with a pattern and scans it [V ESP-IDF]) | the static worst case leaves 3,344 B (game) and 2,800 B (diagnostics), at the nesting cap with a long float ([embedded-platform.md](research/embedded-platform.md#stack)). The example content should leave far more. **Stop below 1,024 B** |
+| `push_avg_us`, `push_max_us` | one frame to the panel: 64,800 bytes at 40 MHz SPI is 12.96 ms at least, plus M5GFX's byte swapping [I] | about 13,000–15,000 µs [I]; report a `push_max_us` above 20,000 µs that repeats |
+| `render_avg_us`, `render_max_us` | the engine drawing a frame into RAM | record [?]; frame time is render + push |
+| `frames` | frames pushed per 10 s window. The game pushes only when the screen changes, and at most 30 per second | 0 while idle, up to 300 while text appears |
+| `key_max_us`, `key_us` (`ev=slow`) | key handling time; slow lines are role loads and saves (SD writes with `fsync`) | record load and save times; a save above 1 s is a finding [I] |
+| `dropped` | lines the firmware didn't send because nothing was reading (by design; the game never waits for the console) | informational |
+| `flash_refused`, `formats_refused` | writes the flash guard refused | **must be 0**; anything else, stop and report |
+
+## Later stages (not session 1)
+
+- **Later sessions on this device** copy this session's `target.json` into their own evidence folder and use `check` only. `identify` refuses this device from now on, because the game's layout has a SPIFFS partition. That is by design: `identify` is for first contact.
+
+- Keyboard soak, power (battery only, USB unplugged during play, low battery, a key held at start): [plan stages 3 and 5b](hardware-validation-plan.md#stages).
+- With the Cap fitted, antenna first (plan stage 6), and as a Launcher guest beside MeshCore (plan stage 7, cardputer-lab's procedure and gates).
+- Save durability under power loss, many runs (plan stage 8).
+- **Audio** (placeholder, if audio lands): its validation steps go here. At least the heap and stack cost (I²S DMA buffers, any audio task's stack), CPU time against frame timing, behaviour at boot (no pop, nothing loud), volume and mute, and that the ES8311 codec at I²C 0x18 doesn't disturb the keyboard on the same bus.
+
+## Sources
+
+Read 2026-12-10.
+
+- M5Stack docs: [Cardputer-Adv](https://docs.m5stack.com/en/core/Cardputer-Adv) (download mode) and the [factory restore guide](https://docs.m5stack.com/en/guide/restore_factory/cardputer_adv).
+- [m5stack/M5Cardputer-UserDemo](https://github.com/m5stack/M5Cardputer-UserDemo) releases `ADV-V0.2` and `ADV-V0.3` (digests from the GitHub API); source at `ADV-V0.3`: `partitions.csv`, `sdkconfig.defaults`, `main/main.cpp`, `main/hal/hal.cpp`, `main/hal/utils/settings/settings.cc`.
+- esptool v5.4.0 (tag object `f3272c0`, the pinned `tool-esptool 2.50400.0`): `esptool/__init__.py`, `cmds.py`, `loader.py`.
+- ESP-IDF v5.5.5: `components/soc/esp32s3/include/soc/soc.h`, `components/heap/port/esp32s3/memory_layout.c`; v5.5 guides: [USB-Serial/JTAG console](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-guides/usb-serial-jtag-console.html), [memory types](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-guides/memory-types.html), [heap allocation](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-reference/system/mem_alloc.html), [RF calibration](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/api-guides/RF_calibration.html).
+- Arduino-ESP32 3.3.12 `cores/esp32/HWCDC.cpp`; `framework-arduinoespressif32-esp32s3-libs 3.3.12` `qio_qspi/include/sdkconfig.h` and `bin/bootloader_qio_80m.elf`; `platform-espressif32` 8.0.0 `builder/main.py`; PlatformIO 6.2.0 `device/monitor`.
+- cardputer-lab (read only): `docs/hardware/cardputer-adv-cap-lora-1262.md`, `docs/guides/meshcore-identity-backup.md`, `tools/recovery/recovery.sh`, `research/firmware-catalog/` (UserDemo image layout), `docs/research/flash-endurance.md` (PHY calibration storage).

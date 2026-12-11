@@ -1,8 +1,9 @@
 // Cardputer ADV backend for tandem-adventure: presents the engine's frame,
 // turns key presses into KeyEvents, gives the engine SD-card storage and runs
 // the tick loop. Hardware access stays here; the logic worth testing lives in
-// key_translator, tca8418, sd_paths, sd_storage and loop_timing, which the
-// host tests cover.
+// key_translator, tca8418, sd_paths, sd_storage, loop_timing and
+// status_report, which the host tests cover. Status lines on the USB serial
+// port report heap, stack and frame timing (README.md, "Status lines").
 //
 // SD layout: /sd/tandem/adventures/<dir>/...         content, read only
 //            /sd/tandem/saves/<id>/slot0/<role>.sav   saves, written by the
@@ -26,6 +27,7 @@
 #include "screen.hpp"
 #include "sd_paths.hpp"
 #include "sd_storage.hpp"
+#include "status_report.hpp"
 #include "tandem/game.hpp"
 #include "version.hpp"
 #if defined(TANDEM_DIAG)
@@ -42,8 +44,9 @@
 // nesting level, capped at 6 (engine/src/toml_config.hpp); the static
 // worst case is in docs/research/embedded-platform.md ("Stack"). FatFs keeps
 // its long-name buffer on the caller's stack too. The diagnostics build
-// reports the measured high-water mark [HW].
-SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+// reports the measured high-water mark [HW], and so do the status lines.
+constexpr std::size_t kLoopStackBytes = 16 * 1024;
+SET_LOOP_TASK_STACK_SIZE(kLoopStackBytes);
 
 namespace {
 
@@ -86,6 +89,10 @@ constexpr std::uint32_t kLoopDelayMs = 5;
 // At most about 30 pushes per second. The typewriter can ask for a redraw on
 // nearly every tick, and each full push takes about 13 ms of SPI time.
 constexpr std::uint32_t kMinFrameIntervalMs = 33;
+// USB serial transmit buffer (Arduino's default is 256 B). Room for a few
+// status lines at once (each up to about 430 B), so asking for a report gets
+// all of it; costs 1.75 KB more heap than the default.
+constexpr std::size_t kSerialTxBytes = 2048;
 
 // Error: an adapter error screen; any key retries.
 // Waiting: a notice (after a crash reset, or before diagnostics write to
@@ -112,13 +119,49 @@ struct App {
 
 App app;
 
-void logBootReport(const char* stage) {
-  Serial.printf(
-      "[tandem] %s: version %s, heap free %u, largest %u, min %u, flash writes refused %u, formats refused %u\n",
-      stage, kFirmwareVersion, static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
-      static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
-      static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
-      static_cast<unsigned>(refusedFlashWrites()), static_cast<unsigned>(refusedFormats()));
+// The USB serial port (HWCDC, the USB-Serial/JTAG peripheral) for status
+// lines. room() is the free space in its transmit buffer: a write that fits
+// never waits, whether or not a host is reading.
+class SerialSink final : public LineSink {
+ public:
+  std::size_t room() override {
+    const int n = Serial.availableForWrite();
+    return n > 0 ? static_cast<std::size_t>(n) : 0;
+  }
+  void write(const char* data, std::size_t size) override {
+    Serial.write(reinterpret_cast<const std::uint8_t*>(data), size);
+  }
+};
+
+// Called from the loop task only (setup() runs there too), so the stack
+// high-water mark is the game's own.
+DeviceReadings readDevice() {
+  // Internal RAM that byte-wide code can use: the application's heap. This
+  // chip has no PSRAM; the flag keeps it that way if a build ever had some.
+  constexpr std::uint32_t kCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  DeviceReadings r;
+  r.heapTotal = heap_caps_get_total_size(kCaps);
+  r.heapFree = heap_caps_get_free_size(kCaps);
+  r.heapLargest = heap_caps_get_largest_free_block(kCaps);
+  r.heapMin = heap_caps_get_minimum_free_size(kCaps);
+  // ESP-IDF's StackType_t is one byte, so this is in bytes.
+  r.stackFreeMin = uxTaskGetStackHighWaterMark(nullptr);
+  r.flashRefused = refusedFlashWrites();
+  r.formatsRefused = refusedFormats();
+  return r;
+}
+
+SerialSink serialSink;
+StatusReporter statusReport(serialSink, readDevice, kLoopStackBytes, kFirmwareVersion);
+
+// Any byte from the host asks for a status report (README.md, "Status lines").
+bool serialAsked() {
+  bool asked = false;
+  while (Serial.available() > 0) {
+    Serial.read();
+    asked = true;
+  }
+  return asked;
 }
 
 bool isFile(const std::string& path) {
@@ -232,7 +275,7 @@ void startDiag() {
   }
   app.diagReport += "frame push avg " + std::to_string(total / kFrames) + " us, max " + std::to_string(worst) + " us\n";
   Serial.printf("[tandem] diag:\n%s", app.diagReport.c_str());
-  logBootReport("diag");
+  statusReport.poll(millis(), false, true);  // the startup figures again, and now
   app.mode = Mode::Diag;
 }
 #endif
@@ -274,7 +317,14 @@ void startGame() {
   app.game = std::make_unique<tandem::Game>(*app.content, *app.saves, options);
   app.mode = Mode::Playing;
   app.lastTickMs = millis();
-  logBootReport("game started");
+  statusReport.started(app.lastTickMs);
+}
+
+// A key for the game, timed: a role load or a save shows up as a slow key.
+void playKey(const tandem::KeyEvent& event) {
+  const std::uint32_t t0 = micros();
+  app.game->handleKey(event);
+  statusReport.key(millis(), micros() - t0);
 }
 
 void handle(const tandem::KeyEvent& event) {
@@ -304,7 +354,7 @@ void handle(const tandem::KeyEvent& event) {
     return;
   }
 #endif
-  app.game->handleKey(event);
+  playKey(event);
 }
 
 // A crash or watchdog reset means the last run went wrong, maybe while
@@ -318,6 +368,27 @@ const char* crashReason(esp_reset_reason_t why) {
     case ESP_RST_WDT: return "a watchdog";
     case ESP_RST_BROWNOUT: return "low power (brownout)";
     default: return nullptr;
+  }
+}
+
+// One pass of play: tick, and render and push the frame when it changed.
+// Not inlined, so loop()'s own frame (on the worst stack path) stays small.
+__attribute__((noinline)) void playStep() {
+  // Read the time after the keys: a key can start the game, which sets
+  // lastTickMs from a later millis() (review 2, C3).
+  const std::uint32_t now = millis();
+  app.game->tick(tickDelta(now, app.lastTickMs));
+  app.lastTickMs = now;
+  // render() only when the frame is pushed, so a skipped frame costs
+  // nothing and the next push shows the latest state.
+  if (app.game->needsRender() && (!app.presentedOnce || now - app.lastPresentMs >= kMinFrameIntervalMs)) {
+    const std::uint32_t t0 = micros();
+    app.game->render(*app.frame);
+    const std::uint32_t t1 = micros();
+    presentFrame(*app.frame);
+    statusReport.frame(t1 - t0, micros() - t1);
+    app.lastPresentMs = now;
+    app.presentedOnce = true;
   }
 }
 
@@ -338,6 +409,8 @@ void setup() {
   cfg.external_rtc = false;
   cfg.external_display_value = 0;
   cfg.external_speaker_value = 0;
+  // Before begin(), which keeps a buffer that already exists (HWCDC.cpp).
+  Serial.setTxBufferSize(kSerialTxBytes);
   // false: not M5Cardputer's keyboard reader (see keyboard.hpp).
   M5Cardputer.begin(cfg, false);
   M5.Display.setRotation(1);  // landscape, 240 x 135
@@ -360,11 +433,11 @@ void setup() {
   // instead of aborting into a reboot loop.
   if (heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < sizeof(tandem::Rgb565) * tandem::kScreenWidth * tandem::kScreenHeight + 4096) {
     showMessage("Out of memory", {"No room for the screen buffer."});
-    logBootReport("out of memory");
+    statusReport.boot(millis());
     for (;;) delay(1000);
   }
   app.frame = std::make_unique<tandem::Framebuffer>();
-  logBootReport("boot");
+  statusReport.boot(millis());
 
   if (const char* why = crashReason(esp_reset_reason())) {
     Serial.printf("[tandem] last reset: %s; waiting for a key\n", why);
@@ -388,19 +461,8 @@ void setup() {
 void loop() {
   app.keyboard.poll(millis(), handle);
   if (app.mode == Mode::Playing) {
-    // Read the time after the keys: a key can start the game, which sets
-    // lastTickMs from a later millis() (review 2, C3).
-    const std::uint32_t now = millis();
-    app.game->tick(tickDelta(now, app.lastTickMs));
-    app.lastTickMs = now;
-    // render() only when the frame is pushed, so a skipped frame costs
-    // nothing and the next push shows the latest state.
-    if (app.game->needsRender() && (!app.presentedOnce || now - app.lastPresentMs >= kMinFrameIntervalMs)) {
-      app.game->render(*app.frame);
-      presentFrame(*app.frame);
-      app.lastPresentMs = now;
-      app.presentedOnce = true;
-    }
+    playStep();
   }
+  statusReport.poll(millis(), app.mode == Mode::Playing, serialAsked());
   delay(kLoopDelayMs);
 }
