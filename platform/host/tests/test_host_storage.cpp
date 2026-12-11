@@ -225,3 +225,18 @@ TEST_CASE("a Storage that can't list says Failed, so existing backends need no c
   } plain;
   CHECK(plain.listDirectories("", 16).status == ListStatus::Failed);
 }
+
+TEST_CASE("listDirectories fails when an entry can't be examined, rather than leave it out") {
+  TempDir dir;
+  // Readable but not searchable: the names list, but none can be examined.
+  fs::create_directories(dir.path / "locked" / "twin");
+  ::chmod((dir.path / "locked").c_str(), 0444);
+  HostStorage storage(dir.path);
+  const tandem::ListResult r = storage.listDirectories("locked", 16);
+  ::chmod((dir.path / "locked").c_str(), 0755);
+  if (::geteuid() == 0) {
+    return;  // root examines anything: nothing to test
+  }
+  CHECK(r.status == ListStatus::Failed);
+  CHECK(r.names.empty());
+}
