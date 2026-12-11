@@ -120,7 +120,7 @@ The engine owns every binding (`engine/src/keys.cpp`, at `12ff054`); the firmwar
 | `;` and `.` (Fn: Up and Down) | move up and down; scroll | type `;` and `.` (Fn + them: Up, Down) |
 | `,` and `/` (Fn: Left and Right) | page up and page down | type `,` and `/` (Fn + them: page up, page down) |
 | `1`–`9` | pick that entry | type the digit |
-| Enter | confirm; on the error screen, try again | try the answer |
+| Enter | confirm; on the error screen, try again | try the answer; with nothing typed, go back to the actions (the bare `` ` `` types here) |
 | Backspace | back | erase a character |
 | `i` / `I` | inventory | type the letter |
 | any other printable key | nothing | types it |

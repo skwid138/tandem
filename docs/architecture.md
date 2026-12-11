@@ -77,7 +77,7 @@ The layout is a title bar, 11 body rows of 39 columns (X.org misc-fixed 6×10), 
 | Title / role selection | the adventure title and each role's name and description; pick a role (skipped when the platform fixes the role). In the library, Escape goes back to it |
 | Scene | title bar; scene text and details, revealed by the typewriter and scrollable; a footer with key hints |
 | Actions | the visible actions, numbered; pick one with its number or move and confirm |
-| Prompt | the prompt text and a one-line input; Enter submits, Escape cancels |
+| Prompt | the prompt text and a one-line input; Enter tries the answer. Enter on an empty answer goes back, like Escape: on the Cardputer the bare `` ` `` types here, so this is the way out any keyboard has |
 | Message | the result text of an action; any key continues |
 | Inventory | items carried and their descriptions |
 | Ending | the ending scene; the role's story is over |

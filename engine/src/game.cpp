@@ -661,10 +661,8 @@ struct Game::Impl {
     }
   }
 
+  // An empty answer never gets here: Enter on it goes back (goesBack).
   void submitAnswer() {
-    if (inputLength == 0) {
-      return;  // Enter on an empty line is a slip, not a wrong answer
-    }
     const Action& action = scene().actions[static_cast<std::size_t>(promptAction)];
     if (answerAccepted(action, std::string_view(input, inputLength))) {
       cues.push(Cue::Accepted);
@@ -818,7 +816,11 @@ struct Game::Impl {
         }
         break;
       case Command::Confirm:
-        submitAnswer();
+        if (goesBack(command)) {
+          openActions(true);
+        } else {
+          submitAnswer();
+        }
         break;
       case Command::Back:
         openActions(true);
@@ -827,6 +829,15 @@ struct Game::Impl {
         scrollBy(command);
         break;
     }
+  }
+
+  // Whether `command` leaves this screen the way Back does: Escape, or Enter
+  // on an empty answer. On the Cardputer the bare ` types at a prompt and
+  // only Fn+` is Escape, so a player who can't answer yet needs a way out
+  // that any keyboard has; the footer says so. Also tells the cues Back
+  // from the rest.
+  bool goesBack(Command command) const {
+    return command == Command::Back || (screen == ScreenId::Prompt && command == Command::Confirm && inputLength == 0);
   }
 
   void scrollBy(Command command) {
@@ -1272,7 +1283,7 @@ struct Game::Impl {
     // handleKey's own reading of the key, only to tell Back from the rest.
     std::uint8_t number = 0;
     const InputMode mode = screen == ScreenId::Prompt ? InputMode::TextEntry : InputMode::Navigate;
-    const bool backKey = !revealing && commandFor(mode, event, number) == Command::Back;
+    const bool backKey = !revealing && goesBack(commandFor(mode, event, number));
     const std::uint32_t offered = cues.offered();
     handleKey(event);
     Cue out[kMaxKeyCues];

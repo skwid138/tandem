@@ -78,7 +78,8 @@ Game keys, provisional until the Cardputer keyboard is verified (`engine/src/key
 | `i` | inventory |
 | Esc or Backspace | back |
 | Enter on the error screen | try again (reads the files again) |
-| at a prompt: type, Backspace, Enter, Esc | type an answer, erase, try it, cancel |
+| at a prompt: type, Backspace, Enter | type an answer, erase, try it |
+| at a prompt: Enter with nothing typed, or Esc | go back to the actions (nothing is tried) |
 
 The screen shows 39 characters per line, with 11 lines of text below the title bar.
 
