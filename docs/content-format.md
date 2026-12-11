@@ -31,7 +31,7 @@ title = "The Two Keys"     # required, at most 38 characters: shown on the title
 text_speed = 60            # optional: typewriter reveal in characters per second; 0 = instant (default 60)
 
 [[roles]]                  # one or more; the example has two
-id = "archivist"           # required: identifier
+id = "archivist"           # required: identifier of at most 32 characters, used for the save files
 name = "The Archivist"     # required, at most 30 characters: shown on the role selection screen
 description = "..."        # required, at most 160 characters: shown on the role selection screen
 start = "reading_room"     # required: the scene this role starts in
@@ -158,7 +158,7 @@ There is nothing else: no "or", no numbers, no expressions. If a scene needs "or
 
 ## Identifiers
 
-Scene, item, role and flag identifiers match `[a-z][a-z0-9_]*`. They are case-sensitive. Scenes and items are scoped to their role file, so both roles may have a scene called `start`.
+Scene, item, role and flag identifiers match `[a-z][a-z0-9_]*`. They are case-sensitive. Role ids, like the adventure's `id`, have at most 32 characters (`[a-z][a-z0-9_]{0,31}`), because they name save files. Scenes and items are scoped to their role file, so both roles may have a scene called `start`.
 
 ## Text
 
