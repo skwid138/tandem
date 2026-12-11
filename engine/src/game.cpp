@@ -416,12 +416,14 @@ struct Game::Impl {
     if (roleLoaded) {
       const RoleState fresh = freshState(role);
       if (!savesReachable() || !slots.reset(toPortable(role, fresh))) {
+        savesStale = true;  // a write failed: refresh before the next one
         notice = kResetFailed;
         showMessage(notice, scene().title, ScreenId::Scene, false);
         return false;
       }
       state = fresh;
       saveFailed = false;
+      savesStale = false;
       enterScene(true);
       return true;
     }
@@ -433,6 +435,13 @@ struct Game::Impl {
     const int index = adventureLoaded ? adventure.findRole(chosenRole) : -1;
     bool done = false;
     bool unreadable = false;
+    // A restart from here reads and writes the slots: a card put back since
+    // the error was shown must be remounted first, or it reads as damaged.
+    if (index >= 0 && !saves.refresh()) {
+      error = kSavesUnavailable;
+      showError();
+      return false;
+    }
     if (index >= 0) {
       const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
       if (!slots.isFor(adventure.id, info.id)) {
@@ -464,13 +473,17 @@ struct Game::Impl {
     return done;
   }
 
-  // After a failed save the card may have been pulled and put back, which
-  // leaves a stale mount: the next save attempt refreshes the saves storage
-  // once first. One refresh per attempt, never a loop or a timer; if the
-  // storage still can't be reached, nothing is written.
-  bool savesReachable() { return !saveFailed || saves.refresh(); }
+  // After a write to the saves failed (a save, or a restart), the card may
+  // have been pulled and put back, which leaves a stale mount: the next
+  // attempt refreshes the saves storage once first. One refresh per attempt,
+  // never a loop or a timer; if the storage still can't be reached, nothing
+  // is written.
+  bool savesReachable() { return !savesStale || saves.refresh(); }
 
-  void persist() { saveFailed = !(savesReachable() && slots.save(toPortable(role, state))); }
+  void persist() {
+    saveFailed = !(savesReachable() && slots.save(toPortable(role, state)));
+    savesStale = saveFailed;
+  }
 
   const Scene& scene() const { return role.scenes[state.scene]; }
 
@@ -1368,6 +1381,8 @@ struct Game::Impl {
   std::string_view errorNotice;
   // The error is about the saves (Escape opens the menu), not the content.
   bool savesError = false;
+  // The last write to the saves failed: refresh them before the next one.
+  bool savesStale = false;
   // Attempts from the error screen that failed in a row, and what it says.
   int failedRetries = 0;
   std::string retryNotice;

@@ -600,6 +600,45 @@ TEST_CASE("a restart over unreadable saves is final once one write verifies, wha
   CHECK(later.snapshot().items.empty());
 }
 
+TEST_CASE("a restart refused because the card is out refreshes it before the next save") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  RemovableStorage saves(card);
+  Game g(content, saves, kMini);
+  REQUIRE(chooseAction(g, "Take the lamp"));
+  saves.pull();
+  CHECK_FALSE(g.resetProgress());
+  saves.insert();  // back, but stale
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");
+  CHECK(saves.refreshes == 1);
+  CHECK(g.screenText().find("Saving failed") == std::string::npos);
+  Game resumed(content, card, kMini);
+  CHECK(resumed.snapshot().screen == "ending");
+}
+
+TEST_CASE("a confirmed restart from the saves error refreshes the card before it reads or writes") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  RemovableStorage saves(card);
+  {
+    Game first(content, saves, kMini);
+    REQUIRE(chooseAction(first, "Take the lamp"));
+  }
+  saves.pull();
+  saves.insert();  // stale: the slots can't be read
+  Game g(content, saves, kMini);
+  REQUIRE(onError(g));
+  press(g, Key::Escape);
+  type(g, "2");
+  press(g, Key::Enter);  // Restart, confirmed
+  CHECK(saves.refreshes == 1);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items.empty());
+  Game resumed(content, card, kMini);
+  CHECK(resumed.snapshot().items.empty());
+}
+
 TEST_CASE("the menu on an unreadable-saves error offers no other role, and a content error has no menu") {
   MemoryStorage content = exampleContent();
   MemoryStorage card;
