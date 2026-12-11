@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import shutil
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,62 @@ def _mk(base: Path, name: str) -> Path:
     path = base / name
     path.mkdir()
     return path
+
+
+@pytest.mark.parametrize("name", ["adventure.toml", "alpha.toml", "walkthrough.toml"])
+def test_far_too_large_file_is_not_read_whole(tmp_path: Path, name: str) -> None:
+    # The size check reads at most one byte past the limit, so a huge file costs no memory.
+    root = build(tmp_path)
+    with (root / name).open("r+b") as fh:
+        fh.truncate(256 << 20)  # sparse: no disk space, but 256 MiB if read whole
+    tracemalloc.start()
+    try:
+        findings = validate(root)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert [f.file for f in findings if f.code == "file-too-large"] == [name]
+    assert peak < 4 << 20
+
+
+# The engine's storage opens every path component inside the content root without following
+# symlinks (platform/host/host_storage.cpp), so it can't read a linked file; the validator
+# refuses one too, instead of passing an adventure the engine then fails to load.
+SYMLINKED = [
+    ("adventure.toml", [("adventure.toml", "file-symlink")]),
+    ("alpha.toml", [("alpha.toml", "file-symlink")]),
+    ("walkthrough.toml", [("walkthrough.toml", "file-symlink")]),
+]
+
+
+@pytest.mark.parametrize(("name", "expected"), SYMLINKED)
+def test_symlinked_file_is_refused(tmp_path: Path, name: str, expected: list[object]) -> None:
+    root = build(_mk(tmp_path, "adventure"))
+    outside = _mk(tmp_path, "elsewhere") / name
+    (root / name).rename(outside)
+    (root / name).symlink_to(outside)
+    findings = validate(root)
+    assert [(f.file, f.code) for f in findings if f.severity == "error"] == expected
+
+
+@pytest.mark.parametrize(("name", "expected"), SYMLINKED)
+def test_dangling_symlink_is_refused(tmp_path: Path, name: str, expected: list[object]) -> None:
+    # Not "missing": the engine reports a link it can't follow as unreadable, not absent.
+    root = build(_mk(tmp_path, "adventure"))
+    (root / name).unlink()
+    (root / name).symlink_to(tmp_path / "nowhere.toml")
+    findings = validate(root)
+    assert [(f.file, f.code) for f in findings if f.severity == "error"] == expected
+
+
+def test_symlink_within_the_adventure_is_refused_too(tmp_path: Path) -> None:
+    root = build(tmp_path)
+    (root / "alpha.toml").rename(root / "alpha.real")
+    (root / "alpha.toml").symlink_to("alpha.real")
+    findings = validate(root)
+    assert [(f.file, f.code) for f in findings if f.severity == "error"] == [
+        ("alpha.toml", "file-symlink")
+    ]
 
 
 def test_deeply_nested_toml_is_a_finding_not_a_traceback(tmp_path: Path) -> None:

@@ -11,7 +11,7 @@ from .findings import Finding, Sink
 from .model import Role
 from .reader import Reader, join
 from .role_file import parse_role_file
-from .toml_io import load_toml
+from .toml_io import load_toml, present
 from .wording import humanize
 
 SUPPORTED_FORMAT = 1
@@ -48,7 +48,7 @@ def validate(root: Path) -> list[Finding]:
         roles = _load_roles(root, adventure, sink)
 
     walk_path = root / "walkthrough.toml"
-    if walk_path.exists():
+    if present(walk_path):
         walk = load_toml(
             walk_path, "walkthrough.toml", sink, WALKTHROUGH_MAX_BYTES, WALKTHROUGH_MAX_COUNT
         )
@@ -146,7 +146,8 @@ def _load_role(
         reader.error("role-file-path", join(where, "file"), f"'{file}' {problem}")
         return unavailable
     try:
-        exists = (root / file).is_file()
+        # A link counts as there, even a dangling one: load_toml reports it as a link.
+        exists = (root / file).is_file() or (root / file).is_symlink()
     except OSError as exc:
         if exc.errno != errno.ENAMETOOLONG:
             raise

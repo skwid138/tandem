@@ -94,7 +94,8 @@ Errors make the adventure invalid. Warnings do not.
 | `toml-syntax` | error | The file is not valid TOML (reports line and column) |
 | `file-missing` | error | `adventure.toml` is absent |
 | `file-encoding` | error | A file is not UTF-8 |
-| `file-too-large` | error | `adventure.toml` over 8,192 bytes, a role file over 24,576, or `walkthrough.toml` over 65,536 |
+| `file-too-large` | error | `adventure.toml` over 8,192 bytes, a role file over 24,576, or `walkthrough.toml` over 65,536. Only one byte past the limit is read, so a huge file costs no memory |
+| `file-symlink` | error | `adventure.toml`, a role file or `walkthrough.toml` is a symbolic link, even a dangling one. The engine opens files inside an adventure without following links, so it could not read it |
 | `toml-too-deep` | error | TOML nested too deeply to parse safely |
 | `toml-too-many-values` | error | More keys, tables and values than the budget: 512 (`adventure.toml`), 1,536 (role file), 8,192 (`walkthrough.toml`) |
 | `file-unlisted` | warning | A `*.toml` file that no role uses |
@@ -163,6 +164,13 @@ Errors make the adventure invalid. Warnings do not.
 
 ## Decisions where the spec is silent
 
+- **Symbolic links.** The engine's host storage (simulator and headless runner) opens every path
+  component inside the content root without following links, and the SD card's FAT file system
+  has no links at all. So a linked `adventure.toml`, role file or `walkthrough.toml` can't be
+  played, and the validator reports `file-symlink` for it. Files are opened the same
+  way, so a link swapped in after the check is an I/O failure (exit 5). The adventure directory
+  given on the command line is taken as given: a link to an adventure is a convenience, and the
+  engine is pointed at the real content directory separately.
 - **Flags read but never set are errors.** A condition on such a flag can never be true (or its
   negation is always true), which is almost always a typo. Flags set but never read are warnings.
   Flags are scoped to one role; the walkthrough's `flags` list does not count as "reading" a flag.
