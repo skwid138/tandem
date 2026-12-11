@@ -433,6 +433,44 @@ TEST_CASE("a card pulled mid-game and put back: the next save refreshes it once,
   CHECK(resumed.snapshot().items == std::vector<std::string>{"note"});
 }
 
+TEST_CASE("a refresh that says the card is still out means nothing is read or written") {
+  // Storage::refresh(): "Returns false if the medium is still unavailable:
+  // the engine then reads nothing." This backend could read and write all
+  // the same, so the engine's obedience shows.
+  struct Unreachable : Storage {
+    MemoryStorage& card;
+    bool refreshes = true;
+    bool writesFail = false;
+    int reads = 0;
+    int writes = 0;
+    explicit Unreachable(MemoryStorage& c) : card(c) {}
+    ReadResult read(const std::string& p, std::size_t n) override {
+      ++reads;
+      return card.read(p, n);
+    }
+    bool write(const std::string& p, const std::string& d) override {
+      ++writes;
+      return !writesFail && card.write(p, d);
+    }
+    bool refresh() override { return refreshes; }
+  };
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  Unreachable saves(card);
+  Game g(content, saves, kMini);
+  saves.writesFail = true;
+  REQUIRE(chooseAction(g, "Take the lamp"));  // fails: the next attempt refreshes first
+  saves.writesFail = false;
+  saves.refreshes = false;
+  const int reads = saves.reads;
+  const int writes = saves.writes;
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");
+  CHECK(saves.reads == reads);
+  CHECK(saves.writes == writes);
+  CHECK(g.screenText().find("Saving failed! Progress may be lost.") != std::string::npos);
+}
+
 TEST_CASE("starting over after a failed save refreshes the card first, too") {
   MemoryStorage content = exampleContent();
   MemoryStorage card;
@@ -885,6 +923,31 @@ TEST_CASE("another card put in mid-game is never saved over; leaving says why, a
   REQUIRE(chooseAction(g, "Take the lamp"));  // and saves follow card B's record
   CHECK(sequenceIn(card.files[kSlot1]) == 5);
   CHECK(card.files[kSlot0] == cardB.at(kSlot0));
+}
+
+TEST_CASE("after an id change into saves that can't be read, Restart this role still writes over them") {
+  // The slots were open, and could save, for the old id: opening the new
+  // id's must close them, or a restart would be refused as an ordinary one.
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  FaultyStorage saves(card);
+  Game g(content, saves, kMini);
+  REQUIRE(chooseAction(g, "Take the lamp"));
+  detail::PortableState there;
+  there.scene = "hall";
+  const std::string seven = detail::encodeSaveRecord(7, "renamed", "solo", there);
+  card.files["renamed/slot0/solo.sav"] = seven;
+  saves.readFilter = failWhileUnchanged(card, "renamed/slot0/solo.sav", seven);
+  content.files["mini/adventure.toml"] = replaced(kMiniAdventure, "id = \"mini\"", "id = \"renamed\"");
+  g.reloadContent();
+  REQUIRE(onError(g));
+  press(g, Key::Escape);
+  CHECK(g.screenText().rfind("Menu\n1. Back\n2. Restart this role\n\n", 0) == 0);
+  type(g, "2");
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items.empty());
+  CHECK(sequenceIn(card.files[kSlot0]) == 1);  // mini's progress is untouched
 }
 
 TEST_CASE("progress dropped by an id change is told beside the new id's unreadable save, or its error") {

@@ -161,8 +161,14 @@ TEST_CASE("the read-back must succeed and be this very record, or the save doesn
     PortableState loaded;
     slots.open("mini", "solo", loaded);
     REQUIRE(slots.save(stepState(1)));  // slot 0, sequence 1
-    storage.readFilter = c.filter;
+    // Only the read-back: the check before the write (review round 4, R2)
+    // would refuse on a failed read and never reach it.
+    const int before = storage.writes;
+    storage.readFilter = [&storage, before, &c](const std::string& p, const ReadResult& d) {
+      return storage.writes > before ? c.filter(p, d) : d;
+    };
     CHECK_FALSE(slots.save(stepState(2)));  // slot 1: written, but not verified
+    CHECK(storage.writes == before + 1);
     storage.readFilter = nullptr;
     // Not believed, so slot 1 is still the target, and a torn retry there
     // leaves slot 0's record.
@@ -604,9 +610,10 @@ TEST_CASE("slots that can't be read, with no valid record, are unavailable: noth
   for (const Case& c : cases) {
     CAPTURE(c.name);
     FaultyStorage storage(card);
-    storage.readFilter = c.filter;
     SaveSlots slots(storage);
     PortableState loaded;
+    REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);  // usable, until opened again
+    storage.readFilter = c.filter;
     CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
     CHECK(slots.unreadablePath() == c.firstUnreadable);
     CHECK_FALSE(slots.isFor("mini", "solo"));  // so a caller opens them again
