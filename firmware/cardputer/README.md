@@ -166,11 +166,11 @@ The lines never slow the game: one is written only if the USB transmit buffer (2
 
 ## Standalone install (owner only, never for Launcher)
 
-Under Launcher, only `firmware.bin` is used. For a standalone test on a **disposable** device, a merged image holds the bootloader, partition table (`default_8MB.csv`), `boot_app0.bin` and the app. This command only creates a file; it was not run, and writing it to a device needs the owner's approval and the validation plan's preconditions:
+Under Launcher, only `firmware.bin` is used. For a standalone test on a **disposable** device, a merged image holds the bootloader, partition table (`default_8MB.csv`), `boot_app0.bin` and the app. This command only creates a file. Writing it to a device needs the owner's approval and the validation plan's preconditions; the first session's exact procedure, behind a wrong-device gate, is [docs/hardware-session-1.md](../../docs/hardware-session-1.md). `keep` leaves every image header as built (DIO, 80 MHz, 8 MB; the bootloader is the framework's `bootloader_qio_80m.elf`), the same bytes PlatformIO's own upload writes:
 
 ```sh
 cd firmware/cardputer
-../../.cache/platformio/packages/tool-esptool/esptool --chip esp32s3 merge-bin --output .pio/build/cardputer/merged-standalone-NOT-FOR-LAUNCHER.bin --flash-mode qio --flash-size 8MB 0x0 .pio/build/cardputer/bootloader.bin 0x8000 .pio/build/cardputer/partitions.bin 0xe000 ../../.cache/platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin 0x10000 .pio/build/cardputer/firmware.bin
+../../.cache/platformio/packages/tool-esptool/esptool --chip esp32s3 merge-bin --output .pio/build/cardputer/merged-standalone-NOT-FOR-LAUNCHER.bin --flash-mode keep --flash-freq keep --flash-size keep 0x0 .pio/build/cardputer/bootloader.bin 0x8000 .pio/build/cardputer/partitions.bin 0xe000 ../../.cache/platformio/packages/framework-arduinoespressif32/tools/partitions/boot_app0.bin 0x10000 .pio/build/cardputer/firmware.bin
 ```
 
 ## Notes for changing the build

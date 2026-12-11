@@ -216,7 +216,7 @@ grep -E 'firmware version|Image check' "$EV/build.log"
 - **Expect:** `exit 0`; twice `tandem firmware version: 0.1.0+g<commit>` with **no** `.dirty`; twice `Image check: ... sha256 ...`; no `Image check FAILED`. A few minutes with a warm cache.
 - **Stop on** `.dirty`, a failed check, or a build error.
 
-Make both merged images from the build, with the image headers kept exactly as built. `keep` gives the same bytes PlatformIO's own upload writes. PlatformIO builds the bootloader from the framework's `bootloader_qio_80m.elf` with a DIO header, and its upload passes `--flash-mode dio --flash-freq 80m --flash-size 8MB`, which are the build's own header values [V `platform-espressif32` 8.0.0 `builder/main.py`, the framework's `platformio-build.py`, headers read from the build]. The firmware README's older example passes `--flash-mode qio`, which rewrites the bootloader header; this runbook doesn't.
+Make both merged images from the build, with the image headers kept exactly as built. `keep` gives the same bytes PlatformIO's own upload writes. PlatformIO builds the bootloader from the framework's `bootloader_qio_80m.elf` with a DIO header, and its upload passes `--flash-mode dio --flash-freq 80m --flash-size 8MB`, which are the build's own header values [V `platform-espressif32` 8.0.0 `builder/main.py`, the framework's `platformio-build.py`, headers read from the build]. Passing `--flash-mode qio` instead, as the firmware README did before this session, would rewrite the bootloader's header.
 
 ```sh
 B="$FW/.pio/build"
