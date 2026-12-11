@@ -49,8 +49,9 @@ TEST_CASE("a written file reads back byte for byte, binary included") {
   TempDir dir;
   HostStorage storage(dir.path);
   const std::string data("line one\nline two\0with a NUL\r\n", 30);
-  REQUIRE(storage.write("saves/example/a.sav", data));
-  const ReadResult back = storage.read("saves/example/a.sav", kBig);
+  // A save slot's path, relative to the saves root (ADR-0004).
+  REQUIRE(storage.write("example/slot0/archivist.sav", data));
+  const ReadResult back = storage.read("example/slot0/archivist.sav", kBig);
   REQUIRE(back.ok());
   CHECK(back.data == data);
 }
@@ -66,8 +67,8 @@ TEST_CASE("write replaces the whole file, including a longer old one") {
 TEST_CASE("write creates a missing root and its directories") {
   TempDir dir;
   HostStorage storage(dir.path / "players" / "one");
-  REQUIRE(storage.write("example/archivist.0.sav", "x"));
-  CHECK(get(dir.path / "players" / "one" / "example" / "archivist.0.sav") == "x");
+  REQUIRE(storage.write("example/slot0/archivist.sav", "x"));
+  CHECK(get(dir.path / "players" / "one" / "example" / "slot0" / "archivist.sav") == "x");
 }
 
 TEST_CASE("a missing file is Missing; a directory or other non-file is Failed") {
