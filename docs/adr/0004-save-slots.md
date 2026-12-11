@@ -93,6 +93,13 @@ These are proven only as logic, by host tests: injected torn, failed, short and 
 
 Saves are keyed by adventure `id` and role. Two adventures that share an `id` would share saves. The adventure library ([#2](https://github.com/skwid138/tandem/issues/2)) must prevent that, which keeps this layout valid for several adventures on one card.
 
+**As implemented ([#2](https://github.com/skwid138/tandem/issues/2)):**
+- Every directory whose `id` is shared with another is unplayable, not just all but the first. Copying an adventure can't hand its saves to the copy.
+- The check runs on every load in library mode: choosing an adventure, a retry, or a reload. It uses the latest scan.
+- Ids must match `[a-z][a-z0-9_]*`, so no adventure can use the firmware diagnostics' `_diag` save folder, or a hidden name.
+
+The slot layout itself is unchanged.
+
 ### Unreadable slots fail closed (2026-12-10, [#1](https://github.com/skwid138/tandem/issues/1))
 
 A slot whose read *fails* (an I/O error, as opposed to bytes that don't decode) may still hold the newest progress.
