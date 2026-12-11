@@ -1,21 +1,33 @@
 // A seeded, stateful check of the save slots against a small model (review
-// round 4). Each run plays a random sequence of saves, failed, torn, lying
-// and unconfirmed writes, read failures, a card pulled and remounted, device
-// restarts, resets, the confirmed restart over unreadable slots, "play from
-// the last readable save", card swaps, another copy of the game saving, and
-// switching between two adventures, on two cards. After every step it checks
-// four invariants:
+// rounds 4 and 5). Each run plays a random sequence of saves; refused, torn,
+// lying and unconfirmed writes; read failures; a card pulled and remounted;
+// device restarts; confirmed restarts; "play from the last readable save",
+// with the card changing between the confirmation and the consent; card
+// swaps; another copy of the game saving; and switching between two
+// adventures, on two cards. After every step it checks these invariants:
 //
 //   I1  A verified save is never silently replaced by older progress: an
 //       open without the player's consent never loads a record this game
 //       has moved past (superseded by a later verified save, or seen as the
 //       older slot when it opened them).
 //   I2  A slot that may hold progress this game doesn't know about is never
-//       written without the player's consent.
+//       written without the player's consent. The consent to play on from a
+//       readable save covers only the slot its confirmation named, and only
+//       if the readable record is still the one it named.
 //   I3  A restart reported done never lets discarded progress come back: it
 //       counts as moving past everything on the card, so I1 covers it.
 //   I4  Progress never crosses identities: writes go only to the open
 //       adventure and role, and every load is of the one asked for.
+//
+// and two liveness checks, so a save() that never writes can't pass:
+//
+//   L1  With the slots open, every read clean, nothing but this game's own
+//       saves having written them since they were opened or a save
+//       verified (no other writer, no card swap, no restart that failed
+//       part-way), and fewer than eight writes since, a save whose writes
+//       all land succeeds. Earlier saves that failed, tore or lied don't
+//       excuse it.
+//   L2  A restart reported done leaves the fresh state as what loads next.
 //
 // Every record carries a unique label in its scene, so the model can tell
 // whose progress a slot holds. Runs are deterministic (std::mt19937 with the
@@ -86,44 +98,59 @@ class Model {
     explicit Bay(Model& m) : m_(m) {}
 
     ReadResult read(const std::string& path, std::size_t maxBytes) override {
+      const int card = m_.inBay_;
       const bool fails =
-          m_.pulled_ || m_.failing_[m_.inBay_].count(path) != 0 || m_.failNextRead_.erase(path) != 0;
+          m_.pulled_ || m_.failing_[card].count(path) != 0 || m_.failNextRead_[card].erase(path) != 0;
       m_.lastReadFailed_[path] = fails;
-      return fails ? statusRead(ReadResult::Status::Failed) : m_.cards_[m_.inBay_].read(path, maxBytes);
+      return fails ? statusRead(ReadResult::Status::Failed) : m_.cards_[card].read(path, maxBytes);
     }
 
     bool write(const std::string& path, const std::string& data) override {
       if (m_.pulled_) {
+        ++faults;
         return false;
       }
+      ++writes;
       m_.checkWrite(path, data);
-      MemoryStorage& card = m_.cards_[m_.inBay_];
-      // A rewritten file reads again, unless the fault is in the card.
-      if (m_.sticky_[m_.inBay_].count(path) == 0) {
-        m_.failing_[m_.inBay_].erase(path);
-      }
+      const int card = m_.inBay_;
+      MemoryStorage& medium = m_.cards_[card];
+      bool ok = true;
       switch (m_.rng_() % 16) {
         case 0:  // refused: nothing changes
+          ++faults;
           return false;
         case 1:  // torn
-          card.files[path] = data.substr(0, m_.rng_() % data.size());
-          return false;
+          medium.files[path] = data.substr(0, m_.rng_() % data.size());
+          ok = false;
+          break;
         case 2:  // torn, but reported done (caught by the read-back)
-          card.files[path] = data.substr(0, m_.rng_() % data.size());
-          return true;
+          medium.files[path] = data.substr(0, m_.rng_() % data.size());
+          break;
         case 3:  // landed, but reported failed
-          card.files[path] = data;
-          return false;
+          medium.files[path] = data;
+          ok = false;
+          break;
         case 4:  // landed; its read-back fails
-          card.files[path] = data;
-          m_.failNextRead_.insert(path);
-          return true;
+          medium.files[path] = data;
+          m_.failNextRead_[card].insert(path);
+          break;
         default:
-          card.files[path] = data;
+          medium.files[path] = data;
+          // A rewritten file reads again, unless the fault is in the card.
+          if (m_.sticky_[card].count(path) == 0) {
+            m_.failing_[card].erase(path);
+          }
           return true;
       }
+      ++faults;
+      if (m_.sticky_[card].count(path) == 0) {
+        m_.failing_[card].erase(path);  // its bytes changed
+      }
+      return ok;
     }
 
+    int writes = 0;  // issued
+    int faults = 0;  // injected
    private:
     Model& m_;
   };
@@ -147,11 +174,13 @@ class Model {
     return s;
   }
 
+  std::string path(int slot) const { return slotPath(kIds[id_].adventure, kIds[id_].role, slot); }
+
   // I2 and I4, at each write the slots make.
-  void checkWrite(const std::string& path, const std::string& data) {
+  void checkWrite(const std::string& p, const std::string& data) {
     const Identity& id = kIds[id_];
-    if (path != slotPath(id.adventure, id.role, 0) && path != slotPath(id.adventure, id.role, 1)) {
-      fail("I4: a write to " + path + ", not the open identity's slots");
+    if (p != path(0) && p != path(1)) {
+      fail("I4: a write to " + p + ", not the open identity's slots");
       return;
     }
     SaveRecord written;
@@ -159,26 +188,22 @@ class Model {
       fail("I4: a write that isn't a record of the open identity");
       return;
     }
-    own_.insert(written.state.scene);
+    ownSinceMark_.insert(written.state.scene);
     writtenOn_[inBay_][id_].insert(written.state.scene);
-    known_.insert(written.state.scene);
-    const auto it = cards_[inBay_].files.find(path);
+    const auto it = cards_[inBay_].files.find(p);
     SaveRecord there;
     if (it == cards_[inBay_].files.end() || !decodeSaveRecord(it->second, id.adventure, id.role, there)) {
       return;  // holds no progress
     }
     const std::string& l = there.state.scene;
-    // The player agreed to replace this slot while it can't be read.
-    if (replaceable_.count(path) != 0 && lastReadFailed_[path]) {
-      return;
+    if (replaceable_.count(p) != 0) {
+      return;  // the slot the player agreed to replace, whatever it holds now
     }
-    const bool ownUnverified = own_.count(l) != 0 && verified_.count(l) == 0;
-    // A reset writes one state to both slots: a copy still in the other
+    // A restart writes one state to both slots: a copy still in the other
     // slot loses nothing.
-    const int other = path == slotPath(id.adventure, id.role, 0) ? 1 : 0;
-    const bool copyKept = labelIn(cards_[inBay_], id, other) == l;
-    if (dead_.count(l) == 0 && consented_.count(l) == 0 && !ownUnverified && !copyKept) {
-      fail("I2: " + path + " held " + l + ", which this game doesn't know as older, and it was written over");
+    const bool copyKept = labelIn(cards_[inBay_], id, p == path(0) ? 1 : 0) == l;
+    if (dead_.count(l) == 0 && consented_.count(l) == 0 && ownSinceMark_.count(l) == 0 && !copyKept) {
+      fail("I2: " + p + " held " + l + ", which this game doesn't know as older, and it was written over");
     }
   }
 
@@ -196,6 +221,13 @@ class Model {
     }
   }
 
+  // What a fresh device would load from `card` for `id` once reads work.
+  std::string loadsNext(int card, int id) {
+    SaveSlots slots(cards_[card]);
+    PortableState loaded;
+    return slots.open(kIds[id].adventure, kIds[id].role, loaded) == SaveSlots::Found::Record ? loaded.scene : "";
+  }
+
   // Every card and identity, read as a fresh device would once reads work.
   void probe() {
     for (int c = 0; c < 2 && ok_; ++c) {
@@ -207,9 +239,18 @@ class Model {
     }
   }
 
+  // The slots verified a record, or were opened: this game's own writes and
+  // agreements start afresh, as SaveSlots's do.
+  void mark() {
+    ownSinceMark_.clear();
+    replaceable_.clear();
+    undisturbed_ = true;
+    writesAtMark_ = bay_.writes;
+  }
+
   // Everything on this card for this identity is behind `keep` now.
   void movedPast(const std::string& keep) {
-    replaceable_.clear();
+    mark();
     for (const std::string& l : writtenOn_[inBay_][id_]) {
       if (l != keep) {
         dead_.insert(l);
@@ -221,61 +262,94 @@ class Model {
   // What the session sees when it opens the slots: both labels, and the
   // older one is behind it.
   void learnOpen(SaveSlots::Found found, const PortableState& loaded) {
-    known_.clear();
-    replaceable_.clear();
+    mark();
     if (found == SaveSlots::Found::Unavailable) {
+      undisturbed_ = false;  // not open: nothing to expect of a save
       return;
     }
     for (int slot = 0; slot < 2; ++slot) {
       const std::string l = labelIn(cards_[inBay_], kIds[id_], slot);
-      if (!l.empty()) {
-        known_.insert(l);
-        if (found == SaveSlots::Found::Record && l != loaded.scene) {
-          dead_.insert(l);
-        }
+      if (found == SaveSlots::Found::Record && !l.empty() && l != loaded.scene) {
+        dead_.insert(l);
       }
     }
   }
 
-  void open(bool consent) {
+  void open() {
     PortableState loaded;
+    const SaveSlots::Found found = slots_->open(kIds[id_].adventure, kIds[id_].role, loaded);
+    trace_ += " open=" + std::to_string(static_cast<int>(found));
+    checkLoad(found, loaded, inBay_, id_, "the game");
+    learnOpen(found, loaded);
+  }
+
+  // "Play from the last readable save": the confirmation names the slot that
+  // can't be read and the record that can; sometimes the card changes
+  // before the player confirms.
+  void playReadable() {
+    if (isOpen() || !slots_->hasReadableRecord()) {
+      return;
+    }
     const SaveSlots::Consent agreed = slots_->consent();
-    const SaveSlots::Found found = slots_->open(kIds[id_].adventure, kIds[id_].role, loaded, consent ? &agreed : nullptr);
-    trace_ += consent ? " consent-open=" : " open=";
-    trace_ += std::to_string(static_cast<int>(found));
-    if (!consent) {
+    const std::string named = path(agreed.slot);
+    trace_ += " confirm:" + std::to_string(agreed.slot);
+    switch (rng_() % 6) {
+      case 0:
+        inBay_ = 1 - inBay_;
+        trace_ += " swap";
+        break;
+      case 1:
+        failing_[inBay_].clear();
+        failing_[inBay_].insert(path(1 - agreed.slot));  // the other slot fails instead
+        trace_ += " flip";
+        break;
+      case 2:
+        external(inBay_, id_);
+        break;
+      default:
+        break;
+    }
+    PortableState loaded;
+    const SaveSlots::Found found = slots_->open(kIds[id_].adventure, kIds[id_].role, loaded, &agreed);
+    trace_ += " consent-open=" + std::to_string(static_cast<int>(found));
+    if (found != SaveSlots::Found::Record || !lastReadFailed_[named]) {
+      // Nothing failed any more (an ordinary open), or it was refused.
       checkLoad(found, loaded, inBay_, id_, "the game");
       learnOpen(found, loaded);
       return;
     }
-    if (found != SaveSlots::Found::Record) {
+    // The agreement was applied: only as it was named.
+    const std::string other = path(1 - agreed.slot);
+    const auto it = cards_[inBay_].files.find(other);
+    if (lastReadFailed_[other] || it == cards_[inBay_].files.end() || it->second != agreed.readable) {
+      fail("I2: the consent was applied to slots it didn't name");
       return;
     }
-    // The player chose to play on from the readable record: whatever the
-    // slot that couldn't be read holds may be replaced, while it can't be read.
-    known_.clear();
-    replaceable_.clear();
+    mark();
+    undisturbed_ = false;  // the named slot may stay unreadable: saves can't verify
+    replaceable_.insert(named);
     dead_.erase(loaded.scene);
-    for (int slot = 0; slot < 2; ++slot) {
-      const std::string path = slotPath(kIds[id_].adventure, kIds[id_].role, slot);
-      const std::string l = labelIn(cards_[inBay_], kIds[id_], slot);
-      if (lastReadFailed_[path]) {
-        replaceable_.insert(path);
-        if (!l.empty()) {
-          consented_.insert(l);
-        }
-      } else if (!l.empty() && l != loaded.scene) {
-        dead_.insert(l);  // read, and older: as in learnOpen()
-      }
-      if (!l.empty()) {
-        known_.insert(l);
-      }
+    const std::string l = labelIn(cards_[inBay_], kIds[id_], agreed.slot);
+    if (!l.empty()) {
+      consented_.insert(l);
     }
   }
 
   void restart() {
     slots_.reset(new SaveSlots(bay_));
-    open(false);
+    open();
+  }
+
+  // Only reads that fail now matter for L1: a pulled card that was
+  // remounted, or a slot that reads again, changes nothing on the card.
+  bool cleanReads() const {
+    for (int slot = 0; slot < 2; ++slot) {
+      const std::string p = path(slot);
+      if (failing_[inBay_].count(p) != 0 || failNextRead_[inBay_].count(p) != 0) {
+        return false;
+      }
+    }
+    return !pulled_;
   }
 
   void step() {
@@ -283,24 +357,22 @@ class Model {
     if (pick < 34) {  // play: a state change, saved
       const std::string l = newLabel('s');
       trace_ += " save:" + l;
-      const bool closed = !isOpen();
+      const bool expected = isOpen() && undisturbed_ && cleanReads() && bay_.writes - writesAtMark_ < 7;
+      const int faults = bay_.faults;
       const bool saved = slots_->save(stateOf(l));
       trace_ += saved ? "+" : "-";
       if (saved) {
-        verified_.insert(l);
         movedPast(l);
-      }
-      if (closed && own_.count(l) != 0) {
-        fail("a save was written while the slots were closed");
+      } else if (expected && bay_.faults == faults) {
+        fail("L1: a save on slots nothing else had written, with every read and write clean, failed");
       }
     } else if (pick < 42) {  // a slot's read fails, maybe for good
       const int slot = static_cast<int>(rng_() % 2);
-      const std::string path = slotPath(kIds[id_].adventure, kIds[id_].role, slot);
-      failing_[inBay_].insert(path);
+      failing_[inBay_].insert(path(slot));
       if (rng_() % 3 == 0) {
-        sticky_[inBay_].insert(path);
+        sticky_[inBay_].insert(path(slot));
       }
-      trace_ += " fail-read:" + std::to_string(slot) + (sticky_[inBay_].count(path) != 0 ? "!" : "");
+      trace_ += " fail-read:" + std::to_string(slot) + (sticky_[inBay_].count(path(slot)) != 0 ? "!" : "");
     } else if (pick < 47) {  // the card reads again
       failing_[inBay_].clear();
       sticky_[inBay_].clear();
@@ -316,12 +388,14 @@ class Model {
       if (rng_() % 2 == 0) {
         restart();
       } else {
-        open(false);
+        open();
       }
-    } else if (pick < 67 || (pick < 74 && isOpen())) {  // Restart this role, over slots it can read
+    } else if (pick < 74) {  // Restart this role, from a scene or from an error
       const std::string l = newLabel('r');
-      // Every confirmed restart: the player agreed to lose whatever the
-      // slots hold (round 5); if it isn't done, any of it may come back.
+      // The player agreed to lose whatever the slots hold. If the restart
+      // isn't done, the screen says so and what is left; what loads next is
+      // whatever the slots still hold, which may be progress this game had
+      // moved past, so none of it counts against I1 any more.
       for (int slot = 0; slot < 2; ++slot) {
         const std::string there = labelIn(cards_[inBay_], kIds[id_], slot);
         if (!there.empty()) {
@@ -329,46 +403,30 @@ class Model {
           dead_.erase(there);
         }
       }
-      trace_ += " reset:" + l;
-      const bool done = slots_->restart(stateOf(l)).done;
-      trace_ += done ? "+" : "-";
-      if (done) {
-        verified_.insert(l);
-        movedPast(l);
+      trace_ += " restart-role:" + l;
+      const SaveSlots::Restarted r = slots_->restart(stateOf(l));
+      trace_ += r.done ? "+" : "-";
+      if (!r.done) {
+        undisturbed_ = false;  // it may have changed the newest slot: saves may be refused as a change
       }
-    } else if (pick < 74) {  // Restart this role, from the unreadable-saves error
-      const std::string l = newLabel('o');
-      // The player agreed to lose whatever the slots hold; if the restart
-      // isn't done, any of it may come back, as the error says.
-      for (int slot = 0; slot < 2; ++slot) {
-        const std::string there = labelIn(cards_[inBay_], kIds[id_], slot);
-        if (!there.empty()) {
-          consented_.insert(there);
-          dead_.erase(there);
+      if (r.done) {
+        movedPast(l);
+        if (loadsNext(inBay_, id_) != l) {
+          fail("L2: a restart reported done, yet the next start loads " + loadsNext(inBay_, id_));
         }
       }
-      trace_ += " override:" + l;
-      const bool done = slots_->restart(stateOf(l)).done;
-      trace_ += done ? "+" : "-";
-      if (done) {
-        verified_.insert(l);
-        movedPast(l);
-        known_ = {l};
-      }
-    } else if (pick < 80) {  // Play from the last readable save
-      if (!isOpen() && slots_->hasReadableRecord()) {
-        trace_ += " play-readable";
-        open(true);
-      }
+    } else if (pick < 80) {
+      playReadable();
     } else if (pick < 84) {  // another card goes in
       inBay_ = 1 - inBay_;
+      undisturbed_ = false;
       trace_ += " swap";
     } else if (pick < 91) {  // another copy of the game saves, on either card
       external(static_cast<int>(rng_() % 2), static_cast<int>(rng_() % 2));
     } else if (pick < 95) {  // the other adventure
       id_ = 1 - id_;
       trace_ += " identity:" + std::string(1, kIds[id_].tag);
-      open(false);
+      open();
     }
     // else: nothing happens (looking around)
   }
@@ -390,6 +448,9 @@ class Model {
     }
     cards_[card].files[slotPath(who.adventure, who.role, target)] = record;
     writtenOn_[card][id].insert(l);
+    if (card == inBay_ && id == id_) {
+      undisturbed_ = false;
+    }
     trace_ += " external:" + std::string(1, "AB"[card]) + l;
   }
 
@@ -406,19 +467,19 @@ class Model {
   bool pulled_ = false;
   std::set<std::string> failing_[2];
   std::set<std::string> sticky_[2];
-  std::set<std::string> failNextRead_;
+  std::set<std::string> failNextRead_[2];
   std::map<std::string, bool> lastReadFailed_;  // by path, in the bay
   Bay bay_{*this};
   std::unique_ptr<SaveSlots> slots_;
   int id_ = 0;
 
-  std::set<std::string> own_;        // written by this game, verified or not
-  std::set<std::string> verified_;   // ...and reported saved
-  std::set<std::string> known_;      // seen by the open slots, or written by them
-  std::set<std::string> dead_;       // moved past: must never load again
-  std::set<std::string> consented_;  // the player agreed to lose
-  std::set<std::string> replaceable_;  // slots the player agreed to replace unread
+  std::set<std::string> ownSinceMark_;  // written by the slots since they were opened or verified
+  std::set<std::string> dead_;          // moved past: must never load again
+  std::set<std::string> consented_;     // the player agreed to lose
+  std::set<std::string> replaceable_;   // the slot the player agreed to replace, by path
   std::set<std::string> writtenOn_[2][2];  // every label written, per card and identity
+  bool undisturbed_ = false;  // nothing but this game wrote the slots since the mark
+  int writesAtMark_ = 0;
 };
 
 }  // namespace

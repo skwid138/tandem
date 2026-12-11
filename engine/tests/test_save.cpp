@@ -1579,3 +1579,19 @@ TEST_CASE("a fresh start a failed restart left in the other slot is never left t
   REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
   CHECK(sameState(loaded, stepState(2)));
 }
+
+TEST_CASE("equal sequences in both slots don't block saving: the one open() didn't load is behind") {
+  // Found by the model test's liveness check (round 5, seed 1347): two
+  // restarts that each failed part-way left a fresh state numbered 1 in
+  // each slot. open() loads slot 0 on a tie, so slot 1 is behind it.
+  MemoryStorage card;
+  card.files[kSlot0] = encodeSaveRecord(1, "mini", "solo", stepState(70));
+  card.files[kSlot1] = encodeSaveRecord(1, "mini", "solo", stepState(71));
+  SaveSlots slots(card);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
+  REQUIRE(sameState(loaded, stepState(70)));
+  CHECK(slots.save(stepState(3)));
+  REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(3)));
+}

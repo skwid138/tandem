@@ -403,8 +403,13 @@ bool SaveSlots::unchanged() {
     if (!data.ok() || !decodeSaveRecord(data.data, adventureId_, roleId_, record)) {
       continue;  // holds no progress of this role
     }
-    if (record.sequence < newestSequence_) {
-      continue;  // older than the newest record (with none known, nothing is)
+    // Behind the newest record, as open() ranks them: an older sequence, or
+    // the same one in slot 1 when the newest is in slot 0 (open() keeps
+    // slot 0 on a tie). With none known, nothing is behind. Equal
+    // sequences come only from restarts that failed part-way, or a crafted
+    // card (found by the model test's liveness check).
+    if (record.sequence < newestSequence_ || (record.sequence == newestSequence_ && newestSlot_ == 0)) {
+      continue;
     }
     // This game's own write that didn't verify, in the slot this save
     // replaces. Anywhere else it would stay, and might outrank this save:
