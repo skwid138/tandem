@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import os
 import shutil
 import tracemalloc
 from pathlib import Path
@@ -86,6 +87,34 @@ def test_dangling_symlink_is_refused(tmp_path: Path, name: str, expected: list[o
     (root / name).symlink_to(tmp_path / "nowhere.toml")
     findings = validate(root)
     assert [(f.file, f.code) for f in findings if f.severity == "error"] == expected
+
+
+# A file swapped for a link or a FIFO between the check and the open (simulated by making the
+# check miss it) is an I/O failure, never read through the link or waited on.
+@pytest.mark.skipif(not hasattr(os, "O_NOFOLLOW"), reason="needs O_NOFOLLOW (POSIX)")
+def test_link_swapped_in_after_the_check_is_not_followed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = build(_mk(tmp_path, "adventure"))
+    outside = _mk(tmp_path, "elsewhere") / "alpha.toml"
+    (root / "alpha.toml").rename(outside)
+    (root / "alpha.toml").symlink_to(outside)
+    monkeypatch.setattr(Path, "is_symlink", lambda self: False)
+    with pytest.raises(OSError):
+        validate(root)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs (POSIX)")
+def test_fifo_swapped_in_after_the_check_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = build(tmp_path)
+    (root / "alpha.toml").unlink()
+    os.mkfifo(root / "alpha.toml")
+    is_file = Path.is_file
+    monkeypatch.setattr(Path, "is_file", lambda self: self.name == "alpha.toml" or is_file(self))
+    with pytest.raises(OSError):
+        validate(root)
 
 
 def test_symlink_within_the_adventure_is_refused_too(tmp_path: Path) -> None:
