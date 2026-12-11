@@ -71,7 +71,7 @@ MUTANTS = [
     # What the Game feeds the rule.
     ("G1", GAME, "afterMessage == ScreenId::Scene && afterMessageReveal", "afterMessage == ScreenId::Scene",
      "any message back to the scene counts as moving"),
-    ("G2", GAME, "const bool backKey = !revealing && commandFor(", "const bool backKey = commandFor(",
+    ("G2", GAME, "const bool backKey = !revealing && goesBack(", "const bool backKey = goesBack(",
      "Back read while the typewriter runs"),
     ("G3", GAME, "    m.scene = roleLoaded ? static_cast<int>(state.scene) : -1;",
      "    m.scene = static_cast<int>(state.scene);", "a scene before any role is loaded"),
