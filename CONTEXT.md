@@ -82,3 +82,4 @@ A recorded sequence of key events that drives a game in tests.
 
 - **"Character"** may mean a role or a person in the story. Use role for the player's perspective.
 - **"Screen"** means the UI view (title, scene, prompt), never a scene.
+- **"Cue" and "clue"** look alike but are unrelated: a cue is a sound event from the engine; a clue is information one role passes to the other.
