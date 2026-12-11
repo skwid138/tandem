@@ -19,6 +19,7 @@
 #include <esp_system.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <memory>
 
 #include "flash_guard.hpp"
@@ -35,9 +36,6 @@
 #include "tandem/walkthrough.hpp"
 #endif
 
-#ifndef TANDEM_ADVENTURE_DIR
-#define TANDEM_ADVENTURE_DIR "example"
-#endif
 
 // The game runs in Arduino's loop task, whose stack is 8,192 bytes by default
 // (CONFIG_ARDUINO_LOOP_STACK_SIZE). Loading content recurses once per TOML
@@ -79,7 +77,6 @@ constexpr const char* kMountPoint = "/sd";
 constexpr const char* kContentRoot = "tandem/adventures";
 constexpr const char* kSavesRoot = "tandem/saves";
 constexpr const char* kDiagSavesRoot = "tandem/saves/_diag";  // no adventure id starts with '_'
-constexpr const char* kAdventureDir = TANDEM_ADVENTURE_DIR;
 
 // Idle between loop passes. Each pass drains the keyboard controller's whole
 // FIFO (10 events), so a key is lost only if more than 10 events arrive
@@ -94,9 +91,10 @@ constexpr std::uint32_t kMinFrameIntervalMs = 33;
 // all of it; costs 1.75 KB more heap than the default.
 constexpr std::size_t kSerialTxBytes = 2048;
 
-// Error: an adapter error screen; any key retries.
+// Error: the adapter's "No SD card" screen; Enter retries, like the engine's
+//   own error screen (docs/keyboard.md).
 // Waiting: a notice (after a crash reset, or before diagnostics write to
-//   the card); any key goes on to startGame().
+//   the card); any key goes on to startGame(), like the engine's notices.
 enum class Mode { Error, Waiting, Playing, Diag };
 
 struct App {
@@ -163,10 +161,6 @@ bool serialAsked() {
   return asked;
 }
 
-bool isFile(const std::string& path) {
-  struct stat st {};
-  return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
-}
 
 // The microSD card, through Arduino's SD library (one FatFs volume at /sd).
 // Every SdStorage holds this one object, so the content's and the saves'
@@ -219,30 +213,68 @@ std::string heapLine(const char* what, std::size_t before, std::size_t after, st
          peak + "\n";
 }
 
-// Loads the adventure and its first role with the real engine, as the game
-// would, and reports time, heap and stack. Saves are read from a separate
-// root, so the player's slots are never touched.
-void measureContentLoad() {
-  const std::string adventureFile =
-      std::string(kMountPoint) + "/" + kContentRoot + "/" + kAdventureDir + "/adventure.toml";
-  if (!isFile(adventureFile)) {
-    app.diagReport += "no adventure: load not measured\n";
-    return;
+bool isFile(const std::string& path) {
+  struct stat st {};
+  return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+// The adventure whose load the diagnostics measure: TANDEM_ADVENTURE_DIR if
+// the build defines it (-D TANDEM_ADVENTURE_DIR=\"name\"), otherwise the
+// first one the library would list (by name, hidden names skipped).
+std::string diagAdventureDir() {
+#if defined(TANDEM_ADVENTURE_DIR)
+  return TANDEM_ADVENTURE_DIR;
+#else
+  tandem::ListResult listed = app.content->listDirectories("", 16);
+  if (!listed.ok()) {
+    return {};
   }
+  std::sort(listed.names.begin(), listed.names.end());
+  for (const std::string& name : listed.names) {
+    if (!name.empty() && name[0] != '.') {
+      return name;
+    }
+  }
+  return {};
+#endif
+}
+
+// Scans the library, then loads one adventure and its first role with the
+// real engine, as the game would, and reports time, heap and stack. Saves
+// are read from a separate root, so the player's slots are never touched.
+void measureContentLoad() {
   SdStorage diagSaves(sdCard, kMountPoint, kDiagSavesRoot);
-  std::vector<std::string> roles;
-  std::string error;
   std::size_t before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
   std::size_t minBefore = heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT);
   std::uint32_t t0 = millis();
-  const bool listed = tandem::adventureRoleIds(*app.content, kAdventureDir, roles, error);
+  {
+    tandem::Game::Options library;
+    library.library = true;
+    tandem::Game game(*app.content, diagSaves, library);  // the scan: every adventure.toml
+    const std::uint32_t ms = millis() - t0;
+    app.diagReport += heapLine("library", before, heap_caps_get_free_size(MALLOC_CAP_8BIT), minBefore, ms);
+    const tandem::GameSnapshot snap = game.snapshot();
+    app.diagReport += "screen " + snap.screen + (snap.error.empty() ? "" : ": " + snap.error.substr(0, 24)) + "\n";
+  }
+  const std::string dir = diagAdventureDir();
+  const std::string adventureFile = std::string(kMountPoint) + "/" + kContentRoot + "/" + dir + "/adventure.toml";
+  if (dir.empty() || !isFile(adventureFile)) {
+    app.diagReport += "no adventure: load not measured\n";
+    return;
+  }
+  std::vector<std::string> roles;
+  std::string error;
+  before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  minBefore = heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT);
+  t0 = millis();
+  const bool listed = tandem::adventureRoleIds(*app.content, dir, roles, error);
   app.diagReport += heapLine("roles", before, heap_caps_get_free_size(MALLOC_CAP_8BIT), minBefore, millis() - t0);
   if (!listed || roles.empty()) {
     app.diagReport += "roles failed: " + error.substr(0, 26) + "\n";
     return;
   }
   tandem::Game::Options options;
-  options.adventureDir = kAdventureDir;
+  options.adventureDir = dir;
   options.roleId = roles.front();
   before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
   minBefore = heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT);
@@ -299,11 +331,13 @@ void startDiag() {
 }
 #endif
 
-// Tries to get from "nothing" to "playing". Every failure ends on an error
-// screen that waits for a key, so a missing card or missing content can never
-// cause a reboot loop. These two adapter screens cover the time before a Game
-// exists; once it does, the engine's own error screen takes over, and Enter
-// there refreshes the storage (remounts the card) and tries again.
+// Tries to get from "nothing" to "playing". A card that won't mount ends on
+// the adapter's "No SD card" screen, which waits for Enter, so a missing card
+// can never cause a reboot loop. Everything after that is the engine's: the
+// game starts on its library screen (every adventure in
+// /tandem/adventures), and its error screen covers an empty or missing
+// folder and content that doesn't load; Enter there refreshes the storage
+// (remounts the card) and tries again.
 void startGame() {
   app.mode = Mode::Error;
   app.game.reset();
@@ -311,8 +345,8 @@ void startGame() {
   // Every attempt remounts: a card pulled and put back since the last one
   // would otherwise still be read through the stale mount.
   if (!sdCard.remount()) {
-    showMessage("No SD card", {"Insert a FAT32 microSD card with", "/tandem/adventures/" TANDEM_ADVENTURE_DIR "/", "on it.", "",
-                               "Press any key to try again."});
+    showMessage("No SD card", {"Insert a FAT32 microSD card with", "adventures in /tandem/adventures/.", "",
+                               "Enter: try again."});
     Serial.println("[tandem] SD mount failed");
     return;
   }
@@ -320,21 +354,13 @@ void startGame() {
   startDiag();
   return;
 #endif
-  const std::string adventureFile =
-      std::string(kMountPoint) + "/" + kContentRoot + "/" + kAdventureDir + "/adventure.toml";
-  if (!isFile(adventureFile)) {
-    // A pulled card also lands here: retrying remounts it.
-    showMessage("Adventure missing", {"Not found on the SD card:", "/tandem/adventures/" TANDEM_ADVENTURE_DIR "/",
-                                      "adventure.toml", "", "Press any key to try again."});
-    Serial.printf("[tandem] missing %s\n", adventureFile.c_str());
-    return;
-  }
-
   app.content = std::make_unique<SdStorage>(sdCard, kMountPoint, kContentRoot);
   app.saves = std::make_unique<SdStorage>(sdCard, kMountPoint, kSavesRoot);
 
+  // Every adventure on the card, each with its own saves under its id
+  // (Game::Options::library, Storage::listDirectories).
   tandem::Game::Options options;
-  options.adventureDir = kAdventureDir;
+  options.library = true;
   app.game = std::make_unique<tandem::Game>(*app.content, *app.saves, options);
   app.mode = Mode::Playing;
   app.lastTickMs = millis();
@@ -349,8 +375,14 @@ void playKey(const tandem::KeyEvent& event) {
 }
 
 void handle(const tandem::KeyEvent& event) {
-  if (app.mode == Mode::Error || app.mode == Mode::Waiting) {
-    startGame();  // any key retries, or goes on past the notice
+  if (app.mode == Mode::Waiting) {
+    startGame();  // any key goes on past the notice
+    return;
+  }
+  if (app.mode == Mode::Error) {
+    if (event.key == tandem::Key::Enter) {
+      startGame();  // Enter tries again, as on the engine's error screen
+    }
     return;
   }
 #if defined(TANDEM_DIAG)

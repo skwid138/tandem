@@ -59,7 +59,7 @@ PLATFORMIO_CORE_DIR="$PWD/../../.cache/platformio" PLATFORMIO_SETTING_ENABLE_TEL
 | Environment | Purpose |
 |---|---|
 | `cardputer` (default) | the firmware |
-| `cardputer-diag` | hardware validation, after a key press: SD self-test, a measured content load (time, heap, stack), frame-push timing, a screen showing every key event and the keyboard reader's recoveries; typing `reset` and Enter restarts in software (no game) |
+| `cardputer-diag` | hardware validation, after a key press: SD self-test, a measured library scan and content load (time, heap, stack), frame-push timing, a screen showing every key event and the keyboard reader's recoveries; typing `reset` and Enter restarts in software (no game) |
 
 Outputs, in `firmware/cardputer/.pio/build/<environment>/` (git-ignored; never commit them):
 
@@ -119,12 +119,17 @@ python3 -I firmware/cardputer/scripts/test_status_summary.py
 
 ## SD card
 
-FAT32 (FAT12/16 also work; exFAT does not). Copy an adventure directory to `/tandem/adventures/<adventure>/`; the build plays `example` (`TANDEM_ADVENTURE_DIR`). Saves go to `/tandem/saves/<id>/slot0/<role>.sav` and `slot1/`, where `<id>` is the adventure's `id`; the firmware creates those folders. The diagnostics build writes only under `/tandem/saves/_diag/`, and only after a key press. The card is never formatted. Nothing outside `/tandem` is read or written.
+FAT32 (FAT12/16 also work; exFAT does not). Copy each adventure's directory to `/tandem/adventures/<directory>/`.
+
+- **The library:** the game opens on the engine's library screen (`Game::Options::library`). It lists every directory in `/tandem/adventures` by title, in directory-name order: up to 16, hidden names (`.…`) skipped. A directory whose `adventure.toml` doesn't load is listed as unplayable. Two directories with the same `id` are both refused, because they would share saves. A card with one adventure shows a one-entry library.
+- **Saves:** each adventure keeps its saves under its own `id`, in `/tandem/saves/<id>/slot0/<role>.sav` and `slot1/`; the firmware creates those folders. Choosing another adventure and coming back resumes where each one was.
+- **Diagnostics:** the build measures the library scan, then the load of the first adventure listed, or of the one named by `-D TANDEM_ADVENTURE_DIR=\"name\"` if its build flags add it. It writes only under `/tandem/saves/_diag/`, and only after a key press.
+- **Safety:** the card is never formatted. Nothing outside `/tandem` is read or written.
 
 Errors and retries:
 
-- **Before the game starts** (no card, or no `adventure.toml`), the firmware shows its own screen, "No SD card" or "Adventure missing", and any key tries again; each attempt remounts the card.
-- **Once the game runs,** the engine's error screen handles everything else (content that doesn't load, a card it can't reach). **Enter tries again**: the engine calls `Storage::refresh()` on the content and then the saves storage. Both hold the one `SdCard`, so each remounts the card (`SD.end()`, then `SD.begin()` without formatting; two remounts per Enter). Then the engine reads again. A refresh never creates, changes or deletes a file.
+- **Before the game starts** (a card that won't mount), the firmware shows its own "No SD card" screen; Enter tries again, as on the engine's error screen, and each attempt remounts the card.
+- **Once the game runs,** the engine's error screen handles everything else: an empty or missing `/tandem/adventures`, content that doesn't load, a card it can't reach. **Enter tries again**: the engine calls `Storage::refresh()` on the content and then the saves storage. Both hold the one `SdCard`, so each remounts the card (`SD.end()`, then `SD.begin()` without formatting; two remounts per Enter). Then the engine reads again. A refresh never creates, changes or deletes a file.
 - **After a failed save** (a card pulled mid-game), the engine refreshes the saves storage once before the next save, so a card put back takes saves again.
 - **While the card isn't mounted** (after a remount failed), every read is Failed and every write refused, before any file call. With nothing mounted at `/sd`, ESP-IDF's VFS answers every `open` with ENOENT (`vfs.c`, `esp_vfs_open`) [V ESP-IDF v5.5.5], which would read as Missing; a save that can't be reached must never look like no save. Otherwise only ENOENT is Missing. Which errno a *stale* mount (a card pulled without a remount) gives is [HW].
 
