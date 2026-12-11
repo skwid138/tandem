@@ -112,8 +112,8 @@ class SaveSlots {
   // an older record, nothing, or this game's own save that didn't verify.
   // With no record known, neither slot may hold one. This game's own writes
   // are recognised by a CRC-32 of each record written to storage since the
-  // slots were opened or a save verified (the last kRememberedWrites of
-  // them; forgetting older ones only makes the check stricter). So a
+  // slots were opened or a save verified (the last kRememberedWrites
+  // distinct records; forgetting older ones only makes the check stricter). So a
   // different card, a
   // restored backup or another copy of the game saving to the same folder
   // never loses its progress to this game's, and this game's verified save
@@ -197,8 +197,8 @@ class SaveSlots {
   std::string newestRecord_;
   // CRC-32s of the records written to storage since the slots were opened or
   // a save verified: any of them may have landed without verifying. Only
-  // writes actually issued count (review round 4, P2); a ring of the last
-  // kRememberedWrites, no heap.
+  // writes actually issued count (review round 5, P2); a ring of the last
+  // kRememberedWrites distinct records, no heap.
   static constexpr int kRememberedWrites = 8;
   std::uint32_t written_[kRememberedWrites] = {};
   int writtenCount_ = 0;  // since cleared; the ring holds the last ones

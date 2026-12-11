@@ -425,8 +425,13 @@ bool SaveSlots::unchanged() {
 }
 
 bool SaveSlots::writeOwn(const std::string& path, const std::string& record) {
-  written_[writtenCount_ % kRememberedWrites] = crc32(record);
-  ++writtenCount_;
+  // Each distinct record once: retries of the same save would otherwise
+  // fill the ring and push out an earlier write that landed (review round
+  // 5 re-check, Q1).
+  if (!isOwnWrite(record)) {
+    written_[writtenCount_ % kRememberedWrites] = crc32(record);
+    ++writtenCount_;
+  }
   return storage_.write(path, record);
 }
 

@@ -1633,3 +1633,50 @@ TEST_CASE("after a restart, the slot the player had agreed to replace is checked
   CHECK(card.files == other);
 }
 
+
+TEST_CASE("retries of the same save don't push the game's own earlier write out of memory") {
+  // Review round 5 re-check, Q1 (the reviewer's PROBE G1): a write landed
+  // but reported failure; then the same state was retried, refused each
+  // time, until the ring of remembered writes held only copies of it, and
+  // the landed one was taken for someone else's.
+  for (const int retries : {7, 8, 20}) {
+    CAPTURE(retries);
+    MemoryStorage card;
+    FaultyStorage storage(card);
+    SaveSlots slots(storage);
+    PortableState loaded;
+    REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Nothing);
+    REQUIRE(slots.save(stepState(1)));  // slot 0
+    storage.fault = {storage.writes + 1, 100000, false, false, false};  // lands, reports failure
+    CHECK_FALSE(slots.save(stepState(2)));
+    storage.failAllWrites = true;
+    for (int i = 0; i < retries; ++i) {
+      CHECK_FALSE(slots.save(stepState(3)));  // the same record each time, refused
+    }
+    storage.failAllWrites = false;
+    CHECK(slots.save(stepState(3)));
+    REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
+    CHECK(sameState(loaded, stepState(3)));
+  }
+}
+
+TEST_CASE("a restart over a tie keeps the record open() loads: slot 0, written last") {
+  // Review round 5 re-check, Q3 (PROBE G6): with equal sequences, open()
+  // loads slot 0, so slot 0 is the save that can still be read and must be
+  // written last. Its first write, to slot 1, tears: not done, and slot 0
+  // still loads.
+  MemoryStorage card;
+  card.files[kSlot0] = encodeSaveRecord(5, "mini", "solo", stepState(70));
+  card.files[kSlot1] = encodeSaveRecord(5, "mini", "solo", stepState(71));
+  FaultyStorage storage(card);
+  SaveSlots slots(storage);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
+  REQUIRE(sameState(loaded, stepState(70)));
+  storage.fault = {storage.writes + 1, 20, false, false, false};  // the first write tears
+  const SaveSlots::Restarted r = slots.restart(stepState(0));
+  CHECK_FALSE(r.done);
+  CHECK(r.kept);
+  REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(70)));
+}

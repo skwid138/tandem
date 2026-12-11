@@ -429,6 +429,10 @@ MUTANTS = [
      "    result.freshLeft = newest >= 0;\n    return result;\n  }",
      "    result.freshLeft = newest >= 0;\n    if (i == 0) {\n      continue;\n    }\n    return result;\n  }",
      "a restart goes on to the next slot after one it couldn't clear, and names the last"),
+    ("X9", "engine/src/save.cpp",
+     "    if (valid[slot] && (keep < 0 || there[slot].sequence > there[keep].sequence)) {",
+     "    if (valid[slot] && (keep < 0 || there[slot].sequence >= there[keep].sequence)) {",
+     "a restart over a tie keeps slot 1, though open() loads slot 0: a failure clobbers what loads"),
     ("R25", "engine/src/save.cpp",
      "  newestRecord_ = std::move(records[newest]);\n  replaceable_ = -1;",
      "  newestRecord_ = std::move(records[newest]);",
@@ -494,9 +498,13 @@ MUTANTS = [
     # Review round 5, P2: every write issued since the last open or verify
     # is remembered, and only writes actually issued.
     ("V1", "engine/src/save.cpp",
-     "  written_[writtenCount_ % kRememberedWrites] = crc32(record);\n  ++writtenCount_;",
-     "  written_[0] = crc32(record);\n  writtenCount_ = 1;",
+     "    written_[writtenCount_ % kRememberedWrites] = crc32(record);\n    ++writtenCount_;",
+     "    written_[0] = crc32(record);\n    writtenCount_ = 1;",
      "only the last write is remembered as the game's own"),
+    ("V2", "engine/src/save.cpp",
+     "  if (!isOwnWrite(record)) {\n    written_[",
+     "  if (true) {\n    written_[",
+     "retries of the same record fill the ring and push out an earlier write that landed"),
 
     ("C16", "engine/src/save.cpp",
      "  if (!unchanged()) {\n    return false;  // lastFailure_ says why",
