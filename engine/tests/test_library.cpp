@@ -11,6 +11,7 @@
 #include "content.hpp"
 #include "library.hpp"
 #include "support.hpp"
+#include "tandem/cue.hpp"
 #include "tandem/game.hpp"
 
 using namespace tandem;
@@ -447,4 +448,104 @@ TEST_CASE("a long library scrolls with the selection, and numbers pick the first
   CHECK(bodyRow(g, 10) == "14.Adventure 23");  // still selected and in view
   type(g, "9");
   CHECK(g.snapshot().adventureDir == "adv18");
+}
+
+// ---- cues on the library's screens (tandem/cue.hpp) -------------------------
+
+namespace {
+
+std::string drainedCues(Game& g) {
+  std::string out;
+  Cue buffer[4];
+  for (std::size_t n; (n = g.takeCues(buffer, 4)) > 0;) {
+    for (std::size_t i = 0; i < n; ++i) {
+      out += (out.empty() ? "" : " ") + std::string(cueName(buffer[i]));
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+TEST_CASE("library cues: Move in the list, Select to choose, Back to return, Problem for what can't be played") {
+  MemoryStorage s = twoAdventures();
+  s.files["broken/adventure.toml"] = "id = [";
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  CHECK(drainedCues(g) == "");  // starting is silent
+  press(g, Key::Down);
+  CHECK(drainedCues(g) == "move");
+  press(g, Key::Up);
+  CHECK(drainedCues(g) == "move");
+  press(g, Key::Up);  // already at the top
+  press(g, Key::Escape);  // the library is the top
+  CHECK(drainedCues(g) == "");
+
+  type(g, "1");  // broken: its error
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(drainedCues(g) == "problem");
+  press(g, Key::Enter);  // a retry that fails again
+  CHECK(drainedCues(g) == "problem");
+  press(g, Key::Escape);  // the error's menu
+  CHECK(drainedCues(g) == "back");
+  type(g, "2");  // Choose another adventure
+  REQUIRE(g.snapshot().screen == "library");
+  CHECK(drainedCues(g) == "select");
+
+  type(g, "2");  // the example: its role selection
+  REQUIRE(g.snapshot().screen == "title");
+  CHECK(drainedCues(g) == "select");
+  press(g, Key::Escape);  // back to the library
+  REQUIRE(g.snapshot().screen == "library");
+  CHECK(drainedCues(g) == "back");
+  type(g, "3");  // mini
+  type(g, "1");  // its role
+  REQUIRE(g.snapshot().screen == "scene");
+  CHECK(drainedCues(g) == "select select");
+  press(g, Key::Escape);
+  CHECK(drainedCues(g) == "back");
+  type(g, "4");  // Continue, Restart this role, Choose another role, Choose another adventure
+  REQUIRE(g.snapshot().screen == "library");
+  CHECK(drainedCues(g) == "select");
+}
+
+TEST_CASE("library cues: a duplicated id and a library that can't be listed are Problem") {
+  MemoryStorage s;
+  addAdventure(s, "a", "same", "A");
+  addAdventure(s, "b", "same", "B");
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  type(g, "1");
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(drainedCues(g) == "problem");
+
+  MemoryStorage none;
+  none.listStatus = ListResult::Status::Failed;
+  Game e(none, saves, kLibrary);
+  REQUIRE(e.snapshot().screen == "error");
+  CHECK(drainedCues(e) == "");  // starting is silent, even on an error
+  press(e, Key::Enter);
+  CHECK(drainedCues(e) == "problem");
+  none = twoAdventures();
+  press(e, Key::Enter);  // listed now
+  REQUIRE(e.snapshot().screen == "library");
+  CHECK(drainedCues(e) == "select");
+}
+
+TEST_CASE("library cues: leaving refused because a save failed is a notice, like a refused restart") {
+  MemoryStorage s = twoAdventures();
+  MemoryStorage card;
+  RemovableStorage saves(card);
+  Game g(s, saves, kLibrary);
+  type(g, "2");
+  type(g, "1");
+  saves.pull();
+  REQUIRE(chooseAction(g, "Take the lamp"));
+  g.tick(1000000);
+  press(g, Key::Enter);  // past the message
+  drainedCues(g);
+  press(g, Key::Escape);
+  type(g, "4");  // Choose another adventure: refused, the save fails again
+  REQUIRE(g.snapshot().screen == "message");
+  CHECK(drainedCues(g) == "back select");
 }
