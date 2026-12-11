@@ -91,8 +91,8 @@ MUTANTS = [
      "      false) {",
      "read-back items not compared"),
     ("M11", "engine/src/save.cpp",
-     "  if (!storage_.write(path, attempt_)) {\n    return false;",
-     "  if (!storage_.write(path, attempt_)) {\n    newestSlot_ = target;\n    newestSequence_ = sequence;\n    return false;",
+     "  if (!writeOwn(path, record)) {\n    return false;",
+     "  if (!writeOwn(path, record)) {\n    newestSlot_ = target;\n    newestSequence_ = sequence;\n    return false;",
      "bookkeeping advances after a failed write"),
     ("M12", "engine/src/save.cpp",
      "  if (data.back() != '\\n') {",
@@ -341,8 +341,8 @@ MUTANTS = [
      "  if (!clear) {",
      "a restart that saved nothing fresh is reported done"),
     ("U13", "engine/src/save.cpp",
-     "  for (int slot = 0; slot < 2; ++slot) {\n    storage_.write(",
-     "  for (int slot = 0; slot < 1; ++slot) {\n    storage_.write(",
+     "  for (int slot = 0; slot < 2; ++slot) {\n    writeOwn(",
+     "  for (int slot = 0; slot < 1; ++slot) {\n    writeOwn(",
      "a restart writes only slot 0"),
     ("U14", "engine/src/save.cpp",
      "      clear = false;\n      unreadablePath_ = path;",
@@ -411,13 +411,20 @@ MUTANTS = [
      "    if (record.sequence <= newestSequence_) {",
      "a record with the newest's sequence in the other slot counts as older"),
     ("C5", "engine/src/save.cpp",
-     "    if (data.data == attempt_) {",
+     "    if (isOwnWrite(data.data)) {",
      "    if (false) {",
      "the game's own save that didn't verify blocks the next save"),
     ("C6", "engine/src/save.cpp",
-     "    if (data.data == attempt_) {",
+     "    if (isOwnWrite(data.data)) {",
      "    if (true) {",
      "a newer record in the other slot is written over"),
+    # Review round 5, P2: every write issued since the last open or verify
+    # is remembered, and only writes actually issued.
+    ("V1", "engine/src/save.cpp",
+     "  written_[writtenCount_ % kRememberedWrites] = crc32(record);\n  ++writtenCount_;",
+     "  written_[0] = crc32(record);\n  writtenCount_ = 1;",
+     "only the last write is remembered as the game's own"),
+
     ("C7", "engine/src/save.cpp",
      "  if (!unchanged()) {",
      "  if ((unchanged(), false)) {",
@@ -427,7 +434,7 @@ MUTANTS = [
      "",
      "open() doesn't remember the record it loaded"),
     ("C9", "engine/src/save.cpp",
-     "  newestRecord_ = std::move(attempt_);\n",
+     "  newestRecord_ = std::move(record);\n",
      "",
      "a verified save isn't remembered as the newest record"),
     ("C10", "engine/src/save.cpp",
@@ -690,6 +697,10 @@ def discard_objects(build: Path, rel: str) -> None:
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
+        return 2
+    ids = [m[0] for m in MUTANTS]
+    if len(ids) != len(set(ids)):
+        print(f"error: duplicate mutant ids: {sorted({i for i in ids if ids.count(i) > 1})}", file=sys.stderr)
         return 2
     scratch = Path(sys.argv[1]).resolve()
     src = scratch / "src"

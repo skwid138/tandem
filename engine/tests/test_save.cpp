@@ -30,6 +30,13 @@ bool sameState(const PortableState& a, const PortableState& b) {
   return a.scene == b.scene && a.flags == b.flags && a.items == b.items;
 }
 
+// Whether `path` on the card holds a record of `state`.
+bool sameStateIn(const MemoryStorage& card, const std::string& path, const PortableState& state) {
+  const auto it = card.files.find(path);
+  SaveRecord r;
+  return it != card.files.end() && decodeSaveRecord(it->second, "mini", "solo", r) && sameState(r.state, state);
+}
+
 // Gives a body (everything before the crc line) a valid crc line, so tests
 // can build records that are intact but wrong in another way.
 std::string reseal(const std::string& body) {
@@ -1269,4 +1276,46 @@ TEST_CASE("a newer save from another copy of the game, then unreadable, is never
     CHECK_FALSE(slots.save(stepState(4)));
     CHECK(card.files == other);
   }
+}
+
+TEST_CASE("this game's own write that landed stays its own after later writes that didn't land") {
+  // Review round 5, P2 (the reviewer's PROBE A): only the last write was
+  // remembered, so a write refused before it reached the card made the
+  // earlier one that had landed look like someone else's.
+  MemoryStorage card;
+  FaultyStorage storage(card);
+  SaveSlots slots(storage);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Nothing);
+  REQUIRE(slots.save(stepState(1)));  // slot 0
+  storage.fault = {storage.writes + 1, 100000, false, false, false};  // lands, reports failure
+  CHECK_FALSE(slots.save(stepState(2)));
+  REQUIRE(sameStateIn(card, kSlot1, stepState(2)));
+  storage.failAllWrites = true;  // refused before touching the card
+  CHECK_FALSE(slots.save(stepState(3)));
+  CHECK_FALSE(slots.save(stepState(4)));
+  storage.failAllWrites = false;
+  CHECK(slots.save(stepState(5)));
+  REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
+  CHECK(sameState(loaded, stepState(5)));
+}
+
+TEST_CASE("only so many of its own writes are remembered: beyond that, the check is stricter, never looser") {
+  MemoryStorage card;
+  FaultyStorage storage(card);
+  SaveSlots slots(storage);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Nothing);
+  REQUIRE(slots.save(stepState(1)));
+  storage.fault = {storage.writes + 1, 100000, false, false, false};
+  CHECK_FALSE(slots.save(stepState(2)));  // landed, unverified
+  storage.failAllWrites = true;
+  for (int i = 0; i < 8; ++i) {
+    CHECK_FALSE(slots.save(stepState(10 + i)));  // eight more, none reaching the card
+  }
+  storage.failAllWrites = false;
+  // The record that landed is no longer known as this game's: refused.
+  CHECK_FALSE(slots.save(stepState(30)));
+  CHECK(slots.lastFailure() == SaveSlots::Failure::Changed);
+  CHECK(sameStateIn(card, kSlot1, stepState(2)));
 }

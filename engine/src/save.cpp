@@ -243,7 +243,7 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
   replaceable_ = -1;
   unreadablePath_.clear();
   newestRecord_.clear();
-  attempt_.clear();
+  writtenCount_ = 0;
   bool anyFile = false;
   int failed = -1;
   SaveRecord newest;
@@ -325,8 +325,7 @@ bool SaveSlots::save(const PortableState& state) {
   lastFailure_ = Failure::Storage;  // until the record has read back as itself
   // Until it verifies, the target slot may hold this record: a write that
   // failed can still have landed. unchanged() accepts it there.
-  attempt_ = std::move(record);
-  if (!storage_.write(path, attempt_)) {
+  if (!writeOwn(path, record)) {
     return false;
   }
   // The save counts only once it reads back as this very record (ADR-0004):
@@ -346,8 +345,8 @@ bool SaveSlots::save(const PortableState& state) {
   }
   newestSlot_ = target;
   newestSequence_ = sequence;
-  newestRecord_ = std::move(attempt_);
-  attempt_.clear();
+  newestRecord_ = std::move(record);
+  writtenCount_ = 0;
   replaceable_ = -1;  // replaced
   lastFailure_ = Failure::None;
   return true;
@@ -390,13 +389,30 @@ bool SaveSlots::unchanged() {
     if (record.sequence < newestSequence_) {
       continue;  // older than the newest record (with none known, nothing is)
     }
-    if (data.data == attempt_) {
+    if (isOwnWrite(data.data)) {
       continue;  // this game's own save, which didn't verify
     }
     lastFailure_ = Failure::Changed;
     return false;
   }
   return true;
+}
+
+bool SaveSlots::writeOwn(const std::string& path, const std::string& record) {
+  written_[writtenCount_ % kRememberedWrites] = crc32(record);
+  ++writtenCount_;
+  return storage_.write(path, record);
+}
+
+bool SaveSlots::isOwnWrite(const std::string& bytes) const {
+  const std::uint32_t crc = crc32(bytes);
+  const int remembered = std::min(writtenCount_, kRememberedWrites);
+  for (int i = 0; i < remembered; ++i) {
+    if (written_[i] == crc) {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool SaveSlots::reset(const PortableState& fresh) {
@@ -436,7 +452,7 @@ bool SaveSlots::resetDespiteUnreadable(const PortableState& fresh) {
     }
   }
   for (int slot = 0; slot < 2; ++slot) {
-    storage_.write(slotPath(adventureId_, roleId_, slot), records[slot]);  // the read-back decides
+    writeOwn(slotPath(adventureId_, roleId_, slot), records[slot]);  // the read-back decides
   }
   bool clear = true;
   int newest = -1;
@@ -455,7 +471,6 @@ bool SaveSlots::resetDespiteUnreadable(const PortableState& fresh) {
       unreadablePath_ = path;
     }
   }
-  attempt_.clear();
   replaceable_ = -1;
   if (!clear || newest < 0) {
     // Not started over: the slots stay closed, and a retry opens them again.
@@ -470,6 +485,7 @@ bool SaveSlots::resetDespiteUnreadable(const PortableState& fresh) {
   newestSlot_ = newest;
   newestSequence_ = static_cast<std::uint64_t>(newest) + 1;
   newestRecord_ = std::move(records[newest]);
+  writtenCount_ = 0;
   lastFailure_ = Failure::None;
   return true;
 }

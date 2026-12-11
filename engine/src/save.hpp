@@ -97,7 +97,11 @@ class SaveSlots {
   // writes nothing (Failure::Changed) unless they still hold what this game
   // knows: the newest slot exactly the record last loaded or saved, the other
   // an older record, nothing, or this game's own save that didn't verify.
-  // With no record known, neither slot may hold one. So a different card, a
+  // With no record known, neither slot may hold one. This game's own writes
+  // are recognised by a CRC-32 of each record written to storage since the
+  // slots were opened or a save verified (the last kRememberedWrites of
+  // them; forgetting older ones only makes the check stricter). So a
+  // different card, a
   // restored backup or another copy of the game saving to the same folder
   // never loses its progress to this game's, and this game's verified save
   // is never outranked behind its back. A slot that can't be read is
@@ -149,6 +153,10 @@ class SaveSlots {
  private:
   // Whether the slots still hold what this game knows; see save().
   bool unchanged();
+  // Writes `record` to `path`, remembering it as this game's own (see
+  // written_). Returns what Storage::write returned.
+  bool writeOwn(const std::string& path, const std::string& record);
+  bool isOwnWrite(const std::string& bytes) const;
 
   Storage& storage_;
   std::string adventureId_;
@@ -159,9 +167,13 @@ class SaveSlots {
   // The newest record's bytes, as loaded or last verified: what the newest
   // slot must still hold before the next write.
   std::string newestRecord_;
-  // The last record written to the other slot that hasn't verified (it may
-  // have landed all the same), or "".
-  std::string attempt_;
+  // CRC-32s of the records written to storage since the slots were opened or
+  // a save verified: any of them may have landed without verifying. Only
+  // writes actually issued count (review round 4, P2); a ring of the last
+  // kRememberedWrites, no heap.
+  static constexpr int kRememberedWrites = 8;
+  std::uint32_t written_[kRememberedWrites] = {};
+  int writtenCount_ = 0;  // since cleared; the ring holds the last ones
   // The last open() could read the slots, so saving is allowed. False before
   // any open() and after Found::Unavailable.
   bool usable_ = false;

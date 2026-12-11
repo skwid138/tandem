@@ -879,6 +879,29 @@ TEST_CASE("after a restart that isn't done, a retry reads the slots again before
 
 // ---- saves changed behind the game's back (review round 4, R2) ----------------
 
+TEST_CASE("a card holding only this game's own writes is never taken for a changed one") {
+  // Review round 5, P2 (PROBE A3): the lamp's save landed but reported
+  // failure; the ending's save was refused before reaching the card. Leaving
+  // must save, not say the files changed.
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  FaultyStorage saves(card);
+  Game g(content, saves, Game::Options{"mini", ""});
+  type(g, "1");
+  saves.fault = {saves.writes + 1, 100000, false, false, false};
+  REQUIRE(chooseAction(g, "Take the lamp"));
+  saves.failAllWrites = true;
+  REQUIRE(chooseAction(g, "Open the door"));
+  answerPrompt(g, "open");
+  saves.failAllWrites = false;
+  REQUIRE(g.snapshot().screen == "ending");
+  press(g, Key::Escape);
+  g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another role"))));
+  CHECK(g.snapshot().screen == "title");  // saved on the way out
+  Game later(content, card, kMini);
+  CHECK(later.snapshot().screen == "ending");
+}
+
 TEST_CASE("another card put in mid-game is never saved over; leaving says why, and the role then loads that card") {
   MemoryStorage content = miniContent();
   MemoryStorage card;
