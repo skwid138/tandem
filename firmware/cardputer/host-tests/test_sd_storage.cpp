@@ -416,6 +416,11 @@ TEST_CASE("content and saves share one card") {
   CHECK(content.refresh());
   CHECK(card.remounts == 2);
   CHECK(content.read("a.toml", 10).ok());
+  // Review 3, E6: after a failed save the engine refreshes only the saves
+  // storage; the content, on the same card, reads on without its own.
+  CHECK(saves.refresh());
+  CHECK(card.remounts == 3);
+  CHECK(content.read("a.toml", 10).ok());
 }
 
 TEST_CASE("refresh never touches a file, whether the card comes back or not") {
