@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <functional>
+#include <map>
 #include <string>
 
 #include "save.hpp"
@@ -604,7 +605,7 @@ TEST_CASE("slots that can't be read, with no valid record, are unavailable: noth
   }
 }
 
-TEST_CASE("only an explicit reset writes over unavailable slots; one verified write starts over") {
+TEST_CASE("only an explicit reset writes over unavailable slots, and it is done only when nothing old is left") {
   MemoryStorage card;
   {
     SaveSlots slots(card);
@@ -626,7 +627,7 @@ TEST_CASE("only an explicit reset writes over unavailable slots; one verified wr
                : d;
   };
 
-  SUBCASE("both writes verify: both slots hold the fresh state, above any real save") {
+  SUBCASE("both writes verify: both slots hold the fresh state, and nothing old is left") {
     FaultyStorage storage(card);
     storage.readFilter = failWhileOld;
     SaveSlots slots(storage);
@@ -636,20 +637,24 @@ TEST_CASE("only an explicit reset writes over unavailable slots; one verified wr
     CHECK(storage.writes == 0);
     CHECK(slots.resetDespiteUnreadable(stepState(0)));
     CHECK(storage.writes == 2);
+    std::uint64_t sequence = 0;
     for (const std::string& path : {kSlot0, kSlot1}) {
       SaveRecord r;
       REQUIRE(decodeSaveRecord(card.files[path], "mini", "solo", r));
       CHECK(sameState(r.state, stepState(0)));
-      // A slot that couldn't be read may hold any sequence: the fresh state
-      // takes one no real save reaches (one per state change).
-      CHECK(r.sequence >= (std::uint64_t{1} << 62));
+      // Numbered as a first start numbers them: with nothing old left, the
+      // sequences no longer matter.
+      CHECK(r.sequence == ++sequence);
     }
     CHECK(slots.isFor("mini", "solo"));
-    CHECK(slots.save(stepState(5)));  // saving goes on after it
+    CHECK(slots.save(stepState(5)));  // saving goes on after it, over slot 0
+    SaveRecord r;
+    REQUIRE(decodeSaveRecord(card.files[kSlot0], "mini", "solo", r));
+    CHECK(r.sequence == 3);
     REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
     CHECK(sameState(loaded, stepState(5)));
   }
-  SUBCASE("the first write verified and the second failed: started over, and it outranks the unread slot") {
+  SUBCASE("the second write never reaches the slot that can't be read: not started over, and it says which") {
     // Slot 1 holds the newest old record (sequence 2) and never reads.
     FaultyStorage storage(card);
     storage.readFilter = [&card, &before](const std::string& p, const ReadResult& d) {
@@ -667,11 +672,68 @@ TEST_CASE("only an explicit reset writes over unavailable slots; one verified wr
     REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
     // The second write (slot 1) doesn't reach the card: its old bytes stay.
     storage.fault = {2, 0, true, false, false};
-    CHECK(slots.resetDespiteUnreadable(stepState(0)));
+    CHECK_FALSE(slots.resetDespiteUnreadable(stepState(0)));
+    CHECK(slots.unreadablePath() == kSlot1);
     CHECK(card.files[kSlot1] == before.at(kSlot1));
-    // Once slot 1 reads again, its older progress must not come back.
+    // Still closed: nothing is saved until the slots are opened again.
+    const int writes = storage.writes;
+    CHECK_FALSE(slots.isFor("mini", "solo"));
+    CHECK_FALSE(slots.save(stepState(7)));
+    CHECK(storage.writes == writes);
+    // Once slot 1 reads again, the progress is as it was, as reported.
     REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
-    CHECK(sameState(loaded, stepState(0)));
+    CHECK(sameState(loaded, stepState(2)));
+  }
+  SUBCASE("the write to the slot that can't be read tears: nothing old is left, so it has started over") {
+    FaultyStorage storage(card);
+    storage.readFilter = failWhileOld;
+    storage.fault = {2, 30, false, false, false};  // slot 1 keeps 30 bytes of the fresh record
+    SaveSlots slots(storage);
+    PortableState loaded;
+    REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+    CHECK(slots.resetDespiteUnreadable(stepState(0)));
+    CHECK(slots.save(stepState(5)));  // the next save goes to slot 1, after the fresh state's sequence
+    REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
+    CHECK(sameState(loaded, stepState(5)));
+  }
+  SUBCASE("a slot that reads again after its write failed, still old: not started over") {
+    // The open can't read either slot; by the read-back both read again.
+    FaultyStorage storage(card);
+    int reads = 0;
+    storage.readFilter = [&reads](const std::string&, const ReadResult& d) {
+      return ++reads <= 2 ? statusRead(ReadResult::Status::Failed) : d;
+    };
+    SaveSlots slots(storage);
+    PortableState loaded;
+    REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+    storage.fault = {2, 0, true, false, false};  // slot 1 keeps its old record (sequence 2)
+    CHECK_FALSE(slots.resetDespiteUnreadable(stepState(0)));
+    CHECK(slots.unreadablePath() == kSlot1);
+    REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
+    CHECK(sameState(loaded, stepState(2)));  // as it was, as reported
+  }
+  SUBCASE("both writes tear: nothing old is left, but nothing fresh either, so it isn't done") {
+    // Every write keeps only its first 10 bytes and fails.
+    struct Tearing : tandem::Storage {
+      FaultyStorage& reads;
+      MemoryStorage& card;
+      Tearing(FaultyStorage& r, MemoryStorage& c) : reads(r), card(c) {}
+      ReadResult read(const std::string& path, std::size_t maxBytes) override { return reads.read(path, maxBytes); }
+      bool write(const std::string& path, const std::string& data) override {
+        card.files[path] = data.substr(0, 10);
+        return false;
+      }
+    };
+    FaultyStorage faulty(card);
+    faulty.readFilter = failWhileOld;
+    Tearing storage(faulty, card);
+    SaveSlots slots(storage);
+    PortableState loaded;
+    REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+    CHECK_FALSE(slots.resetDespiteUnreadable(stepState(0)));
+    CHECK_FALSE(slots.isFor("mini", "solo"));
+    // Opened again, the slots hold nothing: the role starts fresh, and says so.
+    CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unreadable);
   }
   SUBCASE("slot 0 can't be written: the fresh state goes to slot 1") {
     FaultyStorage storage(card);
@@ -683,6 +745,18 @@ TEST_CASE("only an explicit reset writes over unavailable slots; one verified wr
     CHECK(slots.resetDespiteUnreadable(stepState(0)));
     REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
     CHECK(sameState(loaded, stepState(0)));
+  }
+  SUBCASE("a slot that never reads, even rewritten: not started over, whatever the other slot took") {
+    FaultyStorage storage(card);
+    storage.readFilter = [&failWhileOld](const std::string& p, const ReadResult& d) {
+      return p == kSlot0 ? statusRead(ReadResult::Status::Failed) : failWhileOld(p, d);
+    };
+    SaveSlots slots(storage);
+    PortableState loaded;
+    REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+    CHECK_FALSE(slots.resetDespiteUnreadable(stepState(0)));
+    CHECK(slots.unreadablePath() == kSlot0);
+    CHECK_FALSE(slots.isFor("mini", "solo"));
   }
   SUBCASE("neither slot takes it: refused, and the slots stay closed") {
     FaultyStorage storage(card);
@@ -816,4 +890,64 @@ TEST_CASE("a reset torn at any point leaves either the old progress or the fresh
       CHECK(sameState(loaded, which == 1 ? stepState(2) : stepState(0)));
     }
   }
+}
+
+// ---- review round 4: what the card holds that this game doesn't know -------
+
+namespace {
+
+using tandem::ReadResult;
+using tandem::test::statusRead;
+
+}  // namespace
+
+TEST_CASE("a second restart over unreadable saves can't leave older progress to come back") {
+  // Reads of a path fail while it holds these bytes: damaged files that a
+  // write replaces.
+  MemoryStorage card;
+  FaultyStorage storage(card);
+  std::map<std::string, std::string> damaged;
+  storage.readFilter = [&card, &damaged](const std::string& p, const ReadResult& d) {
+    const auto bad = damaged.find(p);
+    const auto now = card.files.find(p);
+    return bad != damaged.end() && now != card.files.end() && now->second == bad->second
+               ? statusRead(ReadResult::Status::Failed)
+               : d;
+  };
+  {
+    SaveSlots slots(storage);
+    PortableState ignored;
+    slots.open("mini", "solo", ignored);
+    REQUIRE(slots.save(stepState(1)));
+  }
+  // The first episode: slot 0 can't be read, and the player starts over.
+  damaged[kSlot0] = card.files[kSlot0];
+  SaveSlots first(storage);
+  PortableState loaded;
+  REQUIRE(first.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  REQUIRE(first.resetDespiteUnreadable(stepState(0)));
+  // Play goes on: stepState(3), the newest, lands in slot 1.
+  REQUIRE(first.save(stepState(2)));
+  REQUIRE(first.save(stepState(3)));
+  SaveRecord newest;
+  REQUIRE(decodeSaveRecord(card.files[kSlot1], "mini", "solo", newest));
+  REQUIRE(sameState(newest.state, stepState(3)));
+
+  // The second episode: neither slot can be read, and the player starts
+  // over again. The write to slot 1 never reaches the card.
+  damaged[kSlot0] = card.files[kSlot0];
+  damaged[kSlot1] = card.files[kSlot1];
+  SaveSlots second(storage);
+  REQUIRE(second.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  storage.fault = {storage.writes + 2, 0, true, false, false};
+  const bool done = second.resetDespiteUnreadable(stepState(0));
+  // Slot 1 reads again, still holding the progress the player discarded.
+  damaged.clear();
+  REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
+  if (done) {
+    CHECK(sameState(loaded, stepState(0)));  // a restart reported done stays done
+  } else {
+    CHECK(sameState(loaded, stepState(3)));  // not done: the progress is as it was
+  }
+  CHECK_FALSE(done);  // slot 1 still held old progress, unread
 }

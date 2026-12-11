@@ -2,7 +2,7 @@
 
 - Status: Accepted (2026-12-10, after the review rounds). Physical durability on an SD card is still [HW].
 - Date: 2026-12-10
-- History: Proposed earlier on 2026-12-10, "to be confirmed by the SD-card filesystem research (`docs/research/`), and never by desktop tests alone". The research confirmed the FAT behavior from source and amended the layout; see [Amendments](#amendments-2026-12-10).
+- History: Proposed earlier on 2026-12-10, "to be confirmed by the SD-card filesystem research (`docs/research/`), and never by desktop tests alone". The research confirmed the FAT behavior from source and amended the layout; see [Amendments](#amendments-2026-12-10). Review round 4 amended how the slots treat what the game doesn't know about; see [Amendments, review round 4](#amendments-2026-12-10-review-round-4).
 
 ## Context
 
@@ -51,7 +51,8 @@ The decision stands. This section records how it was confirmed, what the impleme
   3. Only then does that slot become the newest.
 
   A record over the size limit, or a sequence at its maximum, is never written.
-- **Resetting** (`SaveSlots::reset`): writes the fresh state twice, once to each slot in turn. The first verified write decides the result. The second clears older progress from the other slot; if it fails, that slot keeps a lower-numbered record, and the next save goes there. `SaveSlots::resetDespiteUnreadable` is the explicit override from the unreadable-saves error: it writes both slots, and both writes must verify.
+- **Resetting** (`SaveSlots::reset`): writes the fresh state twice, once to each slot in turn. The first verified write decides the result: both slots could be read, so their sequences are known, and the fresh state outranks the old progress. The second clears older progress from the other slot; if it fails, that slot keeps a lower-numbered record, and the next save goes there.
+- **Restarting over unreadable slots** (`SaveSlots::resetDespiteUnreadable`, the explicit override from the unreadable-saves error): a slot that couldn't be read may hold any sequence, so no sequence is sure to outrank it. The override writes the fresh state to both slots, numbered 1 and 2 as a first start would, then reads both back. It is done only if each slot holds the fresh state or no record at all (a torn write): then nothing old is left to come back. Otherwise it reports failure, the slots stay closed, and the error names the file (review round 4, [R3](#a-restart-over-unreadable-slots-leaves-nothing-old-r3)).
 - **`Storage::write` is durable** (`engine/include/tandem/storage.hpp`). On the device, `SdStorage::write` checks `write`, `fsync` and `close`. On the desktop, `HostStorage` fsyncs the file and its directory.
 
 ### Filesystem facts this relies on
@@ -105,7 +106,19 @@ The slot layout itself is unchanged.
 A slot whose read *fails* (an I/O error, as opposed to bytes that don't decode) may still hold the newest progress.
 - **With no other valid slot:** the role no longer starts fresh. Starting fresh would overwrite both slots within two saves. Instead the game shows an error naming the file, and waits for a retry. Refreshing the storage first (`Storage::refresh()`, which may remount the card) lets a re-inserted card recover.
 - **While the slots are unavailable:** `SaveSlots` refuses `save()` and `reset()`.
-- **Explicit override:** the player can choose "Restart this role" (with its confirmation) from that error. It writes the fresh state to both slots, and both writes must verify, or the error says the card itself has a problem.
+- **Explicit override:** the player can choose "Restart this role" (with its confirmation) from that error. It writes the fresh state to both slots and reads them back. It is done only when neither slot holds anything old; otherwise the error says the card itself has a problem and names the file (amended in review round 4, R3).
 - **Beside a valid slot,** a failing slot is ignored as before. At most the one save it may hold is at risk, and refusing would lock the player out over one bad file.
 - **After a failed save,** the next save attempt refreshes the saves storage once first. That covers a card pulled and re-inserted mid-game, without any loop or timer.
 - **Proven as logic only:** host tests and a targeted mutation check (`engine/tests/test_recovery.cpp`, `mutation_check.py`). Whether a stale FatFs mount reports a failed read rather than a missing file is [HW].
+
+## Amendments (2026-12-10, review round 4)
+
+An external review of PR #14 (at `b47bff7`) found four ways the slots could act on what the game didn't know about. The two-slot scheme stands; these amendments change what it refuses and what it asks first. Each is proven as logic only, by host tests and the targeted mutation check (`engine/tests/test_save.cpp`, `test_recovery.cpp`, `test_persistence.cpp`, `mutation_check.py`), not on an SD card [HW].
+
+### A restart over unreadable slots leaves nothing old (R3)
+
+- **Before:** round 3 (T1) made the override succeed once one write verified, at sequence 2^62, so the fresh state would outrank whatever an unread slot held. That held only for the first restart. Afterwards real sequences are at or above 2^62, and a second restart that replaced only one slot wrote 2^62 *below* the old record in the other. Once that slot read again, the discarded progress came back, although the restart had been reported done.
+- **Now:** the override writes both slots, reads both back, and reports success only if each holds the fresh state or no record at all. The special sequence is gone. A slot that still can't be read, or still holds a record of the role, means not done: the slots stay closed, and the error names that file. A slot that never reads, even rewritten, therefore can't be restarted over; the error tells the player to check the card on a computer.
+- **Both slots are written even if the first write fails:** the player has agreed to lose what they hold, and each slot cleared is one less old record.
+- **The ordinary reset is unchanged:** both slots were read, so the first verified write decides.
+

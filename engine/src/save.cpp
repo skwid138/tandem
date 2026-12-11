@@ -14,11 +14,6 @@ namespace {
 constexpr std::string_view kHeader = "tandem-save 1\n";
 constexpr std::size_t kCrcLineLength = 12;  // "crc " + 8 hex digits
 constexpr std::uint64_t kMaxSequence = std::numeric_limits<std::uint64_t>::max();
-// A restart over slots that couldn't be read starts at this sequence: no real
-// save reaches it (one per state change), so the fresh state outranks
-// whatever such a slot holds, should it ever read again. Only a crafted
-// record could be higher; a quarter of the range is still left to count up.
-constexpr std::uint64_t kRestartSequence = std::uint64_t{1} << 62;
 
 void appendList(std::string& out, std::string_view key, const std::vector<std::string>& names) {
   out.append(key);
@@ -75,6 +70,17 @@ bool parseSequence(std::string_view s, std::uint64_t& out) {
   }
   out = v;
   return true;
+}
+
+// The record lists flags and items sorted and once each; that is what the
+// decoder accepts.
+PortableState canonicalState(const PortableState& state) {
+  PortableState canonical = state;
+  for (std::vector<std::string>* list : {&canonical.flags, &canonical.items}) {
+    std::sort(list->begin(), list->end());
+    list->erase(std::unique(list->begin(), list->end()), list->end());
+  }
+  return canonical;
 }
 
 // Splits "a b c" into identifiers; "" is the empty list.
@@ -291,13 +297,7 @@ bool SaveSlots::save(const PortableState& state) {
   }
   const int target = newestSlot_ < 0 ? 0 : 1 - newestSlot_;
   const std::uint64_t sequence = newestSlot_ < 0 ? 1 : newestSequence_ + 1;
-  // The record lists flags and items sorted and once each; that is what the
-  // decoder accepts.
-  PortableState canonical = state;
-  for (std::vector<std::string>* list : {&canonical.flags, &canonical.items}) {
-    std::sort(list->begin(), list->end());
-    list->erase(std::unique(list->begin(), list->end()), list->end());
-  }
+  const PortableState canonical = canonicalState(state);
   const std::string path = slotPath(adventureId_, roleId_, target);
   const std::string record = encodeSaveRecord(sequence, adventureId_, roleId_, canonical);
   // Never write what open() would refuse to read.
@@ -347,23 +347,57 @@ bool SaveSlots::resetDespiteUnreadable(const PortableState& fresh) {
   if (usable_) {
     return reset(fresh);
   }
-  // Found::Unavailable, and the player confirmed starting over. Once one
-  // slot holds the fresh state, verified, at kRestartSequence, the role has
-  // started over: nothing in the other slot can outrank it. Slot 0 first,
-  // then slot 1 if slot 0 won't take it (a bad file or sector).
-  usable_ = true;
-  for (int first = 0; first < 2; ++first) {
-    newestSlot_ = 1 - first;  // save() writes the slot that isn't the newest
-    newestSequence_ = kRestartSequence - 1;
-    if (save(fresh)) {
-      save(fresh);  // the other slot too, if it takes it
-      return true;
+  // Found::Unavailable, and the player confirmed starting over. A slot that
+  // couldn't be read may hold progress with any sequence, so no sequence the
+  // fresh state could take is sure to outrank it, should it ever read again
+  // (review round 4, R3). So the restart is done only once neither slot
+  // holds anything old: both are written, then read back, and each must hold
+  // the fresh state just written to it or no record at all (a torn write).
+  // Then the sequences don't matter. Both slots are written even if the
+  // first write fails: the player agreed to lose what they hold, and each
+  // slot cleared is one less old record.
+  const PortableState canonical = canonicalState(fresh);
+  std::string records[2];
+  for (int slot = 0; slot < 2; ++slot) {
+    // Numbered as a first start numbers its saves.
+    records[slot] = encodeSaveRecord(static_cast<std::uint64_t>(slot) + 1, adventureId_, roleId_, canonical);
+    if (records[slot].size() > kMaxSaveRecordBytes) {
+      lastFailure_ = Failure::TooLarge;
+      return false;
     }
   }
-  usable_ = false;
-  newestSlot_ = -1;
-  newestSequence_ = 0;
-  return false;
+  for (int slot = 0; slot < 2; ++slot) {
+    storage_.write(slotPath(adventureId_, roleId_, slot), records[slot]);  // the read-back decides
+  }
+  bool clear = true;
+  int newest = -1;
+  for (int slot = 0; slot < 2 && clear; ++slot) {
+    const std::string path = slotPath(adventureId_, roleId_, slot);
+    const ReadResult back = storage_.read(path, kMaxSaveRecordBytes);
+    if (back.ok() && back.data == records[slot]) {
+      newest = slot;  // the fresh state, verified; slot 1's is numbered higher
+      continue;
+    }
+    // Unknown, or still a record of this role that isn't the fresh state.
+    SaveRecord old;
+    if (back.status == ReadResult::Status::Failed ||
+        (back.ok() && decodeSaveRecord(back.data, adventureId_, roleId_, old))) {
+      clear = false;
+      unreadablePath_ = path;
+    }
+  }
+  if (!clear || newest < 0) {
+    // Not started over: the slots stay closed, and a retry opens them again.
+    newestSlot_ = -1;
+    newestSequence_ = 0;
+    lastFailure_ = Failure::Storage;
+    return false;
+  }
+  usable_ = true;
+  newestSlot_ = newest;
+  newestSequence_ = static_cast<std::uint64_t>(newest) + 1;
+  lastFailure_ = Failure::None;
+  return true;
 }
 
 bool SaveSlots::isFor(const std::string& adventureId, const std::string& roleId) const {

@@ -536,7 +536,7 @@ TEST_CASE("if the fresh state can't be written either, the error says the card h
   CHECK(g.snapshot().sceneId.empty());
 }
 
-TEST_CASE("a slot that never reads doesn't block a restart: the fresh state goes to the other slot") {
+TEST_CASE("a slot that never reads, even rewritten, can't be restarted over: the error names it") {
   MemoryStorage content = miniContent();
   MemoryStorage card;
   {
@@ -552,14 +552,16 @@ TEST_CASE("a slot that never reads doesn't block a restart: the fresh state goes
   press(g, Key::Escape);
   type(g, "2");
   press(g, Key::Enter);
-  CHECK(g.snapshot().screen == "scene");
-  CHECK(g.snapshot().items.empty());
-  detail::SaveRecord r;
-  REQUIRE(detail::decodeSaveRecord(card.files[kSlot1], "mini", "solo", r));
-  CHECK(r.state.items.empty());
+  // Slot 0 may still hold the lamp, for all the game can tell: the restart
+  // isn't done, and the screen says why.
+  CHECK(onError(g));
+  CHECK(g.snapshot().error ==
+        "The card or folder holding the saves has a problem: mini/slot0/solo.sav can't be read or written, so "
+        "this role can't start over. Check it on a computer.");
+  CHECK(g.snapshot().sceneId.empty());
 }
 
-TEST_CASE("a restart over unreadable saves is final once one write verifies, whatever the other slot holds") {
+TEST_CASE("a restart over unreadable saves is done only when no old progress is left to come back") {
   MemoryStorage content = miniContent();
   MemoryStorage card;
   {
@@ -568,36 +570,42 @@ TEST_CASE("a restart over unreadable saves is final once one write verifies, wha
     REQUIRE(chooseAction(g, "Open the door"));
     answerPrompt(g, "open");  // slot 1, sequence 2: the ending
   }
-  const std::string oldSlot1 = card.files[kSlot1];
-  const std::string oldSlot0 = card.files[kSlot0];
+  const std::map<std::string, std::string> old = card.files;
   FaultyStorage saves(card);
-  // Slot 1 (the newest progress) never reads; slot 0 reads once rewritten.
-  saves.readFilter = [&card, oldSlot0](const std::string& p, const ReadResult& d) {
-    if (p == kSlot1) {
-      return statusRead(ReadResult::Status::Failed);
-    }
-    const auto it = card.files.find(p);
-    return p == kSlot0 && it != card.files.end() && it->second == oldSlot0 ? statusRead(ReadResult::Status::Failed)
-                                                                           : d;
+  // Neither slot can be read until it is rewritten.
+  saves.readFilter = [&card, old](const std::string& p, const ReadResult& d) {
+    const auto now = card.files.find(p);
+    const auto was = old.find(p);
+    return now != card.files.end() && was != old.end() && now->second == was->second
+               ? statusRead(ReadResult::Status::Failed)
+               : d;
   };
   Game g(content, saves, kMini);
   REQUIRE(onError(g));
   press(g, Key::Escape);
   type(g, "2");
-  saves.fault = {saves.writes + 2, 0, true, false, false};  // the second write never reaches slot 1
-  press(g, Key::Enter);  // confirmed
-  // Started over, and the screen says so truthfully: slot 0 holds it.
-  CHECK(g.snapshot().screen == "scene");
-  CHECK(g.snapshot().sceneId == "hall");
-  CHECK(card.files[kSlot1] == oldSlot1);
-  detail::SaveRecord fresh;
-  REQUIRE(detail::decodeSaveRecord(card.files[kSlot0], "mini", "solo", fresh));
-  CHECK(fresh.state.scene == "hall");
-  // If slot 1 ever reads again, its older progress must not come back.
-  Game later(content, card, kMini);
-  CHECK(later.snapshot().screen == "scene");
-  CHECK(later.snapshot().sceneId == "hall");
-  CHECK(later.snapshot().items.empty());
+
+  SUBCASE("the write to slot 1 never reaches it: not started over, and the error names it") {
+    saves.fault = {saves.writes + 2, 0, true, false, false};
+    press(g, Key::Enter);  // confirmed
+    CHECK(onError(g));
+    CHECK(g.snapshot().error.find("has a problem: mini/slot1/solo.sav can't be read or written") !=
+          std::string::npos);
+    CHECK(card.files[kSlot1] == old.at(kSlot1));
+    // Once slot 1 reads again, the progress is as it was, as reported.
+    Game later(content, card, kMini);
+    CHECK(later.snapshot().screen == "ending");
+  }
+  SUBCASE("the write to slot 1 tears: nothing old is left, so the role has started over") {
+    saves.fault = {saves.writes + 2, 30, false, false, false};
+    press(g, Key::Enter);  // confirmed
+    CHECK(g.snapshot().screen == "scene");
+    CHECK(g.snapshot().sceneId == "hall");
+    Game later(content, card, kMini);
+    CHECK(later.snapshot().screen == "scene");
+    CHECK(later.snapshot().sceneId == "hall");
+    CHECK(later.snapshot().items.empty());
+  }
 }
 
 TEST_CASE("a restart refused because the card is out refreshes it before the next save") {

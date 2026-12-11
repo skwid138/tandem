@@ -94,9 +94,11 @@ class SaveSlots {
   // that couldn't be read. Only for the player's own, confirmed choice to
   // start over: without it, a card with a damaged save file would lock the
   // role out for good. Such a slot may hold any sequence, so the fresh state
-  // takes one no real save reaches; once one slot holds it, verified, the
-  // role has started over and the call returns true. It tries slot 0, then
-  // slot 1. If neither takes it, it returns false and the slots stay closed.
+  // can't simply outrank it: the call writes both slots, reads both back,
+  // and returns true only if each holds the fresh state or no record at all.
+  // Then nothing old is left to come back. Otherwise it returns false, the
+  // slots stay closed, and unreadablePath() names the first slot that still
+  // can't be read or still holds old progress.
   bool resetDespiteUnreadable(const PortableState& fresh);
 
   // True if open() was last called for this adventure and role and could
@@ -104,7 +106,8 @@ class SaveSlots {
   // again before playing on.
   bool isFor(const std::string& adventureId, const std::string& roleId) const;
 
-  // The first slot path the last open() couldn't read, or "".
+  // The first slot path the last open() couldn't read, or "". After a
+  // resetDespiteUnreadable() that failed, the first slot it couldn't clear.
   const std::string& unreadablePath() const { return unreadablePath_; }
 
   // Why the last save() (or reset()) failed, so a screen can say so without
