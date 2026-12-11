@@ -26,7 +26,6 @@ import device_gate  # noqa: E402
 
 TARGET_MAC = "aa:bb:cc:00:11:22"
 LAB_MAC = "aa:bb:cc:99:88:77"
-PORT = "/dev/cu.usbmodem-test"
 
 FAKE_ESPTOOL = r'''
 import json, os, shutil, sys
@@ -114,7 +113,9 @@ class GateTest(unittest.TestCase):
         self.esptool.write_text(f"#!{sys.executable} -I\n{FAKE_ESPTOOL}")
         self.esptool.chmod(self.esptool.stat().st_mode | stat.S_IXUSR)
         self.log = self.dir / "esptool-calls.jsonl"
-        self.env = dict(os.environ, FAKE_LOG=str(self.log), FAKE_PORT=PORT, FAKE_MAC=TARGET_MAC)
+        self.port = str(self.dir / "cu.usbmodem-test")  # stands in for the device node
+        Path(self.port).write_text("")
+        self.env = dict(os.environ, FAKE_LOG=str(self.log), FAKE_PORT=self.port, FAKE_MAC=TARGET_MAC)
         self.use_table(FACTORY)
         self.deny = self.dir / "lab-mac.txt"
         self.deny.write_text(LAB_MAC + "\n")
@@ -127,8 +128,9 @@ class GateTest(unittest.TestCase):
         path.write_bytes(data)
         self.env["FAKE_TABLE"] = str(path)
 
-    def gate(self, *args):
-        proc = subprocess.run([sys.executable, "-I", str(GATE), *args, "--port", PORT, "--esptool", str(self.esptool)],
+    def gate(self, *args, port=None):
+        port = self.port if port is None else port
+        proc = subprocess.run([sys.executable, "-I", str(GATE), *args, "--port", port, "--esptool", str(self.esptool)],
                               capture_output=True, text=True, env=self.env)
         result = json.loads(proc.stdout) if proc.stdout.strip() else None
         return proc.returncode, result, proc.stderr
@@ -145,7 +147,7 @@ class GateTest(unittest.TestCase):
 
     def assert_read_only_calls(self):
         for call in self.calls():
-            self.assertEqual(call[:8], ["--chip", "esp32s3", "--port", PORT, "--before", "no-reset", "--after",
+            self.assertEqual(call[:8], ["--chip", "esp32s3", "--port", self.port, "--before", "no-reset", "--after",
                                         "no-reset"], call)
             self.assertIn(call[8], READ_ONLY, call)
 
@@ -291,6 +293,16 @@ class IdentifyTest(GateTest):
         self.assertIn("never replaced", err)
         self.assertEqual(out.read_text(), "{}")
         self.assertEqual(self.calls(), [])
+
+    def test_missing_or_empty_port_is_a_usage_error(self):
+        # An unset shell variable gives --port "": never let esptool look for a device itself.
+        for port in ("", str(self.dir / "no-such-port")):
+            with self.subTest(port=port):
+                code, _, err = self.gate("identify", "--out", str(self.dir / "target.json"), port=port)
+                self.assertEqual(code, 2)
+                self.assertIn("port", err)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse((self.dir / "target.json").exists())
 
     def test_malformed_deny_file_is_a_usage_error(self):
         self.deny.write_text("not-a-mac\n")

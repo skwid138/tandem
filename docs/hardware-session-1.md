@@ -83,6 +83,7 @@ The owner's lab Cardputer, which holds a real MeshCore identity, may be on the s
 - Use Terminal with zsh (or bash). **Blocks contain no comments.** Interactive zsh doesn't treat `#` as a comment by default, so a pasted comment becomes arguments. Every explanation is in the text around the blocks.
 - Paste one block, then compare its output with **Expect** before going on.
 - Placeholders are UPPERCASE: `/ABSOLUTE/PATH/TO/TANDEM`, `/dev/cu.usbmodemXXXX`, `/Volumes/TANDEM`, `/dev/diskN`. Replace them before pressing Enter.
+- Every command that talks to the device names its port as `"${PORT:?set PORT first}"`: if `PORT` isn't set in this window, the shell stops the whole line before anything runs.
 - Output paths are absolute (`$EV/...`). GNU coreutils first on `PATH` don't matter here: copies use `/bin/cp`; `shasum`, `diskutil` and `dot_clean` are macOS tools.
 - **Evidence** goes to `private/hardware-session-1/<UTC time>/` in your clone: logs, JSON records, images, photos. `private/` and `*.log` are git-ignored. Never put a MAC, serial number or port name into an issue, PR or tracked file. Photos show only the example adventure.
 - **Approvals:** each stage marked **Approval** is a separate go/no-go by the owner. An approval covers one stage only: never its retry, a rollback, or the next stage.
@@ -183,7 +184,7 @@ python3 -I -c 'import sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() a
    ```sh
    PORT=/dev/cu.usbmodemXXXX
    echo "$PORT" > "$EV/port.txt"
-   python3 -I "$GATE" identify --port "$PORT" --deny-mac-file "$EV/deny-macs.txt" --out "$EV/target.json" > "$EV/identify.json"
+   python3 -I "$GATE" identify --port "${PORT:?set PORT first}" --deny-mac-file "$EV/deny-macs.txt" --out "$EV/target.json" > "$EV/identify.json"
    echo "exit $?"
    ```
 
@@ -194,7 +195,7 @@ python3 -I -c 'import sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() a
 5. **Optional (the owner waived it):** keep the factory flash. 8 MiB, about 30 s, read-only. It holds no personal data, but keep it in `private/` only:
 
    ```sh
-   python3 -I "$GATE" check --port "$PORT" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-read.json" && "$ESPTOOL" --chip esp32s3 --port "$PORT" --before no-reset --after no-reset read-flash 0 ALL "$EV/factory-flash.bin" && "$ESPTOOL" --chip esp32s3 --port "$PORT" --before no-reset --after no-reset verify-flash 0x0 "$EV/factory-flash.bin"
+   python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-read.json" && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset read-flash 0 ALL "$EV/factory-flash.bin" && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset verify-flash 0x0 "$EV/factory-flash.bin"
    echo "exit $?"
    chmod 400 "$EV/factory-flash.bin"
    ```
@@ -241,7 +242,7 @@ grep -c '"failures": \[\]' "$EV/image-check-game.json" "$EV/image-check-diag.jso
 The device must still be in download mode from stage 1. If it was unplugged since, enter download mode again (stage 1, step 2); `check` confirms it's the same device.
 
 ```sh
-python3 -I "$GATE" check --port "$PORT" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-write-game.json" && (cd "$EV" && shasum -a 256 -c SHA256SUMS) && "$ESPTOOL" --chip esp32s3 --port "$PORT" --before no-reset --after no-reset write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$EV/tandem-game-merged.bin" > "$EV/write-game.log" 2>&1
+python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-write-game.json" && (cd "$EV" && shasum -a 256 -c SHA256SUMS) && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$EV/tandem-game-merged.bin" > "$EV/write-game.log" 2>&1
 echo "exit $?"
 tail -n 4 "$EV/write-game.log"
 ```
@@ -252,7 +253,7 @@ tail -n 4 "$EV/write-game.log"
 Record the status register right after the write (read-only, same approval):
 
 ```sh
-python3 -I "$GATE" check --port "$PORT" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-after-write-game.json"
+python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-after-write-game.json"
 echo "exit $?"
 grep -E '"flash_status"|"quad_enable"' "$EV/check-after-write-game.json"
 ```
@@ -310,7 +311,7 @@ Leave download mode: unplug USB.
 
    ```sh
    PORT=/dev/cu.usbmodemXXXX
-   "$PIO" device monitor -d "$EV" -p "$PORT" -b 115200 --dtr 0 --rts 0 -f time -f log2file
+   "$PIO" device monitor -d "$EV" -p "${PORT:?set PORT first}" -b 115200 --dtr 0 --rts 0 -f time -f log2file
    ```
 
    - It logs to `$EV/logs/device-monitor-<date>-<time>.log` and reconnects when the device restarts [V PlatformIO 6.2.0 `device/monitor`]. The port is usually the same as in download mode [I]; if not, `ls /dev | grep cu.usbmodem`. Quit with Ctrl+C. Each new monitor run starts a new log file; stage 9 reads them all.
@@ -383,7 +384,7 @@ The diagnostics build checks every key's mapping, the SD card with a write/read-
 1. Download mode (stage 1, step 2), then:
 
    ```sh
-   python3 -I "$GATE" check --port "$PORT" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-write-diag.json" && (cd "$EV" && shasum -a 256 -c SHA256SUMS) && "$ESPTOOL" --chip esp32s3 --port "$PORT" --before no-reset --after no-reset write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$EV/tandem-diag-merged.bin" > "$EV/write-diag.log" 2>&1
+   python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-write-diag.json" && (cd "$EV" && shasum -a 256 -c SHA256SUMS) && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$EV/tandem-diag-merged.bin" > "$EV/write-diag.log" 2>&1
    echo "exit $?"
    tail -n 4 "$EV/write-diag.log"
    grep -E '"flash_status"|"quad_enable"' "$EV/check-before-write-diag.json"
@@ -400,7 +401,7 @@ The diagnostics build checks every key's mapping, the SD card with a write/read-
 Record the status register once more after all the boots, and confirm the device is still the target:
 
 ```sh
-python3 -I "$GATE" check --port "$PORT" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-close.json"
+python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-close.json"
 echo "exit $?"
 grep -E '"flash_status"|"quad_enable"' "$EV/identify.json" "$EV/check-close.json"
 ```

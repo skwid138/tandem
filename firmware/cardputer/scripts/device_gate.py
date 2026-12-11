@@ -316,6 +316,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
+        # An unset shell variable gives --port "". Never let esptool go
+        # looking for a device on its own.
+        if not args.port or not os.path.exists(args.port):
+            raise UsageError(f"port {args.port!r} does not exist: set PORT to the device's /dev/cu.usbmodem... port")
         if not os.access(args.esptool, os.X_OK):
             log(f"esptool not found or not executable: {args.esptool}")
             return 3
