@@ -4,6 +4,10 @@
   card_manifest.py create --card /Volumes/TANDEM --out MANIFEST.json
   card_manifest.py compare --card /Volumes/TANDEM --before MANIFEST.json
 
+--card must be a volume mounted at /Volumes/<name>, where macOS mounts a
+removable volume [S]: an empty or mistyped CARD is refused instead of walking
+the current folder or the Mac's own disk.
+
 create   Walks the mounted card and records every folder and file, with each
          file's size and SHA-256, in a manifest that is never overwritten.
 compare  Walks the card again and compares. Expected changes are confined to
@@ -48,6 +52,7 @@ import sys
 from pathlib import Path
 
 EXPECTED_CHANGES = "tandem/saves"
+VOLUMES = "/Volumes"
 ROOT_METADATA = (".fseventsd", ".Spotlight-V100", ".Trashes", ".TemporaryItems")
 ANYWHERE_METADATA = (".DS_Store",)
 CHUNK = 1024 * 1024
@@ -119,11 +124,17 @@ def walk(card):
     return entries, excluded
 
 
+def is_card_volume(path):
+    """Whether path is a volume mounted directly under /Volumes (not /, not a folder on a volume)."""
+    real = os.path.realpath(path)
+    return os.path.dirname(real) == VOLUMES and os.path.ismount(real)
+
+
 def card_dir(path):
-    card = Path(path)
-    if not card.is_dir():
-        raise UsageError(f"{path} is not a folder: set CARD to the card's /Volumes/... path")
-    return card
+    if not path or not is_card_volume(path):
+        raise UsageError(f"{path!r} is not a volume mounted at {VOLUMES}/<name>: set CARD to the card's path, "
+                         "such as /Volumes/TANDEM")
+    return Path(path)
 
 
 def cmd_create(args):

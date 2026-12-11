@@ -115,7 +115,7 @@ The owner's lab Cardputer, which holds a real MeshCore identity, may be on the s
 - **Before every download-mode step** (stages 1, 3, 10, 11, and the recovery path): see [below](#before-every-download-mode-step). GNU coreutils first on `PATH` don't matter here: copies use `/bin/cp`; `shasum`, `diskutil` and `dot_clean` are macOS tools.
 - **Evidence** goes to `private/hardware-session-1/<UTC time>/` in your clone: logs, JSON records, images, photos. `private/` and `*.log` are git-ignored. Never put a MAC, serial number or port name into an issue, PR or tracked file. Photos show only the example adventure.
 - **Approvals:** each stage marked **Approval** is a separate go/no-go by the owner. An approval covers one stage only: never its retry, a rollback, or the next stage.
-- **Dry run (2026-12-10, no device):** every block was pasted, in order, into an interactive `zsh -f` in a fresh clone at another path. A fake device stood behind the esptool commands, `diskutil` was a stub, and a scratch folder stood in for the card. The monitor block was replaced by a synthetic log. The build, digests, merged images, gate, writes and summary ran as written. That checks the commands' syntax and paths, not the device's behaviour [HW]. The blocks changed after review 3 were dry-run again the same way. After review 4, all 34 blocks parse in zsh and bash (`zsh -n`, `bash -n`); stage 4's copy-and-manifest block, stage 8's comparison and stage 9's summary ran in a `zsh -f` against a scratch card folder and synthetic logs, with only a stub `diskutil` on `PATH`. The other new stage 4 blocks run `diskutil list` and `card_check.py`, which were not run against any disk this round: `card_check.py` is tested against a fake `diskutil` only, and its key names for a card reader are [?][HW].
+- **Dry run (2026-12-10, no device):** every block was pasted, in order, into an interactive `zsh -f` in a fresh clone at another path. A fake device stood behind the esptool commands, `diskutil` was a stub, and a scratch folder stood in for the card. The monitor block was replaced by a synthetic log. The build, digests, merged images, gate, writes and summary ran as written. That checks the commands' syntax and paths, not the device's behaviour [HW]. The blocks changed after review 3 were dry-run again the same way. After review 4, all 34 blocks parse in zsh and bash (`zsh -n`, `bash -n`); stage 4's copy-and-manifest block, stage 8's comparison and stage 9's summary ran in a `zsh -f` against a scratch card folder and synthetic logs, with only a stub `diskutil` on `PATH`. Since the follow-up review, `card_manifest.py` accepts only a mounted volume, so on a scratch folder it now refuses, as intended; stage 4's block was pasted into an interactive `zsh -f` with `CARD` unset, and every line naming the card stopped without writing. The other new stage 4 blocks run `diskutil list` and `card_check.py`, which were not run against any disk this round: `card_check.py` is tested against a fake `diskutil` only, and its key names for a card reader are [?][HW].
 
 ### Before every download-mode step
 
@@ -364,19 +364,19 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
    - **Expect:** `card_check: check: OK, /dev/diskN: ...`, then `diskutil`'s erase output, and `exit 0`. Then `CARD=/Volumes/TANDEM`.
    - **Stop on** a refusal: nothing was erased. The check refuses a `DISK` other than the recorded one, any other external disk attached, and any recorded property that changed (unplugging the reader can give the card a new identifier). Starting again takes steps 1 and 2 with a new record name, such as `card-target-2.json` (a record is never replaced), and the owner's go-ahead. So does a second erase: after one, the card's partitions differ from the record and the check refuses.
 
-5. Copy the neutral example adventure, write a sentinel file, and record the card. `-X` skips macOS extended attributes, and `dot_clean -m` removes any `._*` files [V macOS `cp(1)`, `dot_clean(1)`]. The sentinel, at the card's top level and outside `/tandem`, holds 32 random hex digits: it stands for files the game must never touch, and because no other card has the same one, stage 8's comparison also shows it is the same card. [`card_manifest.py`](../firmware/cardputer/scripts/card_manifest.py) then records every file and folder on the card with its size and SHA-256 (read-only):
+5. Copy the neutral example adventure, write a sentinel file, and record the card. `-X` skips macOS extended attributes, and `dot_clean -m` removes any `._*` files [V macOS `cp(1)`, `dot_clean(1)`]. The sentinel, at the card's top level and outside `/tandem`, holds 32 random hex digits: it stands for files the game must never touch, and because no other card has the same one, stage 8's comparison also shows it is the same card. [`card_manifest.py`](../firmware/cardputer/scripts/card_manifest.py) then records every file and folder on the card with its size and SHA-256 (read-only). It accepts only a volume mounted at `/Volumes/<name>`, and every line names the card as `${CARD:?set CARD first}`, so an unset `CARD` stops each line instead of writing or recording somewhere else:
 
    ```sh
-   mkdir -p "$CARD/tandem/adventures"
-   /bin/cp -R -X "$REPO/content/example" "$CARD/tandem/adventures/"
-   dot_clean -m "$CARD/tandem"
-   diff -r "$REPO/content/example" "$CARD/tandem/adventures/example" && echo CONTENT-OK
-   python3 -I -c 'import secrets; print(secrets.token_hex(16))' > "$CARD/tandem-sentinel.txt"
-   python3 -I "$FW/scripts/card_manifest.py" create --card "$CARD" --out "$EV/card-manifest-before.json" > "$EV/card-manifest-create.json"
+   mkdir -p "${CARD:?set CARD first}/tandem/adventures"
+   /bin/cp -R -X "$REPO/content/example" "${CARD:?set CARD first}/tandem/adventures/"
+   dot_clean -m "${CARD:?set CARD first}/tandem"
+   diff -r "$REPO/content/example" "${CARD:?set CARD first}/tandem/adventures/example" && echo CONTENT-OK
+   python3 -I -c 'import secrets; print(secrets.token_hex(16))' > "${CARD:?set CARD first}/tandem-sentinel.txt"
+   python3 -I "$FW/scripts/card_manifest.py" create --card "${CARD:?set CARD first}" --out "$EV/card-manifest-before.json" > "$EV/card-manifest-create.json"
    echo "exit $?"
-   find "$CARD/tandem" -print > "$EV/card-before.txt"
+   find "${CARD:?set CARD first}/tandem" -print > "$EV/card-before.txt"
    cat "$EV/card-before.txt"
-   diskutil eject "$CARD"
+   diskutil eject "${CARD:?set CARD first}"
    ```
 
    **Expect:** `CONTENT-OK`; `card_manifest: create: 5 files, 3 folders, ...` (the four adventure files and the sentinel; more if the card wasn't erased and came with files of its own, which are then recorded too) and `exit 0`; `/tandem/adventures/example/` with `adventure.toml`, `archivist.toml`, `gardener.toml`, `walkthrough.toml`; no `saves` folder (the firmware creates it). Record the card's make, model and size (not its serial number). One sentinel is enough: the manifest already hashes every adventure file, so a second one inside the adventure folder would add nothing.
@@ -429,12 +429,12 @@ On the game's screens (the mapping table is in [docs/keyboard.md](keyboard.md); 
 
    ```sh
    CARD=/Volumes/TANDEM
-   find "$CARD/tandem" -type f -exec ls -l {} + > "$EV/card-after.txt"
+   find "${CARD:?set CARD first}/tandem" -type f -exec ls -l {} + > "$EV/card-after.txt"
    cat "$EV/card-after.txt"
-   python3 -I "$FW/scripts/card_manifest.py" compare --card "$CARD" --before "$EV/card-manifest-before.json" > "$EV/card-manifest-compare.json"
+   python3 -I "$FW/scripts/card_manifest.py" compare --card "${CARD:?set CARD first}" --before "$EV/card-manifest-before.json" > "$EV/card-manifest-compare.json"
    echo "exit $?"
-   /bin/cp -R -X "$CARD/tandem/saves" "$EV/card-saves"
-   diskutil eject "$CARD"
+   /bin/cp -R -X "${CARD:?set CARD first}/tandem/saves" "$EV/card-saves"
+   diskutil eject "${CARD:?set CARD first}"
    ```
 
    **Expect:** `/tandem/saves/example/slot0/<role>.sav` and `slot1/<role>.sav` (the engine alternates slots, ADR-0004); `card_manifest: compare: OK, 8 entries unchanged; N file(s) in tandem/saves (listed, not judged)` (more entries if the card came with files of its own) and `exit 0`. The comparison leaves out, by exact name, what macOS itself writes on a mounted card: `.fseventsd`, `.Spotlight-V100`, `.Trashes`, `.TemporaryItems` (and `._` plus each) at the top level, and `.DS_Store` and `._.DS_Store` anywhere.

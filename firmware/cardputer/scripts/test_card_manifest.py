@@ -30,12 +30,22 @@ CONTENT = {
 }
 
 
+# The script only accepts a volume mounted at /Volumes/<name>. A test can't
+# mount one, so this runner points VOLUMES at a scratch folder and treats its
+# subfolders as mounted; nothing else about the script changes.
+RUNNER = ("import os, sys; sys.path.insert(0, sys.argv[1]); import card_manifest as m; m.VOLUMES = sys.argv[2]; "
+          "real = os.path.ismount; os.path.ismount = lambda p: (os.path.dirname(p) == m.VOLUMES and os.path.isdir(p)) "
+          "or real(p); "
+          "sys.exit(m.main(sys.argv[3:]))")
+
+
 class ManifestTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
-        self.dir = Path(self.tmp.name)
-        self.card = self.dir / "card"
-        self.card.mkdir()
+        self.dir = Path(os.path.realpath(self.tmp.name))
+        self.volumes = self.dir / "Volumes"
+        self.card = self.volumes / "TANDEM"
+        self.card.mkdir(parents=True)
         for rel, data in CONTENT.items():
             self.put(rel, data)
         self.manifest = self.dir / "card-manifest-before.json"
@@ -49,8 +59,18 @@ class ManifestTest(unittest.TestCase):
         path.write_bytes(data)
         return path
 
-    def run_script(self, *args):
-        proc = subprocess.run([sys.executable, "-I", str(SCRIPT), *args], capture_output=True, text=True)
+    def run_script(self, *args, cwd=None):
+        """The script as the runbook runs it, with self.volumes standing in for /Volumes."""
+        proc = subprocess.run([sys.executable, "-I", "-c", RUNNER, str(HERE), str(self.volumes), *args],
+                              capture_output=True, text=True, cwd=cwd)
+        result = json.loads(proc.stdout) if proc.stdout.strip() else None
+        return proc.returncode, result, proc.stderr
+
+    def run_real_script(self, *args):
+        """The unmodified script, from an empty working folder (an accepted empty --card would walk only that)."""
+        cwd = self.dir / "cwd"
+        cwd.mkdir(exist_ok=True)
+        proc = subprocess.run([sys.executable, "-I", str(SCRIPT), *args], capture_output=True, text=True, cwd=cwd)
         result = json.loads(proc.stdout) if proc.stdout.strip() else None
         return proc.returncode, result, proc.stderr
 
@@ -96,11 +116,24 @@ class CreateTest(ManifestTest):
         self.assertIn("never replaced", err)
         self.assertEqual(self.manifest.read_text(), "{}")
 
-    def test_the_card_must_be_a_folder(self):
-        for card in (self.dir / "missing", self.card / "tandem-sentinel.txt"):
-            with self.subTest(card=card.name):
+    def test_the_card_must_be_a_mounted_volume(self):
+        # Review 5, F3: an empty CARD gave --card "", which walked the current folder.
+        for card in ("", ".", str(self.card), str(self.dir / "missing"), str(self.card / "tandem-sentinel.txt")):
+            for command, extra in (("create", ["--out", str(self.manifest)]),
+                                   ("compare", ["--before", str(self.manifest)])):
+                with self.subTest(card=card, command=command):
+                    code, result, err = self.run_real_script(command, "--card", card, *extra)
+                    self.assertEqual(code, 2, err)
+                    self.assertIsNone(result)
+                    self.assertIn("not a volume mounted at /Volumes", err)
+        self.assertFalse(self.manifest.exists())
+        for card in (self.volumes / "missing", self.card / "tandem-sentinel.txt", self.dir):
+            with self.subTest(runner_card=card.name):
                 code, _, _ = self.run_script("create", "--card", str(card), "--out", str(self.manifest))
                 self.assertEqual(code, 2)
+        # Empty even when the working folder is itself a mounted volume.
+        code, _, _ = self.run_script("create", "--card", "", "--out", str(self.manifest), cwd=self.card)
+        self.assertEqual(code, 2)
         self.assertFalse(self.manifest.exists())
 
     def test_macos_metadata_is_left_out_by_exact_name(self):
@@ -233,6 +266,8 @@ class CompareTest(ManifestTest):
         # In process: a permission error can't be produced reliably for every user (root reads anything).
         out, err = io.StringIO(), io.StringIO()
         with mock.patch.object(card_manifest, "sha256", side_effect=PermissionError("denied")), \
+                mock.patch.object(card_manifest, "VOLUMES", str(self.volumes)), \
+                mock.patch.object(card_manifest.os.path, "ismount", lambda p: True), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             code = card_manifest.main(["compare", "--card", str(self.card), "--before", str(self.manifest)])
         self.assertEqual(code, 5)
@@ -241,6 +276,19 @@ class CompareTest(ManifestTest):
 
 
 class RuleTest(unittest.TestCase):
+    def test_only_a_volume_under_volumes_is_a_card(self):
+        # Never through the CLI: a regression would walk the whole disk.
+        for path in ("/", "/Volumes", "/System/Volumes/Data", "/tmp", ""):
+            with self.subTest(path=path):
+                self.assertFalse(card_manifest.is_card_volume(path))
+        with mock.patch.object(card_manifest.os.path, "ismount", lambda p: True):
+            self.assertTrue(card_manifest.is_card_volume("/Volumes/TANDEM"))
+            self.assertTrue(card_manifest.is_card_volume("/Volumes/TANDEM/"))
+            self.assertFalse(card_manifest.is_card_volume("/Volumes/TANDEM/tandem"))
+            self.assertFalse(card_manifest.is_card_volume("/Users/TANDEM"))
+        with mock.patch.object(card_manifest.os.path, "ismount", lambda p: False):
+            self.assertFalse(card_manifest.is_card_volume("/Volumes/TANDEM"))
+
     def test_expected_changes_are_tandem_saves_only(self):
         for rel in ("tandem/saves", "tandem/saves/a", "tandem/saves/_diag/b"):
             self.assertTrue(card_manifest.is_expected_change(rel), rel)
