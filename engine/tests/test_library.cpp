@@ -20,6 +20,8 @@ using namespace tandem::test;
 
 namespace {
 
+const Game::Options kLibrary{"", "", true};
+
 std::vector<std::string> dirsOf(const Library& lib) {
   std::vector<std::string> out;
   for (const LibraryEntry& e : lib.entries) {
@@ -69,7 +71,9 @@ TEST_CASE("hidden directories are skipped; one without a loadable adventure.toml
     const std::string name(dir);
     const LibraryEntry& e = entry(lib, name);
     CHECK(e.state == LibraryEntry::State::Broken);
-    CHECK(e.id.empty());
+    // An id that parses is kept even though the file fails, so it still
+    // counts in the duplicate check (noformat's); the others have none.
+    CHECK(e.id == (name == "noformat" ? "noformat" : ""));
     CHECK(e.label == std::string(dir) + " (can't be loaded)");
   }
   CHECK(entry(lib, "good").playable());
@@ -114,6 +118,107 @@ TEST_CASE("an id can't be a reserved name: the firmware's _diag folder or a hidd
     CAPTURE(e.dir);
     CHECK(e.state == LibraryEntry::State::Broken);
   }
+}
+
+TEST_CASE("an adventure or role id over 32 characters is an error: saves are kept under them") {
+  const std::string id32 = "a" + std::string(31, 'b');
+  const std::string id33 = id32 + "c";
+  MemoryStorage s;
+  addAdventure(s, "ok", id32, "Fits");
+  addAdventure(s, "long", id33, "Too Long");
+  s.files["longrole/adventure.toml"] = replaced(kMiniAdventure, "id = \"solo\"", "id = \"" + id33 + "\"");
+  s.files["longrole/solo.toml"] = kMiniRole;
+  const Library lib = scanLibrary(s);
+  REQUIRE(lib.status == Library::Status::Ok);
+  const std::string ok = "ok";
+  const std::string longDir = "long";
+  const std::string longRole = "longrole";
+  CHECK(entry(lib, ok).playable());
+  CHECK(entry(lib, longDir).state == LibraryEntry::State::Broken);
+  CHECK(entry(lib, longDir).id.empty());  // too long to reserve: it can never play anyway
+  CHECK(entry(lib, longRole).state == LibraryEntry::State::Broken);
+
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  type(g, "1");  // long
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error == "long/adventure.toml, line 2: 'id' is 33 characters long; at most 32, because the "
+                              "saves are kept under it");
+  press(g, Key::Escape);
+  type(g, "2");
+  type(g, "2");  // longrole
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error.find("longrole/adventure.toml, line 7: role 1: 'id' is 33 characters long; at most 32") ==
+        0);
+}
+
+TEST_CASE("what the library keeps is bounded: 16 entries, short ids and titles, directory names as the medium allows") {
+  MemoryStorage s;
+  for (int i = 0; i < 16; ++i) {
+    // The longest of everything: a 255-byte directory name (the FAT and
+    // POSIX limit), a 32-character id, a 38-character title.
+    const std::string dir = std::to_string(10 + i) + std::string(253, 'd');
+    addAdventure(s, dir, "a" + std::to_string(10 + i) + std::string(29, 'x'), std::string(38, 'T'));
+  }
+  const Library lib = scanLibrary(s);
+  REQUIRE(lib.status == Library::Status::Ok);
+  REQUIRE(lib.entries.size() == 16);
+  std::size_t bytes = 0;
+  for (const LibraryEntry& e : lib.entries) {
+    bytes += e.dir.size() + e.id.size() + e.title.size() + e.label.size() + e.sameIdAs.size();
+  }
+  CHECK(bytes < 16 * 1024);  // docs/architecture.md, "RAM"
+}
+
+TEST_CASE("a twin whose adventure.toml parses but fails validation still reserves its id") {
+  MemoryStorage s;
+  addAdventure(s, "a", "same", "A");
+  addAdventure(s, "b", "same", "B");
+  // b's title is one character too long: b can't play, but its id is known.
+  s.files["b/adventure.toml"] = replaced(s.files["b/adventure.toml"], "title = \"B\"", "title = \"" + std::string(39, 'B') + "\"");
+  MemoryStorage saves;
+  Game g(s, saves, kLibrary);
+  CHECK(bodyRow(g, 1) == "1. A (same id as b)");
+  CHECK(bodyRow(g, 2) == "2. b (can't be loaded)");
+  type(g, "1");
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error.find("a/adventure.toml: the id 'same' is also used by b/adventure.toml.") == 0);
+  CHECK(saves.readPaths.empty());
+}
+
+TEST_CASE("the duplicate check reads the card again when an adventure is chosen, not the list on screen") {
+  MemoryStorage s;
+  addAdventure(s, "a", "foo", "Original");
+  addAdventure(s, "b", "bar", "Other");
+  MemoryStorage saves;
+  {
+    Game g(s, saves, kLibrary);
+    type(g, "1");
+    type(g, "1");
+    REQUIRE(chooseAction(g, "Take the lamp"));  // foo/slot0/solo.sav
+  }
+  Game g(s, saves, kLibrary);  // the list on screen: a is foo, b is bar
+  // While it is shown, the original is copied to z-old, which keeps the id.
+  s.files["z-old/adventure.toml"] = s.files["a/adventure.toml"];
+  s.files["z-old/solo.toml"] = s.files["a/solo.toml"];
+  type(g, "1");
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error.find("a/adventure.toml: the id 'foo' is also used by z-old/adventure.toml.") == 0);
+}
+
+TEST_CASE("hidden directories don't count toward the 16, up to a headroom of 8") {
+  MemoryStorage s;
+  for (int i = 0; i < 16; ++i) {
+    addAdventure(s, "adv" + std::to_string(10 + i), "adv" + std::to_string(10 + i), "A");
+  }
+  s.emptyDirs = {".Trashes", ".fseventsd", ".Spotlight-V100"};
+  Library lib = scanLibrary(s);
+  CHECK(lib.status == Library::Status::Ok);
+  CHECK(lib.entries.size() == 16);
+  for (int i = 0; i < 6; ++i) {
+    s.emptyDirs.insert(".hidden" + std::to_string(i));
+  }
+  CHECK(scanLibrary(s).status == Library::Status::TooMany);  // 16 + 9 hidden: past the headroom
 }
 
 TEST_CASE("scanning reads only each adventure.toml, once, under its size limit") {
@@ -169,7 +274,6 @@ TEST_CASE("an empty, missing, crowded or unreadable content folder") {
 
 namespace {
 
-const Game::Options kLibrary{"", "", true};
 
 bool shows(const Game& g, const std::string& text) { return flatText(g).find(text) != std::string::npos; }
 

@@ -222,6 +222,14 @@ struct Game::Impl {
       return false;
     }
     if (options.library) {
+      // A fresh scan, not the list on screen: the card may have changed
+      // since (a copy that kept the id), and the check must see it. Without
+      // a scan to check against, nothing plays.
+      library = scanLibrary(content);
+      if (library.status != Library::Status::Ok) {
+        error = libraryProblem();
+        return false;
+      }
       if (const LibraryEntry* other = library.otherWithId(adventure.id, adventureDir)) {
         error = contentPath(adventureDir, "adventure.toml") + ": the id '" + adventure.id + "' is also used by " +
                 contentPath(other->dir, "adventure.toml") +
@@ -236,29 +244,31 @@ struct Game::Impl {
   // them, with `select` selected if it is still there.
   void showLibrary(std::string_view select) {
     library = scanLibrary(content);
+    if (library.status == Library::Status::Ok) {
+      screen = ScreenId::Library;
+      const int index = library.find(select);
+      selected = index >= 0 ? index : 0;
+      scroll = 0;
+      rebuild();
+      return;
+    }
+    error = libraryProblem();
+    showError();
+  }
+
+  std::string libraryProblem() const {
     switch (library.status) {
-      case Library::Status::Ok: {
-        screen = ScreenId::Library;
-        const int index = library.find(select);
-        selected = index >= 0 ? index : 0;
-        scroll = 0;
-        rebuild();
-        return;
-      }
       case Library::Status::Empty:
-        error = kLibraryEmpty;
-        break;
+        return std::string(kLibraryEmpty);
       case Library::Status::Missing:
-        error = kLibraryMissing;
-        break;
+        return std::string(kLibraryMissing);
       case Library::Status::TooMany:
-        error = kLibraryTooMany;
-        break;
+        return std::string(kLibraryTooMany);
+      case Library::Status::Ok:
       case Library::Status::Unreadable:
-        error = kLibraryUnreadable;
         break;
     }
-    showError();
+    return std::string(kLibraryUnreadable);
   }
 
   void chooseAdventure(int index) {

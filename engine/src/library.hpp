@@ -19,6 +19,10 @@ namespace tandem::detail {
 // More directories than this is an error, not an arbitrary subset: which
 // ones a listing returns first depends on the medium.
 inline constexpr std::size_t kMaxLibraryEntries = 16;
+// Hidden directories (the medium's or the operating system's) don't count
+// toward kMaxLibraryEntries, up to this many; the listing holds at most the
+// sum.
+inline constexpr std::size_t kHiddenHeadroom = 8;
 
 struct LibraryEntry {
   enum class State : std::uint8_t {
@@ -27,7 +31,9 @@ struct LibraryEntry {
     DuplicateId,  // another directory's adventure has the same id
   };
   std::string dir;
-  std::string id;     // empty when adventure.toml didn't load
+  // Empty when adventure.toml didn't parse or had no valid id; kept for a
+  // Broken entry whose id parsed, so it still counts as a duplicate.
+  std::string id;
   std::string title;  // normalized; empty when adventure.toml didn't load
   State state = State::Broken;
   std::string sameIdAs;  // DuplicateId: the first other directory with the id

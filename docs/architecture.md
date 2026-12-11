@@ -41,18 +41,19 @@ One firmware can offer every adventure on the card; each adventure and role keep
   - The library lists the content root and skips hidden names (starting with `.`).
   - It reads each remaining directory's `adventure.toml` with the ordinary loader, under its size and value limits; it never reads a role file. It keeps only the directory, `id` and `title`, then drops the parsed file.
   - The order is by directory name (byte order), whatever order the medium lists them in.
-  - More than 16 directories is an error, not an arbitrary subset.
+  - More than 16 directories is an error, not an arbitrary subset. Hidden ones don't count, up to 8 of them (the listing asks for at most 24 names).
   - A directory whose `adventure.toml` doesn't load stays listed, marked as unplayable. Choosing it shows its error screen, and Enter retries as usual.
 - **Saves stay apart:**
   - Saves are kept under the adventure's `id` (ADR-0004), so two directories with the same `id` would share them. Every directory with a duplicated `id` is unplayable: all of them, not all but the first, so adding a copy can never hand an existing adventure's saves to another directory.
-  - The check runs on every load in library mode (a choice, a retry, a reload), against the latest scan.
-  - An `id` is an identifier (`[a-z][a-z0-9_]*`), so it can never be a reserved name such as the firmware diagnostics' `_diag` folder or a hidden one.
+  - The check runs on every load in library mode (a choice, a retry, a reload), against a fresh scan of the card, not the list on screen: a copy made while the list was shown is seen. If the card can't be scanned, nothing plays.
+  - A directory whose `adventure.toml` parses but fails later checks (a title too long, a typo in a key) still reserves its `id`, so a twin that is broken today can't free the id for the other. The residual: a file that doesn't parse at all (a syntax error) or can't be read reserves nothing.
+  - An `id` is an identifier (`[a-z][a-z0-9_]*`) of at most 32 characters, so it can never be a reserved name such as the firmware diagnostics' `_diag` folder or a hidden one. Role ids have the same cap: both name save files and go into every save record.
 - **Screens and menu:**
   - A **library** screen lists the titles, numbered; unplayable entries are dimmed with the reason. Choosing one opens the adventure's role selection (or its fixed role), where each role resumes its own saves.
   - In library mode the in-game menu adds **Choose another adventure**. The error screen's Escape opens the menu too (Continue, Restart this role for a saves error, Choose another adventure), so a broken adventure is never a dead end.
   - Leaving a role or an adventure keeps its progress, which is on the card after every state change. If the last save failed, leaving first tries to save once more (refreshing the storage), from the error screen too, where it saves the progress held in memory. If that fails as well, the menu says why (the saves can't be written or read, or the adventure records more than a save can hold) and asks "Leave without it? It will be lost." (Enter: leave anyway, Escape: stay). A card that won't take saves can't trap the player, and nothing is dropped without that choice.
 - **RAM:**
-  - The listing holds at most 16 names. The library keeps three short strings per entry plus a display line, a few KB at most.
+  - The listing holds at most 24 names. The library keeps at most 16 entries, each with its directory name (up to 255 bytes, the FAT and POSIX limit), its `id` (up to 32), its title (up to 38) and a display line: under 16 KB in the worst case (a test measures it), a few hundred bytes for ordinary names.
   - The scan parses one `adventure.toml` at a time, the same peak as loading one adventure today.
   - Nothing is allocated per frame or key; scanning allocates like loading.
 - **Platforms:**

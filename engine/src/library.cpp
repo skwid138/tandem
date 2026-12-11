@@ -29,7 +29,7 @@ int Library::find(std::string_view dir) const {
 
 Library scanLibrary(Storage& content) {
   Library library;
-  ListResult listed = content.listDirectories("", kMaxLibraryEntries);
+  ListResult listed = content.listDirectories("", kMaxLibraryEntries + kHiddenHeadroom);
   switch (listed.status) {
     case ListResult::Status::Ok:
       break;
@@ -43,22 +43,30 @@ Library scanLibrary(Storage& content) {
       library.status = Library::Status::Unreadable;
       return library;
   }
+  // Hidden names (the medium's or the operating system's) aren't adventures
+  // and don't count; too many of the rest is an error before anything is
+  // read, never an arbitrary subset.
+  listed.names.erase(std::remove_if(listed.names.begin(), listed.names.end(),
+                                    [](const std::string& name) { return name.empty() || name[0] == '.'; }),
+                     listed.names.end());
+  if (listed.names.size() > kMaxLibraryEntries) {
+    library.status = Library::Status::TooMany;
+    return library;
+  }
   // The medium lists in its own order; the player sees the same order on
   // every device and every visit.
   std::sort(listed.names.begin(), listed.names.end());
   library.entries.reserve(listed.names.size());
   for (std::string& name : listed.names) {
-    if (name.empty() || name[0] == '.') {
-      continue;
-    }
     LibraryEntry e;
     e.dir = std::move(name);
     // The loader reads adventure.toml only; the parsed roles are dropped at
     // the end of this iteration.
     Adventure adventure;
     std::string error;
-    if (loadAdventure(content, e.dir, adventure, error)) {
-      e.id = std::move(adventure.id);
+    const bool loaded = loadAdventure(content, e.dir, adventure, error);
+    e.id = std::move(adventure.id);  // also when the file failed after its id
+    if (loaded) {
       e.title = std::move(adventure.title);
       e.state = LibraryEntry::State::Playable;
     }
@@ -68,7 +76,8 @@ Library scanLibrary(Storage& content) {
   // first: otherwise adding a copy could hand an adventure's saves to
   // another directory that sorts before it.
   for (LibraryEntry& e : library.entries) {
-    if (const LibraryEntry* other = library.otherWithId(e.id, e.dir)) {
+    const LibraryEntry* other = library.otherWithId(e.id, e.dir);
+    if (e.playable() && other != nullptr) {
       e.state = LibraryEntry::State::DuplicateId;
       e.sameIdAs = other->dir;
     }
