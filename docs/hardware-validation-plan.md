@@ -91,7 +91,7 @@ Edit files **on the test card only**, never in the repository:
 
 ### Stage 5: play (`cardputer`)
 
-- **Do:** write `cardputer`, switch on with the example on the card. **Expect** the library with one entry, "The Two Keys"; choose it (`1` or Enter). Choose a role (`1`, `2`, or `;` `.` and Enter). Play a few actions, a prompt and the inventory (`i`).
+- **Do:** write `cardputer`, switch on with the example on the card. **Expect** the library with one entry, "The Two Keys"; choose it (`1` or Enter). Choose a role (`1`, `2`, or `;` `.` and Enter). Play a few actions, a prompt and the inventory (`i`). At a prompt, **expect** the footer `Enter: try it  Empty Enter: back`: Enter on an empty answer goes back to the actions without trying anything, and Fn + `` ` `` (Escape) does the same; the bare `` ` `` types a backtick there.
 - **In-game menu:** from a scene press bare `` ` `` (or Fn + `` ` ``). **Expect** a menu with Restart this role, Choose another role and Choose another adventure.
   - **Restart:** choose it; **expect** "Enter: start over  Esc: keep playing"; Enter starts the role over, Escape keeps the progress.
   - **Choose another role:** **expect** the role selection; the other role starts from its own save or fresh.
