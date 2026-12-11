@@ -20,7 +20,7 @@ src/tca8418.*         keyboard controller: decode, drain, recover (pure C++, hos
 src/key_translator.*  keys -> KeyEvent (pure C++, host-tested)
 src/loop_timing.hpp   tick deltas (host-tested)
 src/sd_paths.*        SD path rules (pure C++, host-tested)
-src/sd_storage.*      tandem::Storage over the ESP-IDF VFS (FatFs; host-tested)
+src/sd_storage.*      tandem::Storage over the ESP-IDF VFS (FatFs), on one shared SdCard (host-tested)
 src/screen.*          frame present and text screens (M5GFX)
 src/flash_guard.*     keeps the firmware from writing the flash or formatting the card
 src/status_report.*   status lines: heap, stack, frame timing (pure C++, host-tested)
@@ -59,7 +59,7 @@ PLATFORMIO_CORE_DIR="$PWD/../../.cache/platformio" PLATFORMIO_SETTING_ENABLE_TEL
 | Environment | Purpose |
 |---|---|
 | `cardputer` (default) | the firmware |
-| `cardputer-diag` | hardware validation, after a key press: SD self-test, a measured content load (time, heap, stack), frame-push timing, a screen showing every key event and the keyboard reader's recoveries; typing `reset` and Enter restarts in software (no game) |
+| `cardputer-diag` | hardware validation, after a key press: SD self-test, a measured library scan and content load (time, heap, stack), frame-push timing, a screen showing every key event and the keyboard reader's recoveries; typing `reset` and Enter restarts in software (no game) |
 
 Outputs, in `firmware/cardputer/.pio/build/<environment>/` (git-ignored; never commit them):
 
@@ -119,7 +119,19 @@ python3 -I firmware/cardputer/scripts/test_status_summary.py
 
 ## SD card
 
-FAT32 (FAT12/16 also work; exFAT does not). Copy an adventure directory to `/tandem/adventures/<adventure>/`; the build plays `example` (`TANDEM_ADVENTURE_DIR`). Saves go to `/tandem/saves/<id>/slot0/<role>.sav` and `slot1/`, where `<id>` is the adventure's `id`; the firmware creates those folders. The diagnostics build writes only under `/tandem/saves/_diag/`, and only after a key press. The card is never formatted. Nothing outside `/tandem` is read or written. With no card, or no `adventure.toml`, the firmware shows an error screen and retries on any key.
+FAT32 (FAT12/16 also work; exFAT does not). Copy each adventure's directory to `/tandem/adventures/<directory>/`.
+
+- **The library:** the game opens on the engine's library screen (`Game::Options::library`). It lists every directory in `/tandem/adventures` by title, in directory-name order: up to 16, hidden names (`.…`) skipped. A directory whose `adventure.toml` doesn't load is listed as unplayable. Two directories with the same `id` are both refused, because they would share saves. A card with one adventure shows a one-entry library.
+- **Saves:** each adventure keeps its saves under its own `id`, in `/tandem/saves/<id>/slot0/<role>.sav` and `slot1/`; the firmware creates those folders. Choosing another adventure and coming back resumes where each one was.
+- **Diagnostics:** the build measures the library scan, then the load of the first adventure listed, or of the one named by `-D TANDEM_ADVENTURE_DIR=\"name\"` if its build flags add it. It writes only under `/tandem/saves/_diag/`, and only after a key press.
+- **Safety:** the card is never formatted. Nothing outside `/tandem` is read or written.
+
+Errors and retries:
+
+- **Before the game starts** (a card that won't mount), the firmware shows its own "No SD card" screen; Enter tries again, as on the engine's error screen, and each attempt remounts the card.
+- **Once the game runs,** the engine's error screen handles everything else: an empty or missing `/tandem/adventures`, content that doesn't load, a card it can't reach. **Enter tries again**: the engine calls `Storage::refresh()` on the content and then the saves storage. Both hold the one `SdCard`, so each remounts the card (`SD.end()`, then `SD.begin()` without formatting; two remounts per Enter). Then the engine reads again. A refresh never creates, changes or deletes a file.
+- **After a failed save** (a card pulled mid-game), the engine refreshes the saves storage once before the next save, so a card put back takes saves again.
+- **While the card isn't mounted** (after a remount failed), every read is Failed and every write refused, before any file call. With nothing mounted at `/sd`, ESP-IDF's VFS answers every `open` with ENOENT (`vfs.c`, `esp_vfs_open`) [V ESP-IDF v5.5.5], which would read as Missing; a save that can't be reached must never look like no save. Otherwise only ENOENT is Missing. Which errno a *stale* mount (a card pulled without a remount) gives is [HW].
 
 ## Status lines
 
@@ -160,7 +172,7 @@ Keys, always all of them and in this order. Every value is a decimal integer exc
 | `flash_refused`, `formats_refused` | flash writes and SD formats refused by `flash_guard` since boot; anything but 0 is a finding |
 | `fw` | the firmware version (`X.Y.Z+g<commit>`, `.dirty` for a changed tree) |
 
-What the figures mean and how to read them on a device: [docs/hardware-session-1.md](../../docs/hardware-session-1.md#reading-the-status-lines). `scripts/status_summary.py LOG...` summarises a session's logs as JSON (boot and start figures, extremes during play, restarts) and exits 1 if it finds a problem.
+What the figures mean and how to read them on a device: [docs/hardware-session-1.md](../../docs/hardware-session-1.md#reading-the-status-lines). `scripts/status_summary.py LOG...` summarises a session's logs as JSON (boot and start figures, extremes during play, restarts) and exits 1 if it finds a problem: a restart (a boot line an `ask` didn't replay, or a `[tandem] last reset: …` line), refused writes, less than 1 KB of stack left, a `.dirty` or mixed build, or a status line it can't parse.
 
 The lines never slow the game: one is written only if the USB transmit buffer (2 KB) can take all of it at once, otherwise it is dropped and counted. Arduino's `HWCDC::write()` would otherwise wait up to about 2 s per call once the buffer is full while USB is connected and nothing reads (Arduino-ESP32 3.3.12 `cores/esp32/HWCDC.cpp`: 20 retries of `tx_timeout_ms` = 100 ms) [V source]. Nothing allocates: a frame costs two pairs of `micros()` calls, and a line is formatted into a static buffer. The `ev=start` line replaces the earlier `game started:` report, and `ev=boot` the `boot:` report.
 

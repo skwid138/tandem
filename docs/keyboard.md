@@ -111,7 +111,7 @@ Implemented in [`firmware/cardputer/src/key_translator.cpp`](../firmware/cardput
 
 ## What the keys do in the game
 
-The engine owns every binding (`engine/src/keys.cpp`, `main` at `6d97dfe`); the firmware only delivers the events above. Since review round 1 the engine accepts the bare keys printed with arrows and "esc", so nothing in play needs Fn [V, `keys.cpp`]:
+The engine owns every binding (`engine/src/keys.cpp`, at `12ff054`); the firmware only delivers the events above. Since review round 1 the engine accepts the bare keys printed with arrows and "esc", so nothing in play needs Fn [V, `keys.cpp`]:
 
 | Key on the Cardputer | Outside text entry | In text entry (a prompt) |
 |---|---|---|
@@ -120,12 +120,18 @@ The engine owns every binding (`engine/src/keys.cpp`, `main` at `6d97dfe`); the 
 | `;` and `.` (Fn: Up and Down) | move up and down; scroll | type `;` and `.` (Fn + them: Up, Down) |
 | `,` and `/` (Fn: Left and Right) | page up and page down | type `,` and `/` (Fn + them: page up, page down) |
 | `1`–`9` | pick that entry | type the digit |
-| Enter | confirm | try the answer |
+| Enter | confirm; on the error screen, try again | try the answer |
 | Backspace | back | erase a character |
 | `i` / `I` | inventory | type the letter |
 | any other printable key | nothing | types it |
 
-**In-game menu** (Escape from a scene or an ending): Restart this role, or Choose another role. Restart asks for confirmation ("Enter: start over  Esc: keep playing"); the device needs no reset key. The engine shows "Saving failed! Progress may be lost." in the footer if a save could not be written.
+**Library** (the device's first screen: every adventure on the card): `1`–`9`, or `;` `.` and Enter, choose an adventure; its role selection follows, where Escape goes back to the library. Entries that can't be played are dimmed with the reason, "(can't be loaded)" or "(same id as …)"; choosing one shows its error.
+
+**Error screen** (content that doesn't load, a card the game can't reach, an empty or missing adventures folder): Enter tries again. The firmware remounts the SD card first, so a file fixed on a computer or a card put back is picked up without restarting. A failed attempt says "Still failing after 1 retry." (and counts on). `;` `.` scroll a long error. Escape opens the menu (Continue, Restart this role for a saves error, Choose another adventure), so a broken adventure is never a dead end. The footer says `Enter: try again  Esc: menu  ;/.`. A single-adventure build without the library shows `Fix it, then Enter: try again  ;/.` and offers the menu only for a saves error.
+
+**In-game menu** (Escape from a scene or an ending): Restart this role, Choose another role, and Choose another adventure. Restart asks for confirmation ("Enter: start over  Esc: keep playing"); the device needs no reset key. The engine shows "Saving failed! Progress may be lost." in the footer if a save could not be written.
+
+**The firmware's own screens** follow the same rule as the engine's. "No SD card", shown before the game exists, is an error: **Enter** tries again (and remounts the card), like the engine's error screen. The notices "The game restarted …" (after a crash, watchdog or brownout reset) and the diagnostics build's "Press any key to start" are messages: any key goes on, like the engine's "Any key: continue". So Enter always means "try again", and any key only ever dismisses a message.
 
 The proposals of the first round of this document (bare arrows and Escape, Backspace as back, number keys) were adopted in that form. Tab is still unbound.
 
