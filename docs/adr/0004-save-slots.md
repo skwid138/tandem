@@ -139,5 +139,13 @@ An external review of PR #14 (at `b47bff7`) found four ways the slots could act 
   - no slot's read fails, except the other slot's beside the remembered record: the game read it when it opened the slots, wrote it since, or the player agreed to replace it (R1). The remembered record is what tells this card from another.
 - **Otherwise nothing is written,** and the save fails with `Failure::Changed` (or `Storage`, when a read failed). The footer says the save failed; leaving the role asks first, saying "its save files have changed since this role loaded them". The ways out are the existing ones: leave without it, then choose the role again, which loads what the slots now hold; Restart this role; or switching the device off and on.
 - **Cost:** two extra small reads per save, and saves come one per state change.
+- **A reload that keeps the progress in memory never reopens the slots** (since R4, below), so it can't take its bearings from a changed card and then write the progress in memory over it.
 - **Residual [I]:** a card holding a byte-identical copy of the remembered record (a cloned card) passes the check; if its other slot then can't be read, it is treated as this game's. Two copies of the game saving the same role to one folder are refused, not merged.
+
+### Progress never moves to another adventure id (R4)
+
+- **Before:** when a reload (Enter on an error screen, or F5 in the simulator) found that the adventure's `id` had changed, it opened the new id's slots but kept the progress in memory, so the next save wrote the old id's progress into the new id's saves, over any record already there. A role id change was already isolated: the role is gone, so the player chooses again or sees an error.
+- **Decision (the owner's): strong isolation.** Progress belongs to one (adventure id, role id) and is never migrated automatically. Ordinary edits under the same ids keep it, as before.
+- **Now:** a reload that finds the slots aren't open for the adventure's id starts the role as if it had just been chosen, from the new id's own saves or fresh; the progress stays on the card under the old id. Progress that couldn't be saved is dropped, and the player is told ("Progress that couldn't be saved was dropped: this adventure's id has changed, …"). No save is attempted under the old id first: a retry never writes, and saves were already failing.
+- **Consequences:** the progress held in memory always belongs to the slots that are open, so a reload that keeps it never reopens them (see R2), and nothing can be saved across ids. There is no migration feature.
 

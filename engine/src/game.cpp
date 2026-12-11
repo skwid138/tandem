@@ -107,6 +107,9 @@ constexpr std::string_view kConfirmRestart =
 constexpr std::string_view kConfirmPlayReadable = "Play on from the last save that can be read? ";
 constexpr std::string_view kConfirmPlayReadableEnd =
     " can't be read: it will be replaced, and any progress it holds will be lost.";
+constexpr std::string_view kProgressDropped =
+    "Progress that couldn't be saved was dropped: this adventure's id has changed, so the role goes on from the "
+    "saves kept under the new id.";
 constexpr std::string_view kResetFailed =
     "Couldn't start over: the saves couldn't be changed. Your progress is as it was.";
 constexpr std::string_view kResetPending = "This role will start over once its content loads.";
@@ -452,34 +455,57 @@ struct Game::Impl {
       }
       return;
     }
-    if (!keep) {
-      // Nothing in memory (the first load failed): start as usual.
+    const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
+    // Progress belongs to the saves it came from: one adventure id and one
+    // role id, and it never moves to another (ADR-0004, review round 4, R4).
+    // The slots are open for the progress in memory; if they aren't for this
+    // id (the adventure's id changed), the role starts as if just chosen,
+    // from its own saves, and the progress stays on the card under the old
+    // id. What couldn't be saved there is dropped, and the player is told.
+    // The same with nothing in memory (the first load failed).
+    if (!keep || !slots.isFor(adventure.id, info.id)) {
+      const bool dropped = keep && saveFailed;
+      carried.reset();
+      saveFailed = false;
       startRole(index);
+      if (dropped) {
+        tellProgressDropped();
+      }
       return;
     }
     roleIndex = index;
-    const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
     if (!loadRole(content, adventure, info, role, error)) {
       carried = keep;
       showError();
       return;
     }
     // Keep the in-memory state: it is as new as any save. The save
-    // bookkeeping stays too, unless the adventure id changed: re-reading the
-    // slots would only replace what the last verified save established with
-    // whatever the card returns now (review round 1, T4).
-    if (!slots.isFor(adventure.id, info.id)) {
-      PortableState ignored;
-      if (slots.open(adventure.id, info.id, ignored) == SaveSlots::Found::Unavailable) {
-        carried = keep;
-        showUnreadableSaves();
-        return;
-      }
-    }
+    // bookkeeping stays too: re-reading the slots would only replace what
+    // the last verified save established with whatever the card returns now
+    // (review round 1, T4), and the next save checks the slots anyway (R2).
     roleLoaded = true;
     carried.reset();
     state = fromPortable(role, *keep);
     enterScene(true);
+  }
+
+  // After a reload that found the adventure's id changed under progress that
+  // couldn't be saved: the role has started from the new id's saves (its
+  // scene, the unreadable save's notice, or an error); say what was lost.
+  void tellProgressDropped() {
+    if (screen == ScreenId::Error) {
+      error += ' ';
+      error += kProgressDropped;
+      errorDisplay = normalizeLine(error);
+      rebuild();
+      return;
+    }
+    droppedText.assign(kProgressDropped);
+    if (screen == ScreenId::Message) {
+      droppedText += ' ';
+      droppedText += messageText;
+    }
+    showMessage(droppedText, adventure.title, ScreenId::Scene, true);
   }
 
   // Starts the role over only if the fresh state is saved: otherwise the
@@ -1500,6 +1526,8 @@ struct Game::Impl {
   std::string retryNotice;
   // Text for a message screen that isn't content (a refused reset).
   std::string_view notice;
+  // The message after a reload that dropped progress (tellProgressDropped).
+  std::string droppedText;
 
   std::vector<Line> lines;
   int scroll = 0;

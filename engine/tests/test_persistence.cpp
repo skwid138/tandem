@@ -413,21 +413,55 @@ TEST_CASE("reload keeps the save bookkeeping, so a flaky read then can't redirec
   CHECK(stateOf(resumed) == good);
 }
 
-TEST_CASE("reload opens the new slots when the adventure id changed") {
+TEST_CASE("a changed adventure id loads that id's own saves, and the progress stays under the old id") {
   MemoryStorage content = exampleContent();
   MemoryStorage card;
   Game g(content, card, kOptions);
-  REQUIRE(chooseAction(g, "Walk to the stacks"));
+  REQUIRE(chooseAction(g, "Walk to the stacks"));  // example/slot0
+  const std::string example = card.files[slot(0)];
   detail::PortableState there;
   there.scene = "reading_room";
+  there.flags = {"read_botany"};
   card.files["renamed/slot0/archivist.sav"] = detail::encodeSaveRecord(7, "renamed", "archivist", there);
-  content.files["example/adventure.toml"] =
-      replaced(content.files["example/adventure.toml"], "id = \"example\"", "id = \"renamed\"");
+  const std::string adventure = content.files["example/adventure.toml"];
+  content.files["example/adventure.toml"] = replaced(adventure, "id = \"example\"", "id = \"renamed\"");
   g.reloadContent();
-  CHECK(g.snapshot().sceneId == "stacks");  // the state in memory is kept
-  REQUIRE(chooseAction(g, "Open the botany book"));
+  // Progress belongs to one adventure id and role: the role resumes from
+  // the new id's own save, as if it had just been chosen.
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(stateOf(g) == State{"reading_room", {"read_botany"}, {}});
+  REQUIRE(chooseAction(g, "Walk to the stacks"));
   detail::SaveRecord r;
-  REQUIRE(card.files.count("renamed/slot1/archivist.sav") == 1);
   REQUIRE(detail::decodeSaveRecord(card.files["renamed/slot1/archivist.sav"], "renamed", "archivist", r));
   CHECK(r.sequence == 8);
+  CHECK(r.state.flags == std::vector<std::string>{"read_botany"});
+  // The old id's progress is untouched, and comes back with the old id.
+  CHECK(card.files[slot(0)] == example);
+  CHECK(card.files.count(slot(1)) == 0);
+  content.files["example/adventure.toml"] = adventure;
+  g.reloadContent();
+  CHECK(stateOf(g) == State{"stacks", {}, {}});
+}
+
+TEST_CASE("progress that couldn't be saved isn't carried to a changed adventure id, and the player is told") {
+  MemoryStorage content = exampleContent();
+  MemoryStorage card;
+  FaultyStorage storage(card);
+  Game g(content, storage, kOptions);
+  REQUIRE(chooseAction(g, "Walk to the stacks"));  // saved
+  storage.failAllWrites = true;
+  REQUIRE(chooseAction(g, "Open the botany book"));  // not saved
+  content.files["example/adventure.toml"] =
+      replaced(content.files["example/adventure.toml"], "id = \"example\"", "id = \"renamed\"");
+  const auto before = card.files;
+  g.reloadContent();
+  g.tick(1000000);
+  CHECK(g.snapshot().screen == "message");
+  CHECK(flatText(g).find("Progress that couldn't be saved was dropped: this adventure's id has changed") !=
+        std::string::npos);
+  press(g, Key::Enter);
+  g.tick(1000000);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(stateOf(g) == freshArchivist());  // "renamed" has no saves yet
+  CHECK(card.files == before);
 }

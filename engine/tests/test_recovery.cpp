@@ -265,12 +265,13 @@ TEST_CASE("progress held in memory survives failed retries and comes back once t
   }
 }
 
-TEST_CASE("new slots that can't be read after a reload hold the role until they can, then saves follow them") {
+TEST_CASE("after a reload changes the adventure id, the role loads like a first start from that id's saves") {
   MemoryStorage content = miniContent();
   MemoryStorage card;
   FaultyStorage saves(card);
   Game g(content, saves, kMini);
   REQUIRE(chooseAction(g, "Take the lamp"));  // mini/slot0, sequence 1
+  const std::string mini = card.files[kSlot0];
   // The adventure is renamed, and "renamed" already has progress: sequence 7.
   detail::PortableState there;
   there.scene = "hall";
@@ -282,21 +283,22 @@ TEST_CASE("new slots that can't be read after a reload hold the role until they 
   };
   g.reloadContent();
   REQUIRE(onError(g));
-  CHECK(g.snapshot().error.find("Save file renamed/slot0/solo.sav can't be read.") == 0);
+  CHECK(g.snapshot().error ==
+        "Save file renamed/slot0/solo.sav can't be read. Your saved progress is left untouched until it can be.");
   press(g, Key::Enter);  // still unreadable
   CHECK(onError(g));
 
   saves.readFilter = nullptr;
   press(g, Key::Enter);
   CHECK(g.snapshot().screen == "scene");
-  CHECK(g.snapshot().items == kLamp);  // the progress in memory is kept
-  REQUIRE(chooseAction(g, "Open the door"));
-  answerPrompt(g, "open");
+  CHECK(g.snapshot().items.empty());  // renamed's own progress: the lamp stays under "mini"
+  REQUIRE(chooseAction(g, "Take the lamp"));
   CHECK(g.screenText().find("Saving failed") == std::string::npos);
   detail::SaveRecord r;
   REQUIRE(detail::decodeSaveRecord(card.files["renamed/slot1/solo.sav"], "renamed", "solo", r));
   CHECK(r.sequence == 8);
   CHECK(card.files["renamed/slot0/solo.sav"] == seven);
+  CHECK(card.files[kSlot0] == mini);
 }
 
 // Every way a load can fail, after a restart and after a reload: retries
@@ -884,3 +886,45 @@ TEST_CASE("another card put in mid-game is never saved over; leaving says why, a
   CHECK(sequenceIn(card.files[kSlot1]) == 5);
   CHECK(card.files[kSlot0] == cardB.at(kSlot0));
 }
+
+TEST_CASE("progress dropped by an id change is told beside the new id's unreadable save, or its error") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  FaultyStorage saves(card);
+  Game g(content, saves, kMini);
+  saves.failAllWrites = true;
+  REQUIRE(chooseAction(g, "Take the lamp"));  // not saved
+  content.files["mini/adventure.toml"] = replaced(kMiniAdventure, "id = \"mini\"", "id = \"renamed\"");
+
+  SUBCASE("the new id's save file can't be decoded: one message says both") {
+    card.files["renamed/slot0/solo.sav"] = "garbage";
+    g.reloadContent();
+    REQUIRE(g.snapshot().screen == "message");
+    CHECK(shows(g, "Progress that couldn't be saved was dropped: this adventure's id has changed, so the role "
+                   "goes on from the saves kept under the new id. Your saved progress could not be read, so this "
+                   "role starts from the beginning."));
+    press(g, Key::Enter);
+    CHECK(g.snapshot().screen == "scene");
+    CHECK(g.snapshot().items.empty());
+  }
+  SUBCASE("the new id's save file can't be read: the error says both") {
+    card.files["renamed/slot0/solo.sav"] = "unreadable";
+    saves.readFilter = [](const std::string& p, const ReadResult& d) {
+      return p.rfind("renamed/", 0) == 0 ? statusRead(ReadResult::Status::Failed) : d;
+    };
+    g.reloadContent();
+    REQUIRE(onError(g));
+    CHECK(g.snapshot().error ==
+          "Save file renamed/slot0/solo.sav can't be read. Your saved progress is left untouched until it can be. "
+          "Progress that couldn't be saved was dropped: this adventure's id has changed, so the role goes on from "
+          "the saves kept under the new id.");
+    // Nothing of the old id's is held for the new one: leaving saves nothing.
+    saves.failAllWrites = false;
+    saves.readFilter = nullptr;
+    press(g, Key::Enter);
+    CHECK(g.snapshot().screen == "message");  // the garbage file: starts fresh, and says so
+    CHECK(card.files.count("renamed/slot1/solo.sav") == 0);
+  }
+  CHECK(card.files.count(kSlot0) == 0);
+}
+
