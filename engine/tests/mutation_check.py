@@ -732,10 +732,11 @@ EQUIVALENT: dict[str, str] = {
     "M10b": "decodeSaveRecord leaves `check` untouched when it fails, so its "
             "sequence stays 0, and the sequence comparison rejects it: the "
             "encoder never writes sequence 0.",
-    "K1": "The bytes check implies the slot check: the two slots never hold "
-          "byte-identical records, because their sequences differ. Only a "
-          "crafted card has equal sequences, and then the slot replaced holds "
-          "the very record played on from. The slot check is defence in depth.",
+    "K1": "The bytes check implies the slot check unless both slots hold "
+          "byte-identical records (two restarts that failed part-way can each "
+          "leave the same fresh record, numbered 1; or a crafted card). Then "
+          "the slot replaced holds the very record played on from, so nothing "
+          "is lost. The slot check is defence in depth.",
 }
 
 
