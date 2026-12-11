@@ -29,7 +29,10 @@ Method:
   component without a DEPTH entry is reported as UNBOUNDED and counted once.
 
 Limits: the bound is only as complete as EDGES for indirect calls; data words
-that objdump decodes as calls can add spurious (pessimistic) edges.
+that objdump decodes as calls can add spurious (pessimistic) edges, and
+literal data inside a function can also desynchronise the decoder so that a
+real call is lost (optimistic). The calls that matter for the load paths are
+therefore also stated in EDGES.
 """
 
 import argparse
@@ -82,6 +85,16 @@ EDGES = [
     ("ff_disk_read", "ff_sd_read("),
     ("ff_disk_write", "ff_sd_write("),
     ("ff_disk_ioctl", "ff_sd_ioctl("),
+]
+
+# (caller, callee) for direct calls the disassembly can lose, added whatever
+# objdump decoded. handle() hands a game key to the engine (playKey,
+# inlined): at fix/5-review-3 objdump decoded literal data inside handle()
+# as instructions and showed that call as "call12 _etext+0x19b4", which
+# dropped the engine's retry path from the bound.
+KNOWN_CALLS = [
+    ("(anonymous namespace)::handle(", "tandem::Game::handleKey("),
+    ("(anonymous namespace)::handle(", "(anonymous namespace)::startGame("),
 ]
 
 # Undecoded functions: frame (from `objdump -d libvfs.a` / `libfatfs.a`:
@@ -204,6 +217,13 @@ def main(argv):
     for caller, callee in EDGES:
         targets = [n for n in names if matches(n, callee)]
         for n in indirect:
+            if matches(n, caller):
+                calls[n].update(targets)
+    for caller, callee in KNOWN_CALLS:
+        targets = [n for n in names if matches(n, callee)]
+        if not targets:
+            sys.exit(f"stack_bound: KNOWN_CALLS names no function {callee!r}: update the table")
+        for n in names:
             if matches(n, caller):
                 calls[n].update(targets)
     excluded = {n for n in names if dem[n].startswith(EXCLUDE_PREFIXES)}
