@@ -26,12 +26,15 @@ FIRMWARE_SAMPLE = (
     "formats_refused=0 fw=0.1.0+gabc1234")
 
 
-def line(ev, prefix="12:00:00.000 > ", **over):
+def line(ev, prefix="12:00:00.000 > ", boot=None, reset=None, **over):
     fields = dict(v=1, ev=ev, up_ms=1000, heap_total=380000, heap_free=230000, heap_largest=110000,
                   heap_min=200000, stack_size=16384, stack_free_min=9000, frames=0, push_avg_us=0, push_max_us=0,
                   render_avg_us=0, render_max_us=0, key_max_us=0, key_us=0, dropped=0, flash_refused=0,
                   formats_refused=0, fw="0.1.0+gabc1234")
     fields.update(over)
+    if boot is not None:  # the keys the firmware appends since review 3
+        fields["boot"] = boot
+        fields["reset"] = reset
     return prefix + "[tandem] status " + " ".join(f"{k}={v}" for k, v in fields.items())
 
 
@@ -155,6 +158,64 @@ class SummaryTest(unittest.TestCase):
         s = status_summary.summarise([line("boot"), broken, FIRMWARE_SAMPLE[:150]])
         self.assertEqual(s["unparsed"], 2)
         self.assertTrue(any("2 status line(s)" in p for p in s["problems"]), s["problems"])
+
+    def test_planned_power_ups_are_not_problems(self):
+        # Review 3 (E1), the reviewer's probe A in the current format: stages
+        # 5, 6 and 8 each power the device up, and each boot line is replayed
+        # by an ask. Three boots, no problem.
+        lines = [
+            line("boot", up_ms=812, boot="0a0a0a01", reset="poweron"), line("ask", up_ms=20000, boot="0a0a0a01", reset="poweron"),
+            line("boot", up_ms=815, boot="0b0b0b02", reset="poweron"), line("start", up_ms=1400, boot="0b0b0b02", reset="poweron"),
+            line("play", up_ms=11400, frames=30, boot="0b0b0b02", reset="poweron"),
+            line("boot", up_ms=815, boot="0b0b0b02", reset="poweron"), line("start", up_ms=1400, boot="0b0b0b02", reset="poweron"),
+            line("ask", up_ms=12000, boot="0b0b0b02", reset="poweron"),
+            line("boot", up_ms=811, boot="0c0c0c03", reset="usb"), line("start", up_ms=1390, boot="0c0c0c03", reset="usb"),
+            line("play", up_ms=11390, frames=20, boot="0c0c0c03", reset="usb"),
+        ]
+        s = status_summary.summarise(lines)
+        self.assertEqual(s["boots"], 3)
+        self.assertEqual(s["problems"], [])
+        self.assertEqual([b["reset"] for b in s["boot_resets"]], ["poweron", "poweron", "usb"])
+
+    def test_a_crash_reset_is_a_problem_even_with_an_identical_line(self):
+        # Probe B: a power-up, then a panic restart whose line matches except
+        # for its reset reason, even if the RNG drew the same boot id.
+        lines = [line("boot", up_ms=812, boot="0a0a0a01", reset="poweron"), line("start", up_ms=1400, boot="0a0a0a01", reset="poweron"),
+                 "12:00:12.000 > Guru Meditation Error: Core  1 panic'ed (LoadProhibited).",
+                 line("boot", up_ms=812, boot="0a0a0a01", reset="panic"),
+                 "12:00:13.000 > [tandem] last reset: a crash; waiting for a key"]
+        s = status_summary.summarise(lines)
+        self.assertEqual(s["boots"], 2)
+        self.assertTrue(any("panic" in p for p in s["problems"]), s["problems"])
+
+    def test_every_crash_type_reset_is_a_problem(self):
+        for reset in ("panic", "int_wdt", "task_wdt", "wdt", "brownout", "cpu_lockup", "pwr_glitch", "efuse", "unknown"):
+            with self.subTest(reset=reset):
+                s = status_summary.summarise([line("boot", boot="01234567", reset=reset)])
+                self.assertTrue(any(reset in p for p in s["problems"]), s["problems"])
+        for reset in ("poweron", "usb", "sw", "ext", "deepsleep", "jtag", "sdio"):
+            with self.subTest(reset=reset):
+                self.assertEqual(status_summary.summarise([line("boot", boot="01234567", reset=reset)])["problems"], [])
+
+    def test_a_crash_is_not_hidden_by_its_replay(self):
+        # The replayed boot line carries the same reason: one problem, not zero.
+        lines = [line("boot", boot="0a0a0a01", reset="task_wdt"), line("boot", boot="0a0a0a01", reset="task_wdt"),
+                 line("ask", up_ms=3000, boot="0a0a0a01", reset="task_wdt")]
+        s = status_summary.summarise(lines)
+        self.assertEqual(s["boots"], 1)
+        self.assertEqual(len([p for p in s["problems"] if "task_wdt" in p]), 1)
+
+    def test_a_crash_shows_even_if_its_boot_line_was_dropped(self):
+        # A boot line can be dropped (no room in the serial buffer); every
+        # line carries the reset reason, so the next one still shows it.
+        s = status_summary.summarise([line("boot", boot="0a0a0a01", reset="poweron"),
+                                      line("play", up_ms=9000, boot="0b0b0b02", reset="brownout")])
+        self.assertTrue(any("brownout" in p for p in s["problems"]), s["problems"])
+
+    def test_extra_boots_without_a_reason_still_count_as_restarts(self):
+        # Older firmware printed no reset reason: a second boot can't be judged.
+        s = status_summary.summarise([line("boot"), line("boot", up_ms=700)])
+        self.assertTrue(any("restarted" in p for p in s["problems"]), s["problems"])
 
     def test_stack_floor_is_not_a_problem(self):
         self.assertEqual(status_summary.summarise([line("boot", stack_free_min=1024)])["problems"], [])

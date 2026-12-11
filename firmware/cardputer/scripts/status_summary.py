@@ -9,9 +9,13 @@ keys, restarts, and problems.
 
 An `ask` replays the kept boot and start lines unchanged, so a repeated line
 is a replay only where an ask put it: it equals an earlier line of its kind
-and the ask follows at once (after the replayed start, if any). A real boot
-can repeat its line exactly (it is sampled at a fixed point with the play
-counters at zero), and that must still count as a restart.
+and the ask follows at once (after the replayed start, if any). Since review
+3 every line also carries `boot=` (an id drawn at each boot) and `reset=`
+(esp_reset_reason), so a real boot's line differs from the last one. A
+crash-type reset is a problem wherever its line appears, replayed or not, so
+neither a repeated id nor a lost line can hide it. Planned power-ups
+(poweron, usb, sw, ...) are not problems. Older lines without `reset=` can't
+be judged: more than one boot among them is reported as a possible restart.
 
 Exit codes: 0 summary without problems, 1 problems found (listed in the JSON,
 also on stderr), 2 usage error. Stdlib only; run with python3 -I.
@@ -27,6 +31,10 @@ RESET_MARKER = "[tandem] last reset: "
 NUMERIC = ("up_ms", "heap_total", "heap_free", "heap_largest", "heap_min", "stack_size", "stack_free_min",
            "frames", "push_avg_us", "push_max_us", "render_avg_us", "render_max_us", "key_max_us", "key_us",
            "dropped", "flash_refused", "formats_refused")
+# esp_reset_reason values (the firmware's resetName) that mean something went
+# wrong. Everything else (poweron, usb, sw, ext, deepsleep, jtag, sdio) is a
+# planned start.
+BAD_RESETS = {"panic", "int_wdt", "task_wdt", "wdt", "brownout", "cpu_lockup", "pwr_glitch", "efuse", "unknown"}
 # Below this, the loop task's stack is too close to overflowing (the static
 # bound leaves about 3.3 KB on the worst path; docs/research/embedded-platform.md).
 STACK_FLOOR = 1024
@@ -107,6 +115,7 @@ def summarise(lines):
         "resets": resets,
         "firmware": firmware,
         "boots": len(boots),
+        "boot_resets": [{"boot": r.get("boot"), "reset": r.get("reset")} for r in boots],
         "starts": len(starts),
         "boot": boots[-1] if boots else None,
         "start": starts[-1] if starts else None,
@@ -141,8 +150,19 @@ def summarise(lines):
         problems.append(f"more than one firmware version in these logs: {', '.join(firmware)}")
     if any(f.endswith(".dirty") for f in firmware):
         problems.append("built from a changed tree (.dirty): the digest can't be tied to a commit")
-    if len(boots) > 1:
-        problems.append(f"{len(boots)} boots: the device restarted {len(boots) - 1} time(s); check the log for why")
+    bad = []
+    for r in records:
+        reset = r.get("reset")
+        # Any line, not just boot lines: a boot line can be dropped when the
+        # serial buffer is full, and every line carries the reason.
+        if reset in BAD_RESETS and (r.get("boot"), reset) not in bad:
+            bad.append((r.get("boot"), reset))
+    for boot_id, reset in bad:
+        problems.append(f"boot {boot_id} followed a {reset} reset: something went wrong before it")
+    unexplained = [r for r in boots[1:] if "reset" not in r]
+    if unexplained:
+        problems.append(f"{len(boots)} boots: the device restarted {len(unexplained)} time(s) without a reset "
+                        "reason in its lines (older firmware); check the log for why")
     if max(r["flash_refused"] for r in records) > 0:
         problems.append("flash_refused > 0: something tried to write the flash")
     if max(r["formats_refused"] for r in records) > 0:

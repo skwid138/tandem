@@ -97,13 +97,15 @@ TEST_CASE("a status line has every field, in a fixed order") {
   s.keyUs = 0;
   s.dropped = 2;
   s.firmware = "0.1.0+gabc1234";
+  s.bootId = 0xabcd;
+  s.reset = "poweron";
   char buf[StatusReporter::kLineCapacity];
   const std::size_t n = formatStatusLine(s, buf, sizeof buf);
   CHECK(std::string(buf, n) ==
         "[tandem] status v=1 ev=play up_ms=61000 heap_total=380000 heap_free=230000 heap_largest=110000 "
         "heap_min=200000 stack_size=16384 stack_free_min=3300 frames=12 push_avg_us=13100 push_max_us=13900 "
         "render_avg_us=2100 render_max_us=9000 key_max_us=800 key_us=0 dropped=2 flash_refused=0 "
-        "formats_refused=0 fw=0.1.0+gabc1234\n");
+        "formats_refused=0 fw=0.1.0+gabc1234 boot=0000abcd reset=poweron\n");
 }
 
 TEST_CASE("every event has its name") {
@@ -131,6 +133,8 @@ TEST_CASE("the longest possible line fits the reporter's buffer") {
   s.frames = s.pushAvgUs = s.pushMaxUs = s.renderAvgUs = s.renderMaxUs = big;
   s.keyMaxUs = s.keyUs = s.dropped = big;
   s.firmware = "99999.99999.99999+g0123456.dirty";  // longer than any real version
+  s.bootId = big;
+  s.reset = "a_long_reset_name";  // longer than any name the firmware gives
   char buf[StatusReporter::kLineCapacity];
   const std::size_t n = formatStatusLine(s, buf, sizeof buf);
   REQUIRE(n > 0);
@@ -161,6 +165,23 @@ TEST_CASE("boot reports the readings once") {
   CHECK(field(line, "stack_free_min") == "3300");
   CHECK(field(line, "frames") == "0");
   CHECK(field(line, "fw") == "0.1.0+gabc1234");
+  CHECK(field(line, "boot") == "00000000");  // not set yet
+  CHECK(field(line, "reset") == "unknown");
+}
+
+TEST_CASE("every line names this boot and why the chip reset") {
+  g_readings = sampleReadings();
+  FakeSink sink;
+  StatusReporter r(sink, readFake, 16384, "0.1.0+gabc1234");
+  r.setBoot(0x1234abcd, "panic");
+  r.boot(0);
+  r.started(10);
+  r.poll(10 + StatusReporter::kPeriodMs, true, true);
+  REQUIRE(sink.lines.size() == 6);  // boot, start, replayed boot and start, ask, play
+  for (const std::string& l : sink.lines) {
+    CHECK(field(l, "boot") == "1234abcd");
+    CHECK(field(l, "reset") == "panic");
+  }
 }
 
 TEST_CASE("play lines summarise the frames of their window, then start a new one") {

@@ -135,9 +135,9 @@ class GateTest(unittest.TestCase):
         result = json.loads(proc.stdout) if proc.stdout.strip() else None
         return proc.returncode, result, proc.stderr
 
-    def identify(self, out=None, deny=True):
+    def identify(self, out=None, deny=True, extra=()):
         out = out or self.dir / "target.json"
-        extra = ["--deny-mac-file", str(self.deny)] if deny else []
+        extra = (["--deny-mac-file", str(self.deny)] if deny else []) + list(extra)
         return self.gate("identify", "--out", str(out), *extra)
 
     def calls(self):
@@ -166,14 +166,28 @@ class IdentifyTest(GateTest):
         self.assertIs(result["device"]["quad_enable"], True)
         self.assertEqual([p["label"] for p in result["device"]["partitions"]],
                          ["nvs", "otadata", "phy_init", "factory"])
+        self.assertFalse(result["device"]["erased_table_accepted"])
         self.assert_read_only_calls()
         self.assertEqual({c[8] for c in self.calls()}, READ_ONLY)
 
-    def test_erased_partition_table_is_accepted(self):
+    def test_erased_partition_table_is_refused_without_the_flag(self):
+        # Review 3, E11: an erased table proves nothing about what else the
+        # flash holds; a new ADV ships with the factory demo's table.
         self.use_table(ERASED)
         code, result, _ = self.identify()
+        self.assert_refused(code, result, "erased")
+
+    def test_erased_partition_table_is_accepted_with_the_flag(self):
+        self.use_table(ERASED)
+        code, result, _ = self.identify(extra=["--accept-erased-table"])
         self.assertEqual(code, 0)
         self.assertEqual(result["device"]["partitions"], [])
+        self.assertTrue(result["device"]["erased_table_accepted"])
+
+    def test_the_flag_changes_nothing_for_a_real_table(self):
+        self.use_table(LAB)
+        code, result, _ = self.identify(extra=["--accept-erased-table"])
+        self.assert_refused(code, result, "filesystem partition 'mcdata'")
 
     def test_quad_enable_clear_is_recorded_not_refused(self):
         self.env["FAKE_STATUS"] = "0x0000"

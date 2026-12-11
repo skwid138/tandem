@@ -8,19 +8,24 @@ esptool commands only, and refuses unless it is the intended target:
             chip, MAC, flash size and ID, security state, flash status
             register. Refuses (and records nothing) unless the chip is an
             ESP32-S3 with exactly one MAC, 8 MB of flash, secure boot and
-            flash encryption off, the MAC on no deny list, and no filesystem
-            partition (FAT, SPIFFS, LittleFS) in the partition table. A new
-            Cardputer ADV's factory layout has none; the lab device's
+            flash encryption off, the MAC on no deny list, and a partition
+            table with no filesystem partition (FAT, SPIFFS, LittleFS). A
+            new Cardputer ADV's factory layout has none; the lab device's
             MeshCore identity lives in one. That refuses a provisioned device
-            taken for the new one.
+            taken for the new one. An erased table proves nothing about the
+            rest of the flash, so it refuses that too unless
+            --accept-erased-table says the device is known to be blank.
   check     Before every write, chained as `check ... && esptool write-flash
             ...`: the same reads again, and the MAC must equal the recorded
             target's. The partition table is not checked here, because the
             game's own layout has a SPIFFS partition.
 
-Every esptool call uses --before no-reset and --after no-reset: a device that
-is running firmware is never reset or touched, so only a device the owner
-put into download mode by hand can answer.
+Every esptool call uses --before no-reset and --after no-reset, so esptool
+never runs its reset sequence; a device that is running firmware should not
+answer, and only one the owner put into download mode by hand can. Whether
+merely opening the port (macOS asserts DTR and RTS on open) can reset a
+running chip through its USB-Serial/JTAG controller is not established [I]:
+unplugging every other device stays the first protection.
 
 Output: JSON on stdout ("version": 1), messages on stderr. Exit codes:
 0 the device is the target (identify: recorded), 1 refused, 2 usage error,
@@ -236,11 +241,14 @@ def refusals_for(facts, deny):
     return reasons
 
 
-def table_refusals(table):
+def table_refusals(table, accept_erased=False):
     try:
         entries = parse_partition_table(table)
     except ValueError as e:
         return [], [f"partition table at 0x8000 not recognised ({e})"]
+    if not entries and not accept_erased:
+        return entries, ["the partition table at 0x8000 is erased: that proves nothing about the rest of the "
+                         "flash; pass --accept-erased-table only if this device is known to be blank"]
     found = filesystem_partitions(entries)
     reasons = [
         f"filesystem partition '{e['label']}' ({FILESYSTEM_SUBTYPES[e['subtype']]}) at 0x{e['offset']:x}: "
@@ -261,8 +269,9 @@ def cmd_identify(args, deny):
         raise UsageError(f"{out.parent} is not a directory")
     facts, table = read_device(args.esptool, args.port, with_table=True)
     reasons = refusals_for(facts, deny)
-    entries, more = table_refusals(table)
+    entries, more = table_refusals(table, args.accept_erased_table)
     reasons += more
+    facts["erased_table_accepted"] = bool(args.accept_erased_table and not entries and not more)
     facts["partitions"] = [
         {"label": e["label"], "type": e["type"], "subtype": e["subtype"], "offset": f"0x{e['offset']:x}",
          "size": f"0x{e['size']:x}"} for e in entries]
@@ -313,6 +322,8 @@ def main(argv=None):
                        help="file of MACs that must never be written to, one per line (repeatable)")
         if name == "identify":
             p.add_argument("--out", required=True, help="target record to create (never overwritten)")
+            p.add_argument("--accept-erased-table", action="store_true",
+                           help="accept an erased partition table (only for a device known to be blank)")
         else:
             p.add_argument("--target", required=True, help="target record written by identify")
     args = parser.parse_args(argv)
