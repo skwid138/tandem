@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
-"""Tests for card_check.py with synthetic `diskutil info -plist` output (no disk is touched).
+"""Tests for card_check.py against a fake diskutil (no disk is touched).
 
-The keys are the ones diskutil prints on macOS (checked against `diskutil
-info -plist disk0` and `/` on the development Mac, 2026-12-10). What a card
-reader or a built-in SD slot reports is [I] until seen on hardware.
+The fake is the only diskutil on PATH: it prints synthetic property lists and
+logs every call, so the tests also check that the script only ever runs the
+read-only verbs `info` and `list`. With no diskutil on PATH the script stops
+(exit 3); it never falls back to the real one.
+
+Key names: the `diskutil info -plist` keys of the internal SSD and of `/`
+were checked against the development Mac on 2026-12-10. What a card reader
+reports, and the `diskutil list -plist` keys beyond AllDisksAndPartitions,
+DeviceIdentifier, Content and Partitions, are [I]/[?] until seen on
+hardware; see card_check.py.
 
 Run: python3 -I firmware/cardputer/scripts/test_card_check.py
 """
 
 import json
 import plistlib
+import stat
 import subprocess
 import sys
 import tempfile
@@ -24,87 +32,376 @@ ROOT = {"DeviceIdentifier": "disk3s1s1", "ParentWholeDisk": "disk3",
 
 USB_READER = {"DeviceIdentifier": "disk4", "DeviceNode": "/dev/disk4", "WholeDisk": True, "RemovableMedia": True,
               "Removable": True, "Ejectable": True, "Internal": False, "BusProtocol": "USB",
-              "MediaName": "SD Card Reader", "TotalSize": 31_914_983_424}
+              "MediaName": "SD Card Reader", "IORegistryEntryName": "SD Card Reader Media", "MediaType": "Generic",
+              "DeviceBlockSize": 512, "Content": "FDisk_partition_scheme", "TotalSize": 31_914_983_424,
+              "Size": 31_914_983_424}
 BUILT_IN_SLOT = dict(USB_READER, BusProtocol="Secure Digital", Internal=True, MediaName="SDXC Card")
-INTERNAL_SSD = {"DeviceIdentifier": "disk0", "DeviceNode": "/dev/disk0", "WholeDisk": True, "RemovableMedia": False,
+INTERNAL_SSD = {"DeviceIdentifier": "disk4", "DeviceNode": "/dev/disk4", "WholeDisk": True, "RemovableMedia": False,
                 "Removable": False, "Ejectable": False, "Internal": True, "BusProtocol": "Apple Fabric",
                 "MediaName": "APPLE SSD", "TotalSize": 2_001_111_162_880}
 USB_SSD = dict(USB_READER, RemovableMedia=False, Removable=False, MediaName="External SSD")
 
-
-def run(disk, info, root=ROOT):
-    with tempfile.TemporaryDirectory() as tmp:
-        d = Path(tmp) / "disk.plist"
-        r = Path(tmp) / "root.plist"
-        d.write_bytes(plistlib.dumps(info))
-        r.write_bytes(plistlib.dumps(root))
-        proc = subprocess.run([sys.executable, "-I", str(SCRIPT), "--disk", disk, "--disk-plist", str(d),
-                               "--root-plist", str(r)], capture_output=True, text=True)
-    result = json.loads(proc.stdout) if proc.stdout.strip() else None
-    return proc.returncode, result, proc.stderr
+CARD_PARTITION = {"Content": "Windows_FAT_32", "DeviceIdentifier": "disk4s1", "Size": 31_910_789_120,
+                  "VolumeName": "NO NAME", "MountPoint": "/Volumes/NO NAME",
+                  "VolumeUUID": "0E239BC6-F960-3107-89CF-1C97F78BB46B",
+                  "DiskUUID": "0D7A6B39-01A5-4C3F-9E21-6A1E2F3C4D5E"}
+CARD_ENTRY = {"Content": "FDisk_partition_scheme", "DeviceIdentifier": "disk4", "OSInternal": False,
+              "Size": 31_914_983_424, "Partitions": [CARD_PARTITION]}
+STICK_ENTRY = {"Content": "FDisk_partition_scheme", "DeviceIdentifier": "disk5", "OSInternal": False,
+               "Size": 32_015_679_488, "Partitions": []}
 
 
-class CardCheckTest(unittest.TestCase):
-    def assert_refused(self, info, text, disk="/dev/disk4", root=ROOT):
-        code, result, _ = run(disk, info, root)
+def listing(*entries):
+    """`diskutil list -plist external physical` with these whole disks."""
+    return {"AllDisks": [e["DeviceIdentifier"] for e in entries], "AllDisksAndPartitions": list(entries),
+            "VolumesFromDisks": [], "WholeDisks": [e["DeviceIdentifier"] for e in entries]}
+
+
+EMPTY = listing()
+WITH_CARD = listing(CARD_ENTRY)
+
+FAKE_DISKUTIL = r'''
+import json, os, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps(args) + "\n")
+if os.environ.get("FAKE_CREATE"):
+    with open(os.environ["FAKE_CREATE"], "w") as f:
+        f.write("{}")
+if os.environ.get("FAKE_FAIL") == args[0]:
+    print("Could not find disk", file=sys.stderr); sys.exit(1)
+if args == ["list", "-plist", "external", "physical"]:
+    path = os.environ["FAKE_LIST"]
+elif args == ["info", "-plist", "/"]:
+    path = os.environ["FAKE_ROOT"]
+elif len(args) == 3 and args[:2] == ["info", "-plist"]:
+    path = os.environ["FAKE_INFO"]
+else:
+    print("fake diskutil: unexpected " + " ".join(args), file=sys.stderr); sys.exit(9)
+sys.stdout.buffer.write(open(path, "rb").read())
+'''
+
+
+class CardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.bin = self.dir / "bin"
+        self.bin.mkdir()
+        tool = self.bin / "diskutil"
+        tool.write_text(f"#!{sys.executable} -I\n{FAKE_DISKUTIL}")
+        tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        self.log = self.dir / "diskutil-calls.jsonl"
+        # The fake's folder is all of PATH: the real diskutil can't be found.
+        self.env = {"PATH": str(self.bin), "FAKE_LOG": str(self.log)}
+        self.record = self.dir / "card-target.json"
+        self.set_plist("FAKE_ROOT", ROOT)
+        self.set_plist("FAKE_INFO", USB_READER)
+        self.set_plist("FAKE_LIST", WITH_CARD)
+        self.before = self.write_plist("before.plist", EMPTY)
+        self.after = self.write_plist("after.plist", WITH_CARD)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write_plist(self, name, data):
+        path = self.dir / name
+        path.write_bytes(plistlib.dumps(data))
+        return path
+
+    def set_plist(self, var, data):
+        self.env[var] = str(self.write_plist(var.lower() + ".plist", data))
+
+    def run_script(self, *args):
+        proc = subprocess.run([sys.executable, "-I", str(SCRIPT), *args], capture_output=True, text=True,
+                              env=self.env)
+        result = json.loads(proc.stdout) if proc.stdout.strip() else None
+        return proc.returncode, result, proc.stderr
+
+    def identify(self, before=None, after=None):
+        return self.run_script("identify", "--before", str(before or self.before), "--after",
+                               str(after or self.after), "--out", str(self.record))
+
+    def check(self, disk="/dev/disk4", target=None):
+        return self.run_script("check", "--disk", disk, "--target", str(target or self.record))
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text().splitlines()]
+
+    def assert_read_only(self):
+        for call in self.calls():
+            self.assertIn(call[:2], (["info", "-plist"], ["list", "-plist"]), call)
+
+    def assert_refused(self, code, result, text):
         self.assertEqual(code, 1)
         self.assertFalse(result["ok"])
         self.assertTrue(any(text in r for r in result["refusals"]), result["refusals"])
+        self.assert_read_only()
 
-    def test_a_card_in_a_usb_reader_passes(self):
-        code, result, err = run("/dev/disk4", USB_READER)
+
+class IdentifyTest(CardTest):
+    def test_the_one_new_disk_is_recorded(self):
+        code, result, err = self.identify()
         self.assertEqual(code, 0, err)
+        self.assertEqual(result["version"], 1)
         self.assertTrue(result["ok"])
+        self.assertEqual(result["disk"], "/dev/disk4")
         self.assertEqual(result["bus"], "USB")
         self.assertEqual(result["size_gb"], 31.9)
+        self.assertEqual(result["partitions"], [{"id": "disk4s1", "content": "Windows_FAT_32",
+                                                 "volume_name": "NO NAME", "size_bytes": 31_910_789_120}])
         self.assertIn("Check that against the card in your hand", err)
+        record = json.loads(self.record.read_text())
+        self.assertEqual(record["disk"], "/dev/disk4")
+        self.assertEqual(record["info"]["MediaName"], "SD Card Reader")
+        self.assertIsNone(record["info"]["DeviceTreePath"])  # not printed: recorded as absent
+        self.assertEqual(record["list"]["Partitions"][0]["VolumeUUID"], CARD_PARTITION["VolumeUUID"])
+        self.assertNotIn("MountPoint", record["list"]["Partitions"][0])
+        self.assertEqual(stat.S_IMODE(self.record.stat().st_mode), 0o600)
+        self.assertEqual(self.calls(), [["info", "-plist", "/dev/disk4"], ["info", "-plist", "/"]])
 
-    def test_a_card_in_a_built_in_slot_passes(self):
-        code, result, _ = run("/dev/disk4", BUILT_IN_SLOT)
+    def test_a_card_in_a_built_in_slot_reported_external_passes(self):
+        self.set_plist("FAKE_INFO", BUILT_IN_SLOT)
+        code, result, _ = self.identify()
         self.assertEqual(code, 0)
         self.assertTrue(result["internal"])
 
-    def test_the_internal_ssd_is_refused(self):
-        info = dict(INTERNAL_SSD, DeviceIdentifier="disk4")
-        for text in ("not removable media", "not ejectable", "neither USB nor Secure Digital",
-                     "internal disk that isn't an SD slot"):
+    def test_other_external_disks_before_the_card_are_refused(self):
+        # Review 4, R5: every other removable storage must be disconnected.
+        before = self.write_plist("b.plist", listing(STICK_ENTRY))
+        after = self.write_plist("a.plist", listing(CARD_ENTRY, STICK_ENTRY))
+        code, result, _ = self.identify(before, after)
+        self.assert_refused(code, result, "attached before the card went in (disk5)")
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.calls(), [])
+
+    def test_the_card_already_in_before_is_refused(self):
+        code, result, _ = self.identify(self.after, self.after)
+        self.assert_refused(code, result, "attached before the card went in")
+        self.assert_refused(code, result, "0 new external physical disk(s)")
+        self.assertFalse(self.record.exists())
+
+    def test_exactly_one_new_disk(self):
+        for after, text in ((EMPTY, "0 new external physical disk(s)"),
+                            (listing(CARD_ENTRY, STICK_ENTRY),
+                             "2 new external physical disk(s) after the card went in (disk4, disk5)")):
             with self.subTest(text=text):
-                self.assert_refused(info, text)
+                code, result, _ = self.identify(after=self.write_plist("a.plist", after))
+                self.assert_refused(code, result, text)
+                self.assertFalse(self.record.exists())
+        self.assertEqual(self.calls(), [])
 
-    def test_an_external_ssd_is_refused(self):
-        self.assert_refused(USB_SSD, "not removable media")
-
-    def test_each_rule_alone_refuses(self):
+    def test_the_disk_rules_still_refuse(self):
         cases = [
+            (INTERNAL_SSD, "not removable media"),
+            (INTERNAL_SSD, "neither USB nor Secure Digital"),
+            (INTERNAL_SSD, "internal disk that isn't an SD slot"),
+            (USB_SSD, "not removable media"),
             (dict(USB_READER, WholeDisk=False), "not a whole disk"),
-            (dict(USB_READER, RemovableMedia=False, Removable=False), "not removable media"),
             (dict(USB_READER, Ejectable=False), "not ejectable"),
             (dict(USB_READER, BusProtocol="Thunderbolt"), "neither USB nor Secure Digital"),
             (dict(USB_READER, Internal=True), "internal disk that isn't an SD slot"),
-            (dict(USB_READER, TotalSize=0), "not that of an SD card"),
+            (dict(USB_READER, TotalSize=0, Size=0), "not that of an SD card"),
             (dict(USB_READER, TotalSize=2 * 1024**4 + 1), "not that of an SD card"),
             (dict(USB_READER, DeviceIdentifier="disk5"), "describes 'disk5'"),
         ]
         for info, text in cases:
             with self.subTest(text=text):
-                self.assert_refused(info, text)
+                self.set_plist("FAKE_INFO", info)
+                code, result, _ = self.identify()
+                self.assert_refused(code, result, text)
+                self.assertFalse(self.record.exists())
 
     def test_two_tib_exactly_is_allowed(self):
-        code, _, _ = run("/dev/disk4", dict(USB_READER, TotalSize=2 * 1024**4))
+        self.set_plist("FAKE_INFO", dict(USB_READER, TotalSize=2 * 1024**4))
+        code, _, _ = self.identify()
         self.assertEqual(code, 0)
 
     def test_the_startup_disk_is_refused(self):
-        startup = {"DeviceIdentifier": "disk4s1", "ParentWholeDisk": "disk4", "APFSPhysicalStores": []}
-        self.assert_refused(USB_READER, "startup disk", root=startup)
-        store = dict(ROOT, APFSPhysicalStores=[{"APFSPhysicalStore": "disk4s2"}])
-        self.assert_refused(USB_READER, "startup disk", root=store)
+        self.set_plist("FAKE_ROOT", {"DeviceIdentifier": "disk4s1", "ParentWholeDisk": "disk4",
+                                     "APFSPhysicalStores": []})
+        code, result, _ = self.identify()
+        self.assert_refused(code, result, "startup disk")
+        self.set_plist("FAKE_ROOT", dict(ROOT, APFSPhysicalStores=[{"APFSPhysicalStore": "disk4s2"}]))
+        code, result, _ = self.identify()
+        self.assert_refused(code, result, "startup disk")
 
-    def test_only_whole_disk_nodes_are_accepted(self):
+    def test_an_existing_record_is_never_replaced(self):
+        self.record.write_text("{}")
+        code, result, err = self.identify()
+        self.assertEqual(code, 2)
+        self.assertIsNone(result)
+        self.assertIn("never replaced", err)
+        self.assertEqual(self.record.read_text(), "{}")
+        self.assertEqual(self.calls(), [])
+
+    def test_a_symlinked_record_is_never_followed(self):
+        # Follow-up review, F5: refused before diskutil runs; nothing is written through the link.
+        target = self.dir / "elsewhere.json"
+        self.record.symlink_to(target)
+        code, result, err = self.identify()
+        self.assertEqual(code, 2)
+        self.assertIsNone(result)
+        self.assertIn("never replaced", err)
+        self.assertFalse(target.exists())
+        self.assertEqual(self.calls(), [])
+
+    def test_a_record_that_appears_during_the_reads_is_never_replaced(self):
+        # A clean usage refusal, not a traceback after diskutil ran.
+        self.env["FAKE_CREATE"] = str(self.record)
+        code, result, err = self.identify()
+        self.assertEqual(code, 2, err)
+        self.assertIsNone(result)
+        self.assertIn("never replaced", err)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(self.record.read_text(), "{}")
+
+    def test_bad_listings_are_usage_errors(self):
+        bad = self.dir / "bad.plist"
+        for content in (b"", b"not a plist", plistlib.dumps(USB_READER), plistlib.dumps([]),
+                        plistlib.dumps({"AllDisksAndPartitions": [{"DeviceIdentifier": "disk4s1"}]}),
+                        plistlib.dumps({"AllDisksAndPartitions": [CARD_ENTRY, CARD_ENTRY]})):
+            for option in ("before", "after"):
+                with self.subTest(content=content[:30], option=option):
+                    bad.write_bytes(content)
+                    code, result, _ = self.identify(**{option: bad})
+                    self.assertEqual(code, 2)
+                    self.assertIsNone(result)
+        code, _, _ = self.identify(before=self.dir / "missing.plist")
+        self.assertEqual(code, 2)
+        self.assertEqual(self.calls(), [])
+        self.assertFalse(self.record.exists())
+
+    def test_diskutil_failure_records_nothing(self):
+        self.env["FAKE_FAIL"] = "info"
+        code, result, _ = self.identify()
+        self.assertEqual(code, 5)
+        self.assertIsNone(result)
+        self.assertFalse(self.record.exists())
+
+    def test_diskutil_missing(self):
+        self.env["PATH"] = str(self.dir / "empty")
+        code, result, err = self.identify()
+        self.assertEqual(code, 3)
+        self.assertIsNone(result)
+        self.assertIn("diskutil not found", err)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(self.calls(), [])
+
+
+class CheckTest(CardTest):
+    def setUp(self):
+        super().setUp()
+        code, _, err = self.identify()
+        self.assertEqual(code, 0, err)
+        self.log.unlink()
+
+    def test_the_identified_card_passes(self):
+        code, result, err = self.check()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["command"], "check")
+        self.assertEqual(self.calls(), [["list", "-plist", "external", "physical"], ["info", "-plist", "/dev/disk4"],
+                                        ["info", "-plist", "/"]])
+
+    def test_a_change_of_mount_point_is_not_a_difference(self):
+        unmounted = dict(CARD_PARTITION)
+        del unmounted["MountPoint"]
+        self.set_plist("FAKE_LIST", listing(dict(CARD_ENTRY, Partitions=[unmounted])))
+        code, _, err = self.check()
+        self.assertEqual(code, 0, err)
+
+    def test_another_disk_named_by_hand_is_refused(self):
+        # Review 4, R5: the unchanged script passed any removable USB disk DISK named.
+        code, result, _ = self.check("/dev/disk5")
+        self.assert_refused(code, result, "not the recorded disk /dev/disk4")
+        self.assertEqual(self.calls(), [])
+
+    def test_another_external_disk_attached_since_is_refused(self):
+        self.set_plist("FAKE_LIST", listing(CARD_ENTRY, STICK_ENTRY))
+        code, result, _ = self.check()
+        self.assert_refused(code, result, "external physical disks now: disk4, disk5")
+
+    def test_the_card_gone_is_refused(self):
+        self.set_plist("FAKE_LIST", EMPTY)
+        code, result, _ = self.check()
+        self.assert_refused(code, result, "external physical disks now: none")
+
+    def test_every_recorded_property_counts(self):
+        info_changes = {
+            "MediaName": "USB Flash Disk", "TotalSize": 32_015_679_488, "Size": 1, "BusProtocol": "Secure Digital",
+            "IORegistryEntryName": "Mass Storage Device Media", "DeviceTreePath": "IODeviceTree:/somewhere",
+            "MediaType": "Other", "DeviceBlockSize": 4096, "Content": "GUID_partition_scheme", "Internal": True,
+            "DeviceNode": "/dev/disk4x",
+        }
+        for key, value in info_changes.items():
+            with self.subTest(key=key):
+                self.set_plist("FAKE_INFO", dict(USB_READER, **{key: value}))
+                code, result, _ = self.check()
+                self.assert_refused(code, result, f"info {key} was")
+        self.set_plist("FAKE_INFO", USB_READER)
+        part_changes = {"VolumeUUID": "11111111-2222-3333-4444-555555555555", "DiskUUID": "x", "Size": 1,
+                        "VolumeName": "TANDEM", "Content": "Windows_NTFS", "DeviceIdentifier": "disk4s2"}
+        for key, value in part_changes.items():
+            with self.subTest(partition_key=key):
+                changed = dict(CARD_PARTITION, **{key: value})
+                self.set_plist("FAKE_LIST", listing(dict(CARD_ENTRY, Partitions=[changed])))
+                code, result, _ = self.check()
+                self.assert_refused(code, result, "listing Partitions was")
+        for name, entry in (("no partition", dict(CARD_ENTRY, Partitions=[])),
+                            ("whole size", dict(CARD_ENTRY, Size=1)),
+                            ("scheme", dict(CARD_ENTRY, Content="GUID_partition_scheme"))):
+            with self.subTest(entry=name):
+                self.set_plist("FAKE_LIST", listing(entry))
+                code, result, _ = self.check()
+                self.assert_refused(code, result, "listing ")
+
+    def test_the_disk_rules_still_refuse(self):
+        # The recorded identifier now naming the Mac's own disk: refused for that too, not only as a difference.
+        self.set_plist("FAKE_INFO", INTERNAL_SSD)
+        code, result, _ = self.check()
+        self.assert_refused(code, result, "not removable media")
+        self.set_plist("FAKE_INFO", USB_READER)
+        self.set_plist("FAKE_ROOT", {"DeviceIdentifier": "disk4s1", "ParentWholeDisk": "disk4"})
+        code, result, _ = self.check()
+        self.assert_refused(code, result, "startup disk")
+
+    def test_bad_disk_arguments_are_usage_errors(self):
         for disk in ("/dev/disk4s1", "disk4", "/dev/rdisk4", "/dev/diskN", ""):
             with self.subTest(disk=disk):
-                code, result, _ = run(disk, USB_READER)
+                code, result, _ = self.check(disk)
                 self.assertEqual(code, 2)
                 self.assertIsNone(result)
+        self.assertEqual(self.calls(), [])
+
+    def test_bad_records_are_usage_errors(self):
+        good = json.loads(self.record.read_text())
+        bad = self.dir / "bad.json"
+        variants = ["", "[]", json.dumps(dict(good, ok=False)), json.dumps(dict(good, command="check")),
+                    json.dumps(dict(good, version=2)), json.dumps(dict(good, disk="/dev/disk4s1")),
+                    json.dumps(dict(good, info={})), json.dumps({k: v for k, v in good.items() if k != "list"}),
+                    json.dumps(dict(good, list={"DeviceIdentifier": "disk4"}))]
+        for content in variants:
+            with self.subTest(content=content[:40]):
+                bad.write_text(content)
+                code, result, _ = self.check(target=bad)
+                self.assertEqual(code, 2)
+                self.assertIsNone(result)
+        self.assertEqual(self.calls(), [])
+
+    def test_diskutil_failures(self):
+        for verb in ("list", "info"):
+            with self.subTest(verb=verb):
+                self.env["FAKE_FAIL"] = verb
+                code, result, _ = self.check()
+                self.assertEqual(code, 5)
+                self.assertIsNone(result)
+        del self.env["FAKE_FAIL"]
+        self.set_plist("FAKE_LIST", {"nothing": True})
+        code, _, _ = self.check()
+        self.assertEqual(code, 5)
 
 
 if __name__ == "__main__":

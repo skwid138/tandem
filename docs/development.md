@@ -19,7 +19,7 @@ These are the exact names GitHub shows, for use as required status checks:
 | `build and test (Linux, GCC)` | `ci.yml` `desktop` | CMake build of everything with GCC 15 on Ubuntu 26.04 and SDL2 2.32 from apt; all CTest tests, including the walkthroughs, the simulator under SDL's dummy video driver, the font table check and the content validation of the reference adventures (`content/example`, `content/lighthouse`) |
 | `build and test (macOS, Apple clang)` | `ci.yml` `desktop` | the same on macOS 26 with Apple clang and Homebrew's `sdl2-compat` |
 | `sanitizers (Linux, Clang, ASan and UBSan)` | `ci.yml` `sanitizers` | engine, host and headless runner tests built with AddressSanitizer (leak detection on) and UndefinedBehaviorSanitizer, every finding fatal; Clang 21, the image's default `clang++` |
-| `firmware host tests (Linux, GCC)` | `ci.yml` `firmware-host` | `firmware/cardputer/host-tests` (CTest), and every `firmware/cardputer/scripts/test_*.py`: the image check, the wrong-device gate that runs before flash writes (against a fake esptool) and the status summary. Each must end in a plain `OK`; a skip, an expected failure or no tests fails the job |
+| `firmware host tests (Linux, GCC)` | `ci.yml` `firmware-host` | `firmware/cardputer/host-tests` (CTest), and every `firmware/cardputer/scripts/test_*.py`: the image check, the wrong-device gate that runs before flash writes (against a fake esptool), the SD card check (against a fake `diskutil`), the card manifest and the status summary. Each must end in a plain `OK`; a skip, an expected failure or no tests fails the job |
 | `content validator (Python 3.12)` | `ci.yml` `validator` | in `tools/validate`: `uv sync --locked`, ruff, ruff format, mypy, pytest, and the validator on `content/example` |
 | `content validator (Python 3.13)` | `ci.yml` `validator` | the same on 3.13 |
 | `content validator (Python 3.14)` | `ci.yml` `validator` | the same on 3.14 |
@@ -78,6 +78,8 @@ cmake --build build-fw-tests -j
 ctest --test-dir build-fw-tests --output-on-failure
 python3 -I firmware/cardputer/scripts/test_image_check.py
 python3 -I firmware/cardputer/scripts/test_device_gate.py
+python3 -I firmware/cardputer/scripts/test_card_check.py
+python3 -I firmware/cardputer/scripts/test_card_manifest.py
 python3 -I firmware/cardputer/scripts/test_status_summary.py
 ```
 

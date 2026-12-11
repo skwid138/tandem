@@ -5,7 +5,7 @@ Standalone firmware that runs the tandem-adventure engine on the M5Stack Cardput
 | State | |
 |---|---|
 | Implemented | yes, with the real engine (it compiles for the device since `6f7c4bc`, which renamed the engine helper `quoted()`; see the research doc) |
-| Automatically validated | builds, host tests, image check, reproducible builds; the hardware-session tools against a fake esptool and synthetic logs |
+| Automatically validated | builds, host tests, image check, reproducible builds; the hardware-session tools against a fake esptool, a fake `diskutil`, scratch card folders and synthetic logs |
 | Hardware-validated | **no**: see [docs/hardware-validation-plan.md](../../docs/hardware-validation-plan.md) |
 
 Building never touches a device. Uploading, monitoring or anything else that opens a serial port needs the owner's approval each time.
@@ -28,7 +28,9 @@ src/diag.*            diagnostics build only (SD self-test, key display)
 src/version.hpp       firmware version string
 scripts/              build hooks: reproducibility, version, image check and audit;
                       for hardware sessions: device_gate.py (wrong-device gate),
-                      card_check.py (SD card before an erase) and
+                      card_check.py (binds the SD erase to the card the
+                      owner inserted), card_manifest.py (SHA-256 manifest
+                      of the card: what the device changed) and
                       status_summary.py (summarises the status lines)
 host-tests/           doctest tests for the pure C++ parts
 ```
@@ -110,12 +112,13 @@ cmake --build build-fw-tests -j
 ctest --test-dir build-fw-tests --output-on-failure
 ```
 
-Tests of the image check, the wrong-device gate (against a fake esptool), the SD card check (synthetic `diskutil` output) and the status-line summary:
+Tests of the image check, the wrong-device gate (against a fake esptool), the SD card check (against a fake `diskutil`; the tests never reach the real one), the card manifest (scratch folders) and the status-line summary:
 
 ```sh
 python3 -I firmware/cardputer/scripts/test_image_check.py
 python3 -I firmware/cardputer/scripts/test_device_gate.py
 python3 -I firmware/cardputer/scripts/test_card_check.py
+python3 -I firmware/cardputer/scripts/test_card_manifest.py
 python3 -I firmware/cardputer/scripts/test_status_summary.py
 ```
 
@@ -176,7 +179,7 @@ Keys, always all of them and in this order. Every value is a decimal integer exc
 | `boot` | eight hex digits drawn at boot (`esp_random`), the same on every line of one run: a new value is a new boot, and an `ask`'s replay keeps the old one |
 | `reset` | why the chip last reset (`esp_reset_reason`): `poweron`, `usb`, `sw`, `ext`, `deepsleep`, `jtag`, `sdio`, or a problem: `panic`, `int_wdt`, `task_wdt`, `wdt`, `brownout`, `cpu_lockup`, `pwr_glitch`, `efuse`, `unknown` |
 
-What the figures mean and how to read them on a device: [docs/hardware-session-1.md](../../docs/hardware-session-1.md#reading-the-status-lines). `scripts/status_summary.py LOG...` summarises a session's logs as JSON (boot and start figures, extremes during play, restarts) and exits 1 if it finds a problem: a restart (a boot line an `ask` didn't replay, or a `[tandem] last reset: …` line), refused writes, less than 1 KB of stack left, a `.dirty` or mixed build, or a status line it can't parse.
+What the figures mean and how to read them on a device: [docs/hardware-session-1.md](../../docs/hardware-session-1.md#reading-the-status-lines). `scripts/status_summary.py LOG...` summarises a session's logs as JSON (boot and start figures, extremes during play, restarts) and exits 1 if it finds a problem: a restart (a boot line an `ask` didn't replay, or a `[tandem] last reset: …` line), refused writes, less than 1 KB of stack left, a `.dirty` or mixed build, or a status line it can't parse. Its `evidence` lists what the logs hold; partial logs are not a problem. Lines with a boot id that repeat exactly (an ask's replay, a log read twice) count once. `--session 1` also gives a verdict on whether the logs are session 1's complete evidence: `complete` (exit 0), `problems` or `incomplete` (exit 1, with `session.missing` naming what isn't there: four boots with a reset reason, a boot line, a start, a slow line, 12 play lines from one boot with frames in that boot, no dropped lines). `session.boots` lists every boot with its reason from any line; in session 1 any reason but `poweron` or `usb` is a problem.
 
 The lines never slow the game: one is written only if the USB transmit buffer (2 KB) can take all of it at once, otherwise it is dropped and counted. Every other serial write is non-blocking too (`Serial.setTxTimeoutMs(0)`): what doesn't fit is dropped, including ESP-IDF's own log lines, which share the port and can split a status line (the summary counts unparsable lines). Arduino's `HWCDC::write()` would otherwise wait up to about 2 s per call once the buffer is full while USB is connected and nothing reads (Arduino-ESP32 3.3.12 `cores/esp32/HWCDC.cpp`: 20 retries of `tx_timeout_ms` = 100 ms) [V source]. Nothing allocates: a frame costs two pairs of `micros()` calls, and a line is formatted into a static buffer. The `ev=start` line replaces the earlier `game started:` report, and `ev=boot` the `boot:` report.
 
