@@ -101,7 +101,6 @@ enum class Mode { Error, Waiting, Playing, Diag };
 
 struct App {
   Mode mode = Mode::Error;
-  bool sdMounted = false;
   std::unique_ptr<tandem::Framebuffer> frame;
   std::unique_ptr<SdStorage> content;
   std::unique_ptr<SdStorage> saves;
@@ -169,14 +168,34 @@ bool isFile(const std::string& path) {
   return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
 }
 
-bool mountSd() {
-  if (app.sdMounted) {
-    return true;
+// The microSD card, through Arduino's SD library (one FatFs volume at /sd).
+// Every SdStorage holds this one object, so the content's and the saves'
+// refresh() remount the same card (tandem::Storage::refresh).
+class ArduinoSdCard final : public SdCard {
+ public:
+  bool mounted() const override { return mounted_; }
+
+  // A card pulled and put back leaves a stale mount, and SD.begin() returns
+  // at once while one exists (SD.cpp), so the old mount is ended first.
+  // SD.end() does nothing when no card is mounted. Mounting reads the boot
+  // sector and writes nothing.
+  bool remount() override {
+    SD.end();
+    mounted_ = false;
+    // The radio stays deselected before the shared lines are clocked again
+    // (setup() set it; nothing else drives G5).
+    digitalWrite(kLoraNss, HIGH);
+    // No format on failure: a card that won't mount is reported, never wiped
+    // (and f_mkfs is wrapped to refuse anyway, flash_guard.cpp).
+    mounted_ = SD.begin(kSdCs, SPI, kSdHz, kMountPoint, kSdMaxOpenFiles, false);
+    return mounted_;
   }
-  // No format on failure: a card that won't mount is reported, never wiped.
-  app.sdMounted = SD.begin(kSdCs, SPI, kSdHz, kMountPoint, kSdMaxOpenFiles, false);
-  return app.sdMounted;
-}
+
+ private:
+  bool mounted_ = false;
+};
+
+ArduinoSdCard sdCard;
 
 #if defined(TANDEM_DIAG)
 void showDiag(const std::string& last) {
@@ -210,7 +229,7 @@ void measureContentLoad() {
     app.diagReport += "no adventure: load not measured\n";
     return;
   }
-  SdStorage diagSaves(kMountPoint, kDiagSavesRoot);
+  SdStorage diagSaves(sdCard, kMountPoint, kDiagSavesRoot);
   std::vector<std::string> roles;
   std::string error;
   std::size_t before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
@@ -258,8 +277,8 @@ void drawTestPattern(tandem::Framebuffer& f) {
 // measurement, frame timing, then a screen that shows every KeyEvent. The
 // test pattern stays on screen until the first key.
 void startDiag() {
-  app.content = std::make_unique<SdStorage>(kMountPoint, kContentRoot);
-  SdStorage selfTest(kMountPoint, kDiagSavesRoot);
+  app.content = std::make_unique<SdStorage>(sdCard, kMountPoint, kContentRoot);
+  SdStorage selfTest(sdCard, kMountPoint, kDiagSavesRoot);
   app.diagReport = runSdSelfTest(selfTest);
   measureContentLoad();
   drawTestPattern(*app.frame);
@@ -282,12 +301,16 @@ void startDiag() {
 
 // Tries to get from "nothing" to "playing". Every failure ends on an error
 // screen that waits for a key, so a missing card or missing content can never
-// cause a reboot loop.
+// cause a reboot loop. These two adapter screens cover the time before a Game
+// exists; once it does, the engine's own error screen takes over, and Enter
+// there refreshes the storage (remounts the card) and tries again.
 void startGame() {
   app.mode = Mode::Error;
   app.game.reset();
 
-  if (!mountSd()) {
+  // Every attempt remounts: a card pulled and put back since the last one
+  // would otherwise still be read through the stale mount.
+  if (!sdCard.remount()) {
     showMessage("No SD card", {"Insert a FAT32 microSD card with", "/tandem/adventures/" TANDEM_ADVENTURE_DIR "/", "on it.", "",
                                "Press any key to try again."});
     Serial.println("[tandem] SD mount failed");
@@ -301,16 +324,14 @@ void startGame() {
       std::string(kMountPoint) + "/" + kContentRoot + "/" + kAdventureDir + "/adventure.toml";
   if (!isFile(adventureFile)) {
     // A pulled card also lands here: retrying remounts it.
-    SD.end();
-    app.sdMounted = false;
     showMessage("Adventure missing", {"Not found on the SD card:", "/tandem/adventures/" TANDEM_ADVENTURE_DIR "/",
                                       "adventure.toml", "", "Press any key to try again."});
     Serial.printf("[tandem] missing %s\n", adventureFile.c_str());
     return;
   }
 
-  app.content = std::make_unique<SdStorage>(kMountPoint, kContentRoot);
-  app.saves = std::make_unique<SdStorage>(kMountPoint, kSavesRoot);
+  app.content = std::make_unique<SdStorage>(sdCard, kMountPoint, kContentRoot);
+  app.saves = std::make_unique<SdStorage>(sdCard, kMountPoint, kSavesRoot);
 
   tandem::Game::Options options;
   options.adventureDir = kAdventureDir;

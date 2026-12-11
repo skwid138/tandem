@@ -57,9 +57,18 @@ std::optional<std::string> SdStorage::belowMount(const std::string& path) const 
   return rootRel_.empty() ? path : rootRel_ + "/" + path;
 }
 
+bool SdStorage::refresh() { return card_.remount(); }
+
 ReadResult SdStorage::read(const std::string& path, std::size_t maxBytes) {
   using Status = ReadResult::Status;
   ReadResult result;
+  // With nothing mounted at the mount point, ESP-IDF's VFS answers every open
+  // with ENOENT (vfs.c, esp_vfs_open), which would read as Missing. A save
+  // that can't be reached must be Failed, never "no save": the engine would
+  // start the role over and overwrite the slots once the card is back.
+  if (!card_.mounted()) {
+    return result;
+  }
   const auto rel = belowMount(path);
   const auto full = rel ? std::optional<std::string>(mount_ + "/" + *rel) : std::nullopt;
   if (!full) {
@@ -95,6 +104,9 @@ ReadResult SdStorage::read(const std::string& path, std::size_t maxBytes) {
 }
 
 bool SdStorage::write(const std::string& path, const std::string& data) {
+  if (!card_.mounted()) {
+    return false;  // nothing to write to; see read()
+  }
   const auto rel = belowMount(path);
   if (!rel) {
     return false;

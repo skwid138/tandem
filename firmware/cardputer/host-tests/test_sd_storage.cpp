@@ -14,10 +14,32 @@
 
 #include "sd_storage.hpp"
 
+using tandem::cardputer::SdCard;
 using tandem::cardputer::SdStorage;
 using Status = tandem::ReadResult::Status;
 
 namespace {
+
+// The card both storages share. mounted() is what SdStorage checks before any
+// file access; remount() is what refresh() asks for.
+struct FakeCard final : SdCard {
+  bool isMounted = true;
+  bool remountWorks = true;
+  int remounts = 0;
+  bool mounted() const override { return isMounted; }
+  bool remount() override {
+    ++remounts;
+    isMounted = remountWorks;
+    return isMounted;
+  }
+};
+
+// For the tests that aren't about the card.
+FakeCard& mountedCard() {
+  static FakeCard card;
+  card = FakeCard();
+  return card;
+}
 
 struct TempDir {
   std::string path;
@@ -42,7 +64,7 @@ void putFile(const std::string& path, const std::string& data) {
 
 TEST_CASE("write creates parent directories and read returns the bytes") {
   TempDir tmp;
-  SdStorage s(tmp.path, "");
+  SdStorage s(mountedCard(), tmp.path, "");
   REQUIRE(s.write("example/slot0/archivist.sav", std::string("abc\0def", 7)));
   const auto r = s.read("example/slot0/archivist.sav", 100);
   CHECK(r.status == Status::Ok);
@@ -58,20 +80,20 @@ TEST_CASE("write creates the root and every directory below the mount point") {
   TempDir tmp;
   REQUIRE(::mkdir((tmp.path + "/tandem").c_str(), 0755) == 0);
   REQUIRE(::mkdir((tmp.path + "/tandem/adventures").c_str(), 0755) == 0);
-  SdStorage saves(tmp.path, "tandem/saves");
+  SdStorage saves(mountedCard(), tmp.path, "tandem/saves");
   REQUIRE(saves.write("example/slot0/archivist.sav", "x"));
   CHECK(saves.read("example/slot0/archivist.sav", 10).data == "x");
   struct stat st {};
   CHECK(::stat((tmp.path + "/tandem/saves/example/slot0/archivist.sav").c_str(), &st) == 0);
 
-  SdStorage diag(tmp.path, "tandem/saves/_diag");
+  SdStorage diag(mountedCard(), tmp.path, "tandem/saves/_diag");
   CHECK(diag.write("slot1/selftest.sav", "y"));
   CHECK(diag.read("slot1/selftest.sav", 10).data == "y");
 }
 
 TEST_CASE("an empty card gets the whole tree on the first write") {
   TempDir tmp;
-  SdStorage saves(tmp.path, "tandem/saves");
+  SdStorage saves(mountedCard(), tmp.path, "tandem/saves");
   CHECK(saves.read("example/slot0/archivist.sav", 10).status == Status::Missing);
   REQUIRE(saves.write("example/slot0/archivist.sav", "z"));
   CHECK(saves.read("example/slot0/archivist.sav", 10).data == "z");
@@ -80,7 +102,7 @@ TEST_CASE("an empty card gets the whole tree on the first write") {
 TEST_CASE("a root that would leave the mount point is refused") {
   TempDir tmp;
   for (const char* bad : {"../x", "/abs", "a/../b", "a\\b"}) {
-    SdStorage s(tmp.path, bad);
+    SdStorage s(mountedCard(), tmp.path, bad);
     CHECK(s.read("f", 10).status == Status::Failed);
     CHECK_FALSE(s.write("f", "x"));
   }
@@ -88,7 +110,7 @@ TEST_CASE("a root that would leave the mount point is refused") {
 
 TEST_CASE("write replaces a longer file completely") {
   TempDir tmp;
-  SdStorage s(tmp.path, "");
+  SdStorage s(mountedCard(), tmp.path, "");
   REQUIRE(s.write("a.sav", std::string(5000, 'x')));
   REQUIRE(s.write("a.sav", "short"));
   CHECK(s.read("a.sav", 10000).data == "short");
@@ -96,7 +118,7 @@ TEST_CASE("write replaces a longer file completely") {
 
 TEST_CASE("an empty file reads as Ok and empty") {
   TempDir tmp;
-  SdStorage s(tmp.path, "");
+  SdStorage s(mountedCard(), tmp.path, "");
   REQUIRE(s.write("empty", ""));
   const auto r = s.read("empty", 10);
   CHECK(r.status == Status::Ok);
@@ -105,7 +127,7 @@ TEST_CASE("an empty file reads as Ok and empty") {
 
 TEST_CASE("a missing file is Missing, not Failed") {
   TempDir tmp;
-  SdStorage s(tmp.path, "");
+  SdStorage s(mountedCard(), tmp.path, "");
   CHECK(s.read("nope.toml", 10).status == Status::Missing);
   CHECK(s.read("no/such/dir/x.toml", 10).status == Status::Missing);
 }
@@ -115,7 +137,7 @@ TEST_CASE("a file that can't be opened is Failed, not Missing") {
     return;  // root ignores permissions
   }
   TempDir tmp;
-  SdStorage s(tmp.path, "");
+  SdStorage s(mountedCard(), tmp.path, "");
   putFile(tmp.path + "/locked.toml", "x");
   REQUIRE(::chmod((tmp.path + "/locked.toml").c_str(), 0) == 0);
   CHECK(s.read("locked.toml", 100).status == Status::Failed);
@@ -124,7 +146,7 @@ TEST_CASE("a file that can't be opened is Failed, not Missing") {
 
 TEST_CASE("a file over the limit is TooLarge and nothing is returned") {
   TempDir tmp;
-  SdStorage s(tmp.path, "");
+  SdStorage s(mountedCard(), tmp.path, "");
   putFile(tmp.path + "/big.toml", std::string(101, 'x'));
   const auto r = s.read("big.toml", 100);
   CHECK(r.status == Status::TooLarge);
@@ -134,7 +156,7 @@ TEST_CASE("a file over the limit is TooLarge and nothing is returned") {
 
 TEST_CASE("the adapter's own ceiling applies whatever the caller asks") {
   TempDir tmp;
-  SdStorage s(tmp.path, "");
+  SdStorage s(mountedCard(), tmp.path, "");
   putFile(tmp.path + "/huge.toml", std::string(SdStorage::kMaxFileBytes + 1, 'x'));
   CHECK(s.read("huge.toml", SdStorage::kMaxFileBytes * 2).status == Status::TooLarge);
   CHECK(s.read("huge.toml", static_cast<std::size_t>(-1)).status == Status::TooLarge);
@@ -142,7 +164,7 @@ TEST_CASE("the adapter's own ceiling applies whatever the caller asks") {
 
 TEST_CASE("a directory is not a file") {
   TempDir tmp;
-  SdStorage s(tmp.path, "");
+  SdStorage s(mountedCard(), tmp.path, "");
   REQUIRE(::mkdir((tmp.path + "/dir").c_str(), 0755) == 0);
   CHECK(s.read("dir", 100).status == Status::Failed);
   CHECK_FALSE(s.write("dir", "x"));
@@ -150,7 +172,7 @@ TEST_CASE("a directory is not a file") {
 
 TEST_CASE("paths outside the root are refused for reads and writes") {
   TempDir tmp;
-  SdStorage s(tmp.path, "root");
+  SdStorage s(mountedCard(), tmp.path, "root");
   REQUIRE(::mkdir((tmp.path + "/root").c_str(), 0755) == 0);
   putFile(tmp.path + "/secret", "s");
   CHECK(s.read("../secret", 100).status == Status::Failed);
@@ -162,7 +184,7 @@ TEST_CASE("paths outside the root are refused for reads and writes") {
 
 TEST_CASE("write fails when a parent is a file") {
   TempDir tmp;
-  SdStorage s(tmp.path, "");
+  SdStorage s(mountedCard(), tmp.path, "");
   putFile(tmp.path + "/saves", "not a directory");
   CHECK_FALSE(s.write("saves/example/a.sav", "x"));
 }
@@ -172,7 +194,7 @@ TEST_CASE("write fails when the directory is read-only") {
     return;  // root ignores permissions
   }
   TempDir tmp;
-  SdStorage s(tmp.path, "");
+  SdStorage s(mountedCard(), tmp.path, "");
   REQUIRE(::mkdir((tmp.path + "/ro").c_str(), 0555) == 0);
   CHECK_FALSE(s.write("ro/a.sav", "x"));
   (void)::chmod((tmp.path + "/ro").c_str(), 0755);
@@ -256,7 +278,7 @@ const tandem::cardputer::FileIo& io() {
 TEST_CASE("short writes are completed") {
   TempDir tmp;
   faults::reset();
-  SdStorage s(tmp.path, "", faults::io());
+  SdStorage s(mountedCard(), tmp.path, "", faults::io());
   faults::maxPerCall = 100;
   REQUIRE(s.write("a.sav", std::string(3000, 'q')));
   CHECK(faults::written == 3000);
@@ -266,7 +288,7 @@ TEST_CASE("short writes are completed") {
 
 TEST_CASE("a failed write is reported, also after a partial one") {
   TempDir tmp;
-  SdStorage s(tmp.path, "", faults::io());
+  SdStorage s(mountedCard(), tmp.path, "", faults::io());
   for (int after : {0, 1, 100}) {
     faults::reset();
     faults::failAfterBytes = after;
@@ -282,7 +304,7 @@ TEST_CASE("a failed fsync is reported") {
   TempDir tmp;
   faults::reset();
   faults::fsyncFails = true;
-  SdStorage s(tmp.path, "", faults::io());
+  SdStorage s(mountedCard(), tmp.path, "", faults::io());
   CHECK_FALSE(s.write("a.sav", "data"));
   faults::reset();
 }
@@ -291,7 +313,7 @@ TEST_CASE("a failed close is reported") {
   TempDir tmp;
   faults::reset();
   faults::closeFails = true;
-  SdStorage s(tmp.path, "", faults::io());
+  SdStorage s(mountedCard(), tmp.path, "", faults::io());
   CHECK_FALSE(s.write("a.sav", "data"));
   faults::reset();
 }
@@ -299,7 +321,7 @@ TEST_CASE("a failed close is reported") {
 TEST_CASE("a failed or short read is Failed and returns no data") {
   TempDir tmp;
   faults::reset();
-  SdStorage s(tmp.path, "", faults::io());
+  SdStorage s(mountedCard(), tmp.path, "", faults::io());
   REQUIRE(s.write("a.toml", "some content"));
   faults::readFails = true;
   auto r = s.read("a.toml", 100);
@@ -311,4 +333,120 @@ TEST_CASE("a failed or short read is Failed and returns no data") {
   CHECK(r.status == Status::Failed);
   CHECK(r.data.empty());
   faults::reset();
+}
+
+// ---- the shared card: refresh() and an unmounted card ----------------------
+//
+// The engine calls refresh() on the content storage and then on the saves
+// storage when the player presses Enter on its error screen, and on the saves
+// storage once before the next save after a failed one (tandem/storage.hpp).
+
+namespace calls {
+
+// Every FileIo call SdStorage makes, counted, then done for real.
+int count = 0;
+int openRead(const char* p) { ++count; return tandem::cardputer::posixFileIo().openRead(p); }
+int openWrite(const char* p) { ++count; return tandem::cardputer::posixFileIo().openWrite(p); }
+ssize_t read(int fd, void* b, size_t n) { ++count; return ::read(fd, b, n); }
+ssize_t write(int fd, const void* b, size_t n) { ++count; return ::write(fd, b, n); }
+int fsync(int fd) { ++count; return ::fsync(fd); }
+int close(int fd) { ++count; return ::close(fd); }
+int fstat(int fd, struct stat* st) { ++count; return ::fstat(fd, st); }
+int mkdir(const char* p, mode_t m) { ++count; return ::mkdir(p, m); }
+
+const tandem::cardputer::FileIo& io() {
+  static const tandem::cardputer::FileIo f{openRead, openWrite, read, write, fsync, close, fstat, mkdir};
+  return f;
+}
+
+// openRead() fails with this errno, without touching the file system.
+int openErrno = 0;
+int failOpen(const char*) {
+  errno = openErrno;
+  return -1;
+}
+const tandem::cardputer::FileIo& failingOpen() {
+  static tandem::cardputer::FileIo f = [] {
+    tandem::cardputer::FileIo copy = tandem::cardputer::posixFileIo();
+    copy.openRead = failOpen;
+    return copy;
+  }();
+  return f;
+}
+
+}  // namespace calls
+
+TEST_CASE("refresh remounts the card and says whether it is back") {
+  TempDir tmp;
+  FakeCard card;
+  SdStorage s(card, tmp.path, "tandem/saves");
+  CHECK(s.refresh());
+  CHECK(card.remounts == 1);
+  card.remountWorks = false;
+  CHECK_FALSE(s.refresh());
+  CHECK(card.remounts == 2);
+}
+
+TEST_CASE("content and saves share one card") {
+  TempDir tmp;
+  FakeCard card;
+  SdStorage content(card, tmp.path, "tandem/adventures");
+  SdStorage saves(card, tmp.path, "tandem/saves");
+  std::filesystem::create_directories(tmp.path + "/tandem/adventures");
+  putFile(tmp.path + "/tandem/adventures/a.toml", "a");
+  card.remountWorks = false;
+  CHECK_FALSE(saves.refresh());  // a failed remount through the saves...
+  CHECK(content.read("a.toml", 10).status == Status::Failed);  // ...is seen by the content
+  card.remountWorks = true;
+  CHECK(content.refresh());
+  CHECK(card.remounts == 2);
+  CHECK(content.read("a.toml", 10).ok());
+}
+
+TEST_CASE("refresh never touches a file, whether the card comes back or not") {
+  TempDir tmp;
+  FakeCard card;
+  SdStorage s(card, tmp.path, "tandem/saves", calls::io());
+  calls::count = 0;
+  CHECK(s.refresh());
+  card.remountWorks = false;
+  CHECK_FALSE(s.refresh());
+  CHECK(calls::count == 0);
+  CHECK(std::filesystem::is_empty(tmp.path));
+}
+
+TEST_CASE("while the card isn't mounted, reads are Failed, never Missing, and writes do nothing") {
+  // With nothing mounted at /sd, ESP-IDF's VFS answers every open with ENOENT
+  // (vfs.c, esp_vfs_open), which would read as Missing: a save that can't be
+  // reached must never look like no save at all.
+  TempDir tmp;
+  FakeCard card;
+  SdStorage s(card, tmp.path, "", calls::io());
+  putFile(tmp.path + "/there.sav", "data");
+  card.isMounted = false;
+  calls::count = 0;
+  CHECK(s.read("there.sav", 100).status == Status::Failed);
+  CHECK(s.read("nowhere.sav", 100).status == Status::Failed);
+  CHECK_FALSE(s.write("new/slot0/a.sav", "x"));
+  CHECK_FALSE(s.write("there.sav", "overwritten"));
+  CHECK(calls::count == 0);
+  CHECK_FALSE(std::filesystem::exists(tmp.path + "/new"));
+  card.isMounted = true;
+  const auto back = s.read("there.sav", 100);
+  REQUIRE(back.ok());
+  CHECK(back.data == "data");
+}
+
+TEST_CASE("only ENOENT is Missing; every other open error is Failed") {
+  TempDir tmp;
+  SdStorage s(mountedCard(), tmp.path, "", calls::failingOpen());
+  calls::openErrno = ENOENT;
+  CHECK(s.read("a.sav", 10).status == Status::Missing);
+  // What a stale or pulled card can give back through FatFs (vfs_fat.c maps
+  // FR_DISK_ERR to EIO, FR_NOT_READY to ENODEV), and a few more.
+  for (const int e : {EIO, ENODEV, ENXIO, EACCES, EBADF, EINVAL, ENOTDIR, EBUSY, 0}) {
+    CAPTURE(e);
+    calls::openErrno = e;
+    CHECK(s.read("a.sav", 10).status == Status::Failed);
+  }
 }

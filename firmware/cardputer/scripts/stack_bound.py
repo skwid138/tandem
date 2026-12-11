@@ -15,8 +15,9 @@ Method:
   windowed ABI includes the register-spill areas. Direct calls are
   call0/4/8/12 to a function's first address.
 - Indirect calls (callx) are resolved only by the EDGES table below: the
-  engine's Storage calls, SdStorage's FileIo pointers, newlib syscalls to
-  the FAT VFS, and FatFs disk I/O to Arduino's SD driver.
+  engine's Storage calls (including refresh, which remounts the card through
+  SdCard), SdStorage's FileIo pointers, newlib syscalls to the FAT VFS, and
+  FatFs disk I/O to Arduino's SD driver.
 - objdump leaves some precompiled ESP-IDF functions undecoded (shown as data
   words). OVERRIDES gives those on the load path their frame (from objdump of
   the library objects) and their callees.
@@ -46,6 +47,10 @@ EDGES = [
     ("tandem::cardputer::Keyboard::poll(", "(anonymous namespace)::handle("),
     ("ENGINE", "tandem::cardputer::SdStorage::read("),
     ("ENGINE", "tandem::cardputer::SdStorage::write("),
+    # Storage::refresh (Enter on the engine's error screen, the next save
+    # after a failed one) remounts the card through the shared SdCard.
+    ("ENGINE", "tandem::cardputer::SdStorage::refresh("),
+    ("tandem::cardputer::SdStorage::refresh(", "(anonymous namespace)::ArduinoSdCard::remount("),
     ("tandem::cardputer::SdStorage::read(", "tandem::cardputer::(anonymous namespace)::openRead("),
     ("tandem::cardputer::SdStorage::read(", "read"),
     ("tandem::cardputer::SdStorage::read(", "fstat"),
