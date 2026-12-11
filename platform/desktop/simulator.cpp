@@ -115,7 +115,9 @@ bool Simulator::initialise(std::string& error, int& exitCode) {
     view.content = std::make_unique<host::HostStorage>(options_.contentRoot);
     view.saves = std::make_unique<host::HostStorage>(savesRootFor(options_, i));
     view.frame = std::make_unique<Framebuffer>();
-    view.game = std::make_unique<Game>(*view.content, *view.saves, Game::Options{options_.adventure, view.fixedRole});
+    view.game = std::make_unique<Game>(
+        *view.content, *view.saves,
+        Game::Options{options_.library ? std::string() : options_.adventure, view.fixedRole, options_.library});
     // RGB565 in host byte order is exactly the engine's framebuffer format,
     // so frames upload without conversion.
     view.texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, kScreenWidth,
@@ -134,7 +136,10 @@ bool Simulator::initialise(std::string& error, int& exitCode) {
   lastTicks_ = SDL_GetTicks64();
   updateTitle();
   for (std::size_t i = 0; i < views_.size(); ++i) {
-    logLine(views_[i].player + ": " + (views_[i].fixedRole.empty() ? "role selection" : views_[i].fixedRole) +
+    const std::string start = options_.library               ? "library"
+                              : views_[i].fixedRole.empty() ? "role selection"
+                                                            : views_[i].fixedRole;
+    logLine(views_[i].player + ": " + start +
             ", saves in " + savesRootFor(options_, i).string());
   }
   exitCode = 0;

@@ -76,6 +76,26 @@ The screen shows 39 characters per line, with 11 lines of text below the title b
 
 **On the Cardputer** (designed, not yet validated on the device [HW]): an error screen names the file and the problem. Switch nothing off: take the SD card out, fix the file on a computer, put the card back and press Enter. The game remounts the card and loads again. Saved progress is never changed by a failed load or a retry; if the save files themselves can't be read, the game waits on the error screen instead of starting the role over. If a save file stays unreadable, Escape on that screen offers Restart this role: after a confirmation it starts the role over and writes fresh saves. A card pulled mid-game makes saving fail ("Saving failed! Progress may be lost."); put it back, and the next action saves again.
 
+## Several adventures
+
+Each adventure is its own directory under the content folder, and each keeps its own saves:
+
+```sh
+build/platform/desktop/tandem-sim --library --content private/adventures --saves private/saves
+```
+
+- `--library` starts every view on a list of the adventures in `--content`, by directory name. Choose one with its number (or `;` `.` and Enter), then a role. Escape on the role selection goes back to the list, and the in-game menu (Escape on a scene) has **Choose another adventure**. Progress is kept: each adventure and each role resumes where it was.
+- Saves are kept under the adventure's `id`, not its directory. **Give every adventure its own `id`.** If two directories share one, the library shows both as unplayable ("same id as …") until one is changed, so their saves never mix. Changing an `id` starts that adventure's saves afresh, under the new id.
+- A directory whose `adventure.toml` doesn't load is listed as "(can't be loaded)". Choosing it shows the error; fix the file and press Enter.
+- Hidden directories (names starting with `.`) are ignored. More than 16 directories in the content folder is an error.
+
+**On the SD card** (the firmware doesn't offer the library yet; it still plays its one adventure):
+
+```text
+/tandem/adventures/<dir>/adventure.toml, <role>.toml, ...   one directory per adventure
+/tandem/saves/<id>/slot0/<role>.sav, slot1/<role>.sav       written by the game, per adventure id
+```
+
 ## 5. Lock in the solution
 
 Write `walkthrough.toml` with each role's steps (see the spec), then:
