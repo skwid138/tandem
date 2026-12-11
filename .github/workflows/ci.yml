@@ -153,12 +153,13 @@ jobs:
         run: cmake --build build-san --parallel 4
       - name: Test
         id: ctest
-        # The content validator is Python: excluded by name, so this job never
-        # depends on whether uv happens to be on the runner.
+        # The content validation tests (validate_*) run the Python validator:
+        # excluded by name, so this job never depends on whether uv happens to
+        # be on the runner.
         run: >-
           ctest --test-dir build-san --output-on-failure --no-tests=error
           --test-output-size-passed 1048576 --test-output-size-failed 1048576
-          --output-junit ctest-junit.xml --exclude-regex '^validate_example_content$'
+          --output-junit ctest-junit.xml --exclude-regex '^validate_'
       - name: Report the tests (fails on any skipped or missing test)
         if: ${{ !cancelled() && steps.ctest.outcome != 'skipped' }}
         run: >-
@@ -172,7 +173,7 @@ jobs:
           --require tandem_headless_walkthrough_lighthouse
           --require tandem_cues_writes_files
           --note "desktop simulator: not built (SDL leak noise); the 'build and test' jobs run it"
-          --note "validate_example_content: excluded (Python); the 'build and test' jobs run it"
+          --note "validate_*: the content validation tests are excluded (Python); the 'build and test' jobs run them"
 
   firmware-host:
     name: firmware host tests (Linux, GCC)

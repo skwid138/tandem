@@ -67,7 +67,7 @@ Apple clang supports ASan and UBSan too (leak detection is a Linux feature):
 ```sh
 cmake -S . -B build-san -DTANDEM_BUILD_SIMULATOR=OFF -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
 cmake --build build-san -j
-ctest --test-dir build-san --output-on-failure --exclude-regex '^validate_example_content$'
+ctest --test-dir build-san --output-on-failure --exclude-regex '^validate_'
 ```
 
 ### Firmware host tests
