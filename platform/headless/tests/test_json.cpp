@@ -41,6 +41,21 @@ TEST_CASE("strings escape quotes, backslashes and control characters") {
   CHECK(jsonQuote("/") == "\"/\"");
 }
 
+TEST_CASE("C1 controls, bidi formatting and line separators are escaped, so content can't steer a viewer") {
+  // The same set stderr escapes (host::isHiddenControl): invisible, yet able
+  // to move a terminal's cursor or reorder what a viewer shows. Escaped as
+  // \uXXXX, which is lossless: a JSON reader gets the same code points back.
+  // The expectations are ordinary strings with an escaped backslash: in a raw
+  // string a compiler may read \uXXXX as the character itself.
+  CHECK(jsonQuote("\xC2\x80 \xC2\x9B" "2J \xC2\x9F") == "\"\\u0080 \\u009b2J \\u009f\"");
+  CHECK(jsonQuote("a\xE2\x80\xAE" "b") == "\"a\\u202eb\"");  // right-to-left override
+  CHECK(jsonQuote("\xE2\x80\xAA\xE2\x81\xA6\xE2\x81\xA9") == "\"\\u202a\\u2066\\u2069\"");  // embedding, isolates
+  CHECK(jsonQuote("\xD8\x9C\xE2\x80\x8E\xE2\x80\x8F") == "\"\\u061c\\u200e\\u200f\"");  // bidi marks
+  CHECK(jsonQuote("\xE2\x80\xA8\xE2\x80\xA9") == "\"\\u2028\\u2029\"");  // line, paragraph separators
+  // Their neighbours are ordinary text.
+  CHECK(jsonQuote("\xC2\xA0\xE2\x80\x8D\xE2\x80\xAF") == "\"\xC2\xA0\xE2\x80\x8D\xE2\x80\xAF\"");
+}
+
 TEST_CASE("valid UTF-8 passes through and invalid bytes become U+FFFD") {
   CHECK(jsonQuote("caf\xC3\xA9 \xE2\x80\x94 \xF0\x9F\x8C\xB1") == "\"caf\xC3\xA9 \xE2\x80\x94 \xF0\x9F\x8C\xB1\"");
   CHECK(jsonQuote("\xFF") == R"("\ufffd")");

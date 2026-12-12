@@ -1,0 +1,28 @@
+# The solution, played through the real engine by the automated tests. In a
+# real game each answer is worked out by both players together; here it is
+# written down so a broken edit fails the test. The wrong answers are likely
+# slips: one player's number without the other's, the code as it stands. They
+# prove only that those guesses are rejected, not that one player can't find
+# an answer alone. `hidden` steps prove that a lock holds.
+
+[roles.keeper]
+steps = [
+  { hidden = "Read the logbook" },
+  { choose = "Count the steps" },
+  { choose = "Try the number wheels", answer = "125", wrong = true },
+  { choose = "Try the number wheels", answer = "2741", wrong = true },
+  { choose = "Try the number wheels", answer = "2866" },
+  { hidden = "Light the lamp" },
+  { choose = "Read the logbook" },
+  { choose = "Light the lamp" },
+]
+end_scene = "beam"
+items = ["logbook"]
+
+[roles.pilot]
+steps = [
+  { choose = "Row toward the bell" },
+  { choose = "Speak into the tube", answer = "KRPH", wrong = true },
+  { choose = "Speak into the tube", answer = "home" },
+]
+end_scene = "harbour"

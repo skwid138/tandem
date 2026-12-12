@@ -1,0 +1,82 @@
+# The Keeper's world. Placeholder content.
+#
+# Two exchanges, one in each direction. Neither answer appears in any text:
+#   1. Pilot -> Keeper, arithmetic: the door wants the steps the Keeper
+#      counts (125) plus the number the Pilot reads on the bell buoy (2741),
+#      so 2866. Four wheels make 10,000 combinations, too many to try alone.
+#   2. Keeper -> Pilot, a shift cipher: the Pilot sees KRPH on a buoy, and
+#      the Keeper's logbook says each letter was moved three places on, so
+#      HOME.
+
+[items.logbook]
+name = "Logbook"
+description = """
+The last entry: Signals to boats go out in the old code. Each letter is
+moved three places along the alphabet, so A is sent as D.
+"""
+
+[scenes.stairs]
+title = "The Tower Stairs"
+text = """
+A spiral stair winds up through the dark tower. At the top, the door to
+the lamp room is held by a lock with four number wheels.
+
+Words are cut into the door: ADD THE STEPS BELOW TO THE NUMBER OF THE BELL
+BUOY.
+"""
+
+[[scenes.stairs.actions]]
+label = "Count the steps"
+text = """
+You walk down to the bottom and climb again, counting as you go. There are
+125 steps.
+"""
+
+[[scenes.stairs.actions]]
+label = "Try the number wheels"
+prompt = "Four number wheels. Enter four digits."
+answers = ["2866"]
+max_length = 4
+derived_from = ["keeper:stairs", "pilot:buoy"]
+wrong_text = """
+The wheels click back to zero. The steps are only half of it: someone out
+on the water must be able to read the buoy's number.
+"""
+text = "The lock gives with a clank, and the door swings inward."
+goto = "lamp_room"
+
+[scenes.lamp_room]
+title = "The Lamp Room"
+text = """
+The great lamp sits cold in its brass frame, ringed by glass. A small desk
+stands beside it.
+"""
+
+[[scenes.lamp_room.details]]
+show_if = ["!has:logbook"]
+text = "A logbook lies open on the desk."
+
+[[scenes.lamp_room.actions]]
+label = "Read the logbook"
+show_if = ["!has:logbook"]
+text = """
+The last entry reads: Signals to boats go out in the old code. Each letter
+is moved three places along the alphabet, so A is sent as D. You keep the
+logbook.
+"""
+give = ["logbook"]
+
+[[scenes.lamp_room.actions]]
+label = "Light the lamp"
+show_if = ["has:logbook"]
+goto = "beam"
+
+[scenes.beam]
+title = "The Beam"
+ending = true
+text = """
+The wick catches. Light pours through the glass and sweeps out across the
+water, again and again.
+
+The Keeper's story ends here.
+"""

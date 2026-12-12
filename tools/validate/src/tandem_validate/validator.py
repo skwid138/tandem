@@ -11,7 +11,7 @@ from .findings import Finding, Sink
 from .model import Role
 from .reader import Reader, join
 from .role_file import parse_role_file
-from .toml_io import load_toml
+from .toml_io import load_toml, present
 from .wording import humanize
 
 SUPPORTED_FORMAT = 1
@@ -24,12 +24,21 @@ ADVENTURE_MAX_COUNT = 512
 ROLE_MAX_COUNT = 1536
 WALKTHROUGH_MAX_COUNT = 8192
 TITLE_LIMIT = 38
+# The engine's rule for adventure and role ids, [a-z][a-z0-9_]{0,31} (kMaxSaveIdChars): an
+# adventure id names its save directory and a role id its save files, and both go into every save
+# record.
+SAVE_ID_LIMIT = 32
 ROLE_NAME_LIMIT = 30
 ROLE_DESCRIPTION_LIMIT = 160
 
 _ADVENTURE_KEYS = ("format", "id", "title", "text_speed", "roles")
 _ROLE_ENTRY_KEYS = ("id", "name", "description", "start", "file")
 _RESERVED_FILES = ("adventure.toml", "walkthrough.toml")
+# The longest file name the storage can hold: 255 bytes on the SD card's FAT long names, APFS and
+# ext4. A role file name is printable ASCII, so that is 255 characters. Checked by length because
+# Python 3.14's Path.is_file() returns False for a longer name, where 3.12 and 3.13 raised
+# ENAMETOOLONG; that error stays a fallback for a path the OS refuses as a whole.
+FILE_NAME_LIMIT = 255
 
 
 def validate(root: Path) -> list[Finding]:
@@ -43,7 +52,7 @@ def validate(root: Path) -> list[Finding]:
         roles = _load_roles(root, adventure, sink)
 
     walk_path = root / "walkthrough.toml"
-    if walk_path.exists():
+    if present(walk_path):
         walk = load_toml(
             walk_path, "walkthrough.toml", sink, WALKTHROUGH_MAX_BYTES, WALKTHROUGH_MAX_COUNT
         )
@@ -100,7 +109,13 @@ def _check_header(adventure: dict[str, Any], reader: Reader, is_repo_example: bo
         )
     ident = reader.string(adventure, "id", "", required=True, displayed=False)
     if ident is not None:
-        reader.identifier(ident, "id", "The adventure id")
+        if reader.identifier(ident, "id", "The adventure id") and len(ident) > SAVE_ID_LIMIT:
+            reader.error(
+                "id-too-long",
+                "id",
+                f"The adventure id is {len(ident)} characters long, but the limit is "
+                f"{SAVE_ID_LIMIT}: the id names the adventure's save directory. Shorten it.",
+            )
         if ident == EXAMPLE_ID and not is_repo_example:
             reader.warn(
                 "adventure-id-example",
@@ -128,6 +143,14 @@ def _load_role(
         return None
     if not reader.identifier(role_id, join(where, "id"), "The role id"):
         return None
+    if len(role_id) > SAVE_ID_LIMIT:
+        # Reported, but the role is still read, so references to it don't fail as well.
+        reader.error(
+            "role-id-too-long",
+            join(where, "id"),
+            f"The role id is {len(role_id)} characters long, but the limit is {SAVE_ID_LIMIT}: "
+            "the id names the role's save files. Shorten it.",
+        )
     if role_id in known:
         reader.error(
             "role-duplicate",
@@ -141,7 +164,8 @@ def _load_role(
         reader.error("role-file-path", join(where, "file"), f"'{file}' {problem}")
         return unavailable
     try:
-        exists = (root / file).is_file()
+        # A link counts as there, even a dangling one: load_toml reports it as a link.
+        exists = (root / file).is_file() or (root / file).is_symlink()
     except OSError as exc:
         if exc.errno != errno.ENAMETOOLONG:
             raise
@@ -196,6 +220,11 @@ def _file_name_problem(file: str) -> str | None:
         )
     if not file or not all(" " <= c <= "~" for c in file):
         return "must be a non-empty file name of printable ASCII characters."
+    if len(file) > FILE_NAME_LIMIT:
+        return (
+            f"is too long for a file name: {len(file)} characters, where the limit is "
+            f"{FILE_NAME_LIMIT}."
+        )
     return None
 
 

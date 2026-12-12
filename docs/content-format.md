@@ -1,6 +1,6 @@
 # Content format, version 1
 
-An **adventure** is a directory of [TOML](https://toml.io/en/v1.0.0) files. You can write and revise one without touching C++: the engine reads the files on the desktop and from the SD card, and `tools/validate` checks them. [`content/example/`](../content/example/) is a complete working adventure. Use it as the reference.
+An **adventure** is a directory of [TOML](https://toml.io/en/v1.0.0) files. You can write and revise one without touching C++: the engine reads the files on the desktop and from the SD card, and `tools/validate` checks them. [`content/example/`](../content/example/) is a complete working adventure. Use it as the reference. [`content/lighthouse/`](../content/lighthouse/) is a smaller one whose answers the players work out together (see [Derived answers](#derived-answers)).
 
 Version 1 is deliberately small: text, choices, typed answers, flags and an inventory. Images are reserved (see [Not yet supported](#not-yet-supported)).
 
@@ -26,12 +26,12 @@ Version 1 is deliberately small: text, choices, typed answers, flags and an inve
 
 ```toml
 format = 1                 # required: this document's version
-id = "example"             # required: identifier, used for the save directory
+id = "example"             # required: identifier of at most 32 characters, used for the save directory
 title = "The Two Keys"     # required, at most 38 characters: shown on the title screen
 text_speed = 60            # optional: typewriter reveal in characters per second; 0 = instant (default 60)
 
 [[roles]]                  # one or more; the example has two
-id = "archivist"           # required: identifier
+id = "archivist"           # required: identifier of at most 32 characters, used for the save files
 name = "The Archivist"     # required, at most 30 characters: shown on the role selection screen
 description = "..."        # required, at most 160 characters: shown on the role selection screen
 start = "reading_room"     # required: the scene this role starts in
@@ -115,12 +115,33 @@ give = ["brass_key"]
 
 **Wrong answers** show `wrong_text` and change nothing. Players can try again as often as they like.
 
-**`clue`** documents the co-op link: where in another role the answer is found. Pointing at the same role is reported as a warning. It takes one of two forms:
+**`clue`** documents the co-op link: where in another role the answer is written, to be read out. Pointing at the same role is reported as a warning. It takes one of two forms:
 
 - `"<role>:<scene>"`: the answer is in that scene, in its `text`, its `details` or its actions' `text`.
 - `"<role>:item:<item>"`: the answer is in that item's `name` or `description`, for example a note the other player carries.
 
-The validator checks that the answer actually appears there; with several accepted answers, one appearing is enough. It removes everything except letters and digits from those texts and from the answer, ignores case, and looks for the answer as a substring. So a greenhouse that says "4, 1, 2, 7" satisfies the answer `4127`.
+The validator checks that the answer actually appears there; with several accepted answers, one appearing is enough. It removes everything except letters and digits from those texts and from the answer, ignores case, and looks for the answer as a substring. So a greenhouse that says "4, 1, 2, 7" satisfies the answer `4127`. If the players have to work the answer out rather than read it, use `derived_from` instead.
+
+### Derived answers
+
+The engine only compares what the player types with `answers`. The players do the reasoning, so a puzzle whose answer is worked out rather than read already plays: arithmetic, a cipher, unscrambling, a deduction, or combining what both players see. Only the `clue` check expects the answer to be written somewhere. For such a prompt, name the places the players combine with `derived_from` instead:
+
+```toml
+[[scenes.stairs.actions]]
+label = "Try the number wheels"
+prompt = "Four number wheels. Enter four digits."
+answers = ["2866"]                              # the 125 steps here plus 2741, the buoy's number
+max_length = 4
+derived_from = ["keeper:stairs", "pilot:buoy"]  # optional: where the pieces are found
+```
+
+- **Form.** A list of one or more places, each written like a `clue`: `"<role>:<scene>"` or `"<role>:item:<item>"`. A place may be in either role, including the asking player's own (here, the steps the Keeper counts). The order doesn't matter.
+- **Either `clue` or `derived_from`.** A prompt can't have both; that is an error.
+- **What is checked.** Each place must be well formed and name a role of the adventure (the validator and the engine) and a scene or item that exists (the validator, which reads every role file). Nothing looks for the answer there. Nothing can check that the answer can really be worked out from those places, or that the reasoning is fair: the walkthrough proves only that the engine accepts the answer, and only a playtest shows that players find it.
+- **Warning.** If every place is in the asking player's own role, the validator warns: the answer then needs nothing from the other player.
+- **No effect on play.** Like `clue`, `derived_from` is documentation that the validator checks. Without a `prompt` it is ignored, and the validator warns.
+
+There is no arithmetic, cipher or expression in the format itself. Work the answer out while writing, and put the result in `answers`. [`content/lighthouse/`](../content/lighthouse/) has one arithmetic answer and one shift cipher, each combining both roles.
 
 ## Conditions
 
@@ -137,7 +158,7 @@ There is nothing else: no "or", no numbers, no expressions. If a scene needs "or
 
 ## Identifiers
 
-Scene, item, role and flag identifiers match `[a-z][a-z0-9_]*`. They are case-sensitive. Scenes and items are scoped to their role file, so both roles may have a scene called `start`.
+Scene, item, role and flag identifiers match `[a-z][a-z0-9_]*`. They are case-sensitive. Role ids, like the adventure's `id`, have at most 32 characters (`[a-z][a-z0-9_]{0,31}`), because they name save files. Scenes and items are scoped to their role file, so both roles may have a scene called `start`.
 
 ## Text
 
@@ -180,7 +201,7 @@ Real content uses about 30 per KB, so a 24 KB role file stays well under its bud
 
 **TOML version.** Write TOML 1.0. The engine's parser also accepts TOML 1.1 syntax, but the validator reads 1.0 only, so 1.1-only syntax (for example, newlines inside inline tables) fails validation.
 
-**Adventure ids:** saves are kept per adventure `id`. So two adventures with the same `id` share saves and overwrite each other's progress. Give every adventure its own `id`; the validator warns about the example's `id` used anywhere else.
+**Adventure ids:** an adventure `id` is an identifier of at most 32 characters (`[a-z][a-z0-9_]{0,31}`), because it names the adventure's save directory. Saves are kept per adventure `id`. So two adventures with the same `id` share saves and overwrite each other's progress. Give every adventure its own `id`; the validator warns about the example's `id` used anywhere else.
 
 ### TOML pitfalls
 
@@ -228,16 +249,17 @@ The steps run in order, in the scene the player is in at that point:
 
 | Check | What it tells you | Where |
 |---|---|---|
-| **Structural validation** | Files parse; required fields exist; references resolve (scenes, items, `start`, `goto`, `clue`); identifiers and lengths are valid; characters are displayable; every scene can be reached; each role has an ending; flags in conditions are set somewhere; clue answers appear where `clue` says | `tools/validate` (Python) |
+| **Structural validation** | Files parse; required fields exist; references resolve (scenes, items, `start`, `goto`, `clue`, `derived_from`); identifiers and lengths are valid; characters are displayable; every scene can be reached; each role has an ending; flags in conditions are set somewhere; clue answers appear where `clue` says. Not whether a derived answer can be worked out | `tools/validate` (Python) |
 | **Deterministic progression** | The walkthrough reaches each role's ending, with the engine's real rules | the headless runner, in the automated tests |
-| **Human playtesting** | Whether the puzzles are fair, clear and fun, the clues are findable and the pacing works | two people, ideally strangers to the solution |
+| **Human playtesting** | Whether the puzzles are fair, clear and fun, the clues are findable, derived answers can be worked out, and the pacing works | two people, ideally strangers to the solution |
 
 The first two catch mistakes. Only the third tells you whether the game is good.
 
 ## Not yet supported
 
 - `image = "images/<name>.bmp"` on a scene is reserved for illustrated scenes. The validator warns that it is not yet displayed.
-- Sound, animation beyond the typewriter reveal, and any communication between devices.
+- Sounds chosen by content. The engine plays its own built-in cues (for example for an accepted or a rejected answer; see [Sound cues](architecture.md#sound-cues)), and an adventure can't add, change or turn off any of them.
+- Animation beyond the typewriter reveal, and any communication between devices.
 
 ## Versioning
 

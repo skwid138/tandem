@@ -1,5 +1,6 @@
 #include "host_storage.hpp"
 
+#include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -33,6 +34,8 @@ class Fd {
   }
   int get() const { return fd_; }
   bool valid() const { return fd_ >= 0; }
+  // Hands the descriptor over (to fdopendir).
+  int release() { return std::exchange(fd_, -1); }
   // Closes now and reports whether close succeeded (some file systems report
   // a write error only there).
   bool close() { return ::close(std::exchange(fd_, -1)) == 0; }
@@ -207,6 +210,78 @@ bool HostStorage::write(const std::string& path, const std::string& data) {
   // for a file that was just created. (On macOS, fsync doesn't flush the
   // drive's own cache; F_FULLFSYNC would. The desktop doesn't need that.)
   return writeAll(file.get(), data) && syncFd(file.get()) && file.close() && syncFd(parent.get());
+}
+
+}  // namespace tandem::host
+
+namespace tandem::host {
+
+ListResult HostStorage::listDirectories(const std::string& path, std::size_t maxEntries) {
+  ListResult result;
+  Fd dir;
+  if (path.empty()) {
+    dir = Fd(::open(root_.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
+  } else {
+    std::vector<std::string> parts;
+    if (!splitPath(path, parts)) {
+      return result;  // Failed: refused
+    }
+    Fd parent = openParent(root_, parts, false);
+    if (parent.valid()) {
+      dir = Fd(::openat(parent.get(), parts.back().c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    }
+  }
+  if (!dir.valid()) {
+    result.status = errno == ENOENT ? ListResult::Status::Missing : ListResult::Status::Failed;
+    return result;
+  }
+  DIR* listing = ::fdopendir(dir.get());
+  if (listing == nullptr) {
+    return result;
+  }
+  dir.release();  // closedir closes it now
+  struct Closer {
+    DIR* d;
+    ~Closer() { ::closedir(d); }
+  } closer{listing};
+  while (true) {
+    errno = 0;
+    const dirent* entry = ::readdir(listing);
+    if (entry == nullptr) {
+      if (errno != 0) {
+        result.names.clear();
+        return result;  // Failed
+      }
+      break;
+    }
+    const std::string name = entry->d_name;
+    if (name == "." || name == "..") {
+      continue;
+    }
+    // lstat, not d_type: some file systems leave d_type unknown, and a
+    // symlink must never count as a directory. An entry that can't be
+    // examined fails the listing rather than vanish from it (a hidden twin
+    // would free its adventure's id); one removed meanwhile is just gone.
+    struct stat st {};
+    if (::fstatat(::dirfd(listing), entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+      if (errno == ENOENT) {
+        continue;
+      }
+      result.names.clear();
+      return result;  // Failed
+    }
+    if (!S_ISDIR(st.st_mode)) {
+      continue;
+    }
+    if (result.names.size() == maxEntries) {
+      result.names.clear();
+      result.status = ListResult::Status::TooMany;
+      return result;
+    }
+    result.names.push_back(name);
+  }
+  result.status = ListResult::Status::Ok;
+  return result;
 }
 
 }  // namespace tandem::host

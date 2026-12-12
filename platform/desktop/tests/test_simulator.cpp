@@ -254,9 +254,12 @@ TEST_CASE("presents are capped by the interval, and the last change still goes o
   options.contentRoot = (dir.path / "no-content").string();  // a static error screen
   constexpr std::uint32_t kInterval = 200;
   auto sim = start(options, kInterval);
+  // Taken before the first frame: the pacer starts its interval inside
+  // frame(), so a time taken after it returns can be later than the pacer's
+  // and make a correct present look early on a slow runner.
+  const auto firstPresent = std::chrono::steady_clock::now();
   sim->frame(0);
   REQUIRE(sim->presentCount() == 1);
-  const auto firstPresent = std::chrono::steady_clock::now();
 
   sim->handleEvent(keyDown(SDLK_F2));  // a change right after a present
   sim->frame(0);
@@ -329,4 +332,84 @@ TEST_CASE("reload and reset reach the games and keep the views as they were") {
   CHECK(sim->activeView() == 0);
   CHECK(sim->viewCount() == 2);
   CHECK_FALSE(sim->quitRequested());
+}
+
+TEST_CASE("Enter on a view's error screen tries again, and F5 still reloads") {
+  TempDir dir;
+  // A copy of the example adventure, to break and fix on disk.
+  const fs::path content = dir.path / "content";
+  const fs::path source = fs::path(TANDEM_SOURCE_DIR) / "content" / "example";
+  fs::create_directories(content / "example");
+  for (const char* f : {"adventure.toml", "archivist.toml", "gardener.toml"}) {
+    fs::copy_file(source / f, content / "example" / f);
+  }
+  const fs::path adventureFile = content / "example" / "adventure.toml";
+  std::ifstream in(adventureFile, std::ios::binary);
+  const std::string good((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  auto writeAdventure = [&](const std::string& text) { std::ofstream(adventureFile, std::ios::binary) << text; };
+
+  // The title bar's colour tells the error screen from a playing one,
+  // whatever the typewriter has revealed.
+  auto titleBarWith = [&](const std::string& text) {
+    writeAdventure(text);
+    tandem::host::HostStorage c(content);
+    tandem::host::HostStorage s(dir.path / "reference-saves");
+    tandem::Game g(c, s, tandem::Game::Options{"example", "archivist"});
+    tandem::Framebuffer f;
+    g.render(f);
+    return f.pixel(0, 0);
+  };
+  const tandem::Rgb565 playing = titleBarWith(good);
+  const tandem::Rgb565 error = titleBarWith("format = 2\n");
+  REQUIRE(playing != error);
+
+  auto options = optionsIn(dir);
+  options.contentRoot = content.string();
+  options.roles = {"archivist"};
+  auto sim = start(options);
+  sim->frame(0);
+  CHECK(sim->viewFrame(0).pixel(0, 0) == error);
+  sim->handleEvent(keyDown(SDLK_RETURN));  // still broken
+  sim->frame(0);
+  CHECK(sim->viewFrame(0).pixel(0, 0) == error);
+  writeAdventure(good);
+  sim->handleEvent(keyDown(SDLK_RETURN));
+  sim->frame(0);
+  CHECK(sim->viewFrame(0).pixel(0, 0) == playing);
+
+  writeAdventure("format = 2\n");
+  sim->handleEvent(keyDown(SDLK_F5));
+  sim->frame(0);
+  CHECK(sim->viewFrame(0).pixel(0, 0) == error);
+  writeAdventure(good);
+  sim->handleEvent(keyDown(SDLK_F5));
+  sim->frame(0);
+  CHECK(sim->viewFrame(0).pixel(0, 0) == playing);
+}
+
+TEST_CASE("--library: each view starts on the library, and its keys choose an adventure and a role") {
+  TempDir dir;
+  auto options = optionsIn(dir);
+  options.library = true;
+  auto sim = start(options);
+  sim->frame(0);
+  // The library has no animation, so the view must match a game's frame
+  // exactly.
+  tandem::host::HostStorage content(options.contentRoot);
+  tandem::host::HostStorage saves(dir.path / "reference-saves");
+  tandem::Game reference(content, saves, tandem::Game::Options{"", "", true});
+  tandem::Framebuffer expected;
+  reference.render(expected);
+  REQUIRE(reference.snapshot().screen == "library");
+  CHECK(std::equal(expected.data(), expected.data() + tandem::kScreenWidth * tandem::kScreenHeight,
+                   sim->viewFrame(0).data()));
+  SDL_Event text = ofType(SDL_TEXTINPUT);
+  std::strcpy(text.text.text, "1");
+  sim->handleEvent(text);
+  sim->frame(0);
+  reference.handleKey(tandem::characterKey('1'));
+  reference.render(expected);
+  REQUIRE(reference.snapshot().screen == "title");
+  CHECK(std::equal(expected.data(), expected.data() + tandem::kScreenWidth * tandem::kScreenHeight,
+                   sim->viewFrame(0).data()));
 }

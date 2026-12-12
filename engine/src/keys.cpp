@@ -69,18 +69,34 @@ Command commandFor(InputMode mode, const KeyEvent& event, std::uint8_t& number) 
 }
 
 namespace hints {
-// "Esc" is Escape or the bare ` key; ";/." are the keys printed with the
+// "Esc" is Escape (Fn+` on the Cardputer) or the bare ` key, except at a
+// prompt, where the bare ` types and an empty Enter goes back instead
+// (Game's goesBack). ";/." are the keys printed with the
 // up and down arrows.
+const char* const kLibrary = "1-9 or ;/. and Enter: choose";
 const char* const kTitle = "1-9 or ;/. and Enter: choose a role";
+// In the library, Escape goes back to the list of adventures.
+const char* const kTitleInLibrary = "1-9/Enter: choose a role  Esc: back";
 const char* const kScene = "Enter: act  i: items  Esc: menu  ;/.";
 const char* const kActions = "1-9/Enter: choose  Esc: back  i: items";
-const char* const kPrompt = "Enter: try it  Esc: cancel";
+const char* const kPrompt = "Enter: try it  Empty Enter: back";
 const char* const kMessage = "Any key: continue";
 const char* const kInventory = "Esc: back  ;/.: scroll";
 const char* const kEnding = "The end.  i: items  Esc: menu";
-const char* const kError = "Fix the content files, then restart.";
+// Enter retries (Storage::refresh, then a reload); ;/. scroll a long error.
+const char* const kError = "Fix it, then Enter: try again  ;/.";
+// Saves that can't be read (the menu's Restart is the deliberate way out),
+// or any error in the library (the menu leads to another adventure).
+const char* const kErrorMenu = "Enter: try again  Esc: menu  ;/.";
 const char* const kMenu = "1-9/Enter: choose  Esc: back";
 const char* const kConfirm = "Enter: start over  Esc: keep playing";
+// The confirmation in a menu opened from the error screen: nothing is being
+// played there.
+const char* const kConfirmFromError = "Enter: start over  Esc: back";
+// Leaving a role whose latest progress couldn't be saved.
+const char* const kConfirmLeave = "Enter: leave anyway  Esc: stay";
+// Playing on from the save that can be read, replacing the one that can't.
+const char* const kConfirmReadable = "Enter: use that save  Esc: back";
 const char* const kRevealing = "Any key: show all";
 const char* const kSaveFailed = "Saving failed! Progress may be lost.";
 }  // namespace hints

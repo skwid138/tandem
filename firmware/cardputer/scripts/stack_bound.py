@@ -15,8 +15,9 @@ Method:
   windowed ABI includes the register-spill areas. Direct calls are
   call0/4/8/12 to a function's first address.
 - Indirect calls (callx) are resolved only by the EDGES table below: the
-  engine's Storage calls, SdStorage's FileIo pointers, newlib syscalls to
-  the FAT VFS, and FatFs disk I/O to Arduino's SD driver.
+  engine's Storage calls (including refresh, which remounts the card through
+  SdCard), SdStorage's FileIo pointers, newlib syscalls to the FAT VFS, and
+  FatFs disk I/O to Arduino's SD driver.
 - objdump leaves some precompiled ESP-IDF functions undecoded (shown as data
   words). OVERRIDES gives those on the load path their frame (from objdump of
   the library objects) and their callees.
@@ -28,7 +29,10 @@ Method:
   component without a DEPTH entry is reported as UNBOUNDED and counted once.
 
 Limits: the bound is only as complete as EDGES for indirect calls; data words
-that objdump decodes as calls can add spurious (pessimistic) edges.
+that objdump decodes as calls can add spurious (pessimistic) edges, and
+literal data inside a function can also desynchronise the decoder so that a
+real call is lost (optimistic). The calls that matter for the load paths are
+therefore also stated in EDGES.
 """
 
 import argparse
@@ -46,6 +50,16 @@ EDGES = [
     ("tandem::cardputer::Keyboard::poll(", "(anonymous namespace)::handle("),
     ("ENGINE", "tandem::cardputer::SdStorage::read("),
     ("ENGINE", "tandem::cardputer::SdStorage::write("),
+    # Storage::refresh (Enter on the engine's error screen, the next save
+    # after a failed one) remounts the card through the shared SdCard.
+    ("ENGINE", "tandem::cardputer::SdStorage::refresh("),
+    ("tandem::cardputer::SdStorage::refresh(", "(anonymous namespace)::ArduinoSdCard::remount("),
+    # Storage::listDirectories (the adventure library) through FileIo.
+    ("ENGINE", "tandem::cardputer::SdStorage::listDirectories("),
+    ("tandem::cardputer::SdStorage::listDirectories(", "opendir"),
+    ("tandem::cardputer::SdStorage::listDirectories(", "readdir"),
+    ("tandem::cardputer::SdStorage::listDirectories(", "closedir"),
+    ("tandem::cardputer::SdStorage::listDirectories(", "tandem::cardputer::(anonymous namespace)::statPath("),
     ("tandem::cardputer::SdStorage::read(", "tandem::cardputer::(anonymous namespace)::openRead("),
     ("tandem::cardputer::SdStorage::read(", "read"),
     ("tandem::cardputer::SdStorage::read(", "fstat"),
@@ -67,9 +81,20 @@ EDGES = [
     ("write", "_write_r"),
     ("close", "_close_r"),
     ("fstat", "_fstat_r"),
+    ("stat", "_stat_r"),
     ("ff_disk_read", "ff_sd_read("),
     ("ff_disk_write", "ff_sd_write("),
     ("ff_disk_ioctl", "ff_sd_ioctl("),
+]
+
+# (caller, callee) for direct calls the disassembly can lose, added whatever
+# objdump decoded. handle() hands a game key to the engine (playKey,
+# inlined): at fix/5-review-3 objdump decoded literal data inside handle()
+# as instructions and showed that call as "call12 _etext+0x19b4", which
+# dropped the engine's retry path from the bound.
+KNOWN_CALLS = [
+    ("(anonymous namespace)::handle(", "tandem::Game::handleKey("),
+    ("(anonymous namespace)::handle(", "(anonymous namespace)::startGame("),
 ]
 
 # Undecoded functions: frame (from `objdump -d libvfs.a` / `libfatfs.a`:
@@ -83,6 +108,16 @@ OVERRIDES = {
     "_fstat_r": (32, ["vfs_fat_fstat", "VFS_LOOKUP"]),
     "esp_vfs_fsync": (32, ["vfs_fat_fsync", "VFS_LOOKUP"]),
     "esp_vfs_mkdir": (32, ["vfs_fat_mkdir", "VFS_LOOKUP"]),
+    # Directory listing for the adventure library (SdStorage::listDirectories);
+    # each is `entry a1, 32` in libvfs.a, under either of its two names.
+    "opendir": (32, ["vfs_fat_opendir", "VFS_LOOKUP"]),
+    "esp_vfs_opendir": (32, ["vfs_fat_opendir", "VFS_LOOKUP"]),
+    "readdir": (32, ["vfs_fat_readdir"]),
+    "esp_vfs_readdir": (32, ["vfs_fat_readdir"]),
+    "closedir": (32, ["vfs_fat_closedir"]),
+    "esp_vfs_closedir": (32, ["vfs_fat_closedir"]),
+    "_stat_r": (32, ["vfs_fat_stat", "VFS_LOOKUP"]),
+    "esp_vfs_stat": (32, ["vfs_fat_stat", "VFS_LOOKUP"]),
     "ff_disk_read": (32, ["ff_sd_read("]),
     "ff_disk_write": (32, ["ff_sd_write("]),
     "ff_disk_ioctl": (32, ["ff_sd_ioctl("]),
@@ -182,6 +217,13 @@ def main(argv):
     for caller, callee in EDGES:
         targets = [n for n in names if matches(n, callee)]
         for n in indirect:
+            if matches(n, caller):
+                calls[n].update(targets)
+    for caller, callee in KNOWN_CALLS:
+        targets = [n for n in names if matches(n, callee)]
+        if not targets:
+            sys.exit(f"stack_bound: KNOWN_CALLS names no function {callee!r}: update the table")
+        for n in names:
             if matches(n, caller):
                 calls[n].update(targets)
     excluded = {n for n in names if dem[n].startswith(EXCLUDE_PREFIXES)}

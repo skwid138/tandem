@@ -60,6 +60,7 @@ Simulator::Simulator(const SimOptions& options, std::uint32_t presentIntervalMs)
       pacer_(presentIntervalMs) {}
 
 Simulator::~Simulator() {
+  sound_.reset();  // before SDL_Quit below
   for (auto& view : views_) {
     if (view.texture != nullptr) {
       SDL_DestroyTexture(view.texture);
@@ -114,7 +115,9 @@ bool Simulator::initialise(std::string& error, int& exitCode) {
     view.content = std::make_unique<host::HostStorage>(options_.contentRoot);
     view.saves = std::make_unique<host::HostStorage>(savesRootFor(options_, i));
     view.frame = std::make_unique<Framebuffer>();
-    view.game = std::make_unique<Game>(*view.content, *view.saves, Game::Options{options_.adventure, view.fixedRole});
+    view.game = std::make_unique<Game>(
+        *view.content, *view.saves,
+        Game::Options{options_.library ? std::string() : options_.adventure, view.fixedRole, options_.library});
     // RGB565 in host byte order is exactly the engine's framebuffer format,
     // so frames upload without conversion.
     view.texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, kScreenWidth,
@@ -126,11 +129,17 @@ bool Simulator::initialise(std::string& error, int& exitCode) {
     }
   }
 
+  if (options_.sound) {
+    startSound();
+  }
   SDL_StartTextInput();
   lastTicks_ = SDL_GetTicks64();
   updateTitle();
   for (std::size_t i = 0; i < views_.size(); ++i) {
-    logLine(views_[i].player + ": " + (views_[i].fixedRole.empty() ? "role selection" : views_[i].fixedRole) +
+    const std::string start = options_.library               ? "library"
+                              : views_[i].fixedRole.empty() ? "role selection"
+                                                            : views_[i].fixedRole;
+    logLine(views_[i].player + ": " + start +
             ", saves in " + savesRootFor(options_, i).string());
   }
   exitCode = 0;
@@ -168,6 +177,7 @@ void Simulator::frame(int waitMs) {
       view.game->tick(ms);
     }
   }
+  playCues();
 
   // A game renders only when it is about to be presented: until then its
   // needsRender() stays true, so the latest state is what gets shown.
@@ -293,12 +303,40 @@ void Simulator::runCommand(SimCommand command) {
         logLine(active.player + ": reset failed: old progress may return");
       }
       break;
+    case SimCommand::ToggleSound:
+      if (sound_) {
+        sound_.reset();
+        logLine("sound off");
+      } else {
+        startSound();
+      }
+      break;
     case SimCommand::Screenshot:
       saveScreenshots();
       break;
     case SimCommand::Quit:
       quit_ = true;
       break;
+  }
+}
+
+void Simulator::startSound() {
+  std::string error;
+  sound_ = SoundOutput::open(views_.size(), error);
+  logLine(sound_ ? std::string("sound on") : "sound unavailable: " + error);
+}
+
+void Simulator::playCues() {
+  Cue cues[16];
+  for (std::size_t i = 0; i < views_.size(); ++i) {
+    for (std::size_t n = views_[i].game->takeCues(cues, 16); n > 0; n = views_[i].game->takeCues(cues, 16)) {
+      for (std::size_t c = 0; c < n && sound_; ++c) {
+        sound_->cue(i, cues[c]);
+      }
+    }
+  }
+  if (sound_) {
+    sound_->update();
   }
 }
 

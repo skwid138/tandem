@@ -8,14 +8,14 @@ Build it with the rest of the project (see the top-level [README](../../README.m
 
 ```text
 tandem-headless walkthrough --content <root> --adventure <dir> [--role <id>]
-tandem-headless play --content <root> --adventure <dir> --role <id>
+tandem-headless play --content <root> (--adventure <dir> --role <id> | --library)
                      [--saves <dir>] [--keys <script> | --keys-file <path>]
                      [--screenshot <out.png>] [--screenshots-dir <dir>]
 tandem-headless -h | --help
 ```
 
 - **`walkthrough`** plays `<dir>/walkthrough.toml` for one role, or for every role in `<dir>/adventure.toml` in file order, and reports each result. The engine lists the roles (`tandem::adventureRoleIds`); the runner never parses content itself. A role without a section in `walkthrough.toml` (or with no `walkthrough.toml` at all) is **skipped**: it reports `"skipped": true` with the engine's message, and that is not a failure. Walkthroughs use no saves.
-- **`play`** starts one role, feeds it a key script and reports the final game snapshot (`tandem::GameSnapshot`). Without `--saves`, saves go to a temporary directory that is removed afterwards, so every run starts fresh; with it, saves land in `<saves>/<adventure id>/slot0/` and `slot1/`. `--screenshots-dir` writes `step-0000.png` before the first step and `step-NNNN.png` after each step. `--screenshot` writes the final frame.
+- **`play`** starts one role, feeds it a key script and reports the final game snapshot (`tandem::GameSnapshot`). Without `--saves`, saves go to a temporary directory that is removed afterwards, so every run starts fresh; with it, saves land in `<saves>/<adventure id>/slot0/` and `slot1/`. `--screenshots-dir` writes `step-0000.png` before the first step and `step-NNNN.png` after each step. `--screenshot` writes the final frame. With `--library` instead of `--adventure` and `--role`, the game starts on the library of every adventure in `<root>` and the key script chooses both (for example `--keys type:11`, the first adventure's first role); the JSON then says `"library": true` instead of naming the adventure. The snapshot's `adventureDir` names the adventure being played.
 
 Any option's value can also be given as `--option=value`.
 
@@ -35,11 +35,15 @@ Double quotes group a word that contains spaces: `"type:two words"` and `type:"t
 
 The runner never advances the clock by itself, so runs are exact: add a `wait:` where an animation such as the typewriter reveal should finish. Any key finishes a reveal and does nothing else, so a key pressed mid-reveal is spent on that.
 
+Enter on the engine's error screen tries again: the engine reads the content again, so a script can't fix a file mid-run, and an unchanged problem stays on the error screen (exit code 1).
+
 Escape on a scene or an ending opens the in-game menu (Continue, Restart this role, and Choose another role when the role wasn't fixed); the snapshot's `screen` is then `"menu"`. For example, `--keys 'wait:60000 esc'` ends on the menu.
 
 ## Output and exit codes
 
-Once the arguments are valid, the runner prints one JSON object on stdout with `"version": 1`, including on failure (with an `"error"` field). Logs and errors go to stderr. Messages quote content (role ids, labels, the engine's errors), so control characters, invalid UTF-8 and bidirectional formatting characters in them are printed as escapes (`\x1b`, `\u202e`), never raw; JSON strings are escaped as JSON.
+Once the arguments are valid, the runner prints one JSON object on stdout with `"version": 1`, including on failure (with an `"error"` field). Logs and errors go to stderr.
+
+**Cues.** `play`'s report ends with `"cues"`: the game's sound cues (`tandem/cue.hpp`), drained after the start (step 0) and after each step, in the order the engine made them, for example `{ "step": 2, "cue": "select" }`. The names are `reveal`, `keystroke`, `move`, `select`, `back`, `accepted`, `rejected`, `ending` and `problem`. No audio is produced; tests compare these lists exactly. The field was added within `"version": 1`, because it only adds to the report. Messages quote content (role ids, labels, the engine's errors), so control characters, invalid UTF-8 and bidirectional formatting characters in them are printed as escapes (`\x1b`, `\u202e`), never raw; JSON strings are escaped as JSON.
 
 | Code | Meaning |
 |---|---|
@@ -77,6 +81,10 @@ build/platform/headless/tandem-headless play --content private/adventures --adve
 
 (The runner itself prints each object member on its own line.)
 
+## Listening to the cue sounds: `tandem-cues`
+
+`build/platform/headless/tandem-cues --out-dir out/cues` writes each cue's sound as `out/cues/<cue>.wav` (16-bit mono, 48 kHz): exactly the samples the simulator plays (`CueVoice`, `engine/include/tandem/sound.hpp`). `--level quiet|normal|loud` and `--rate <hz>` (8000–96000) change the defaults. Its JSON report gives each cue's length and the FNV-1a hash of its samples; at the defaults these are the hashes `engine/tests/test_sound.cpp` pins. To change a sound, edit its recipe in `engine/src/sound.cpp`, listen again, and update its hash in the test. Exit codes: 0, 2 (usage), 5 (a file couldn't be written). `.wav` files are git-ignored.
+
 ## Tests
 
-`ctest` runs the in-process CLI tests (`tandem_headless_tests`: passed, failed and skipped roles, the menu, I/O failures, escaping), end-to-end checks of the real binary's exit codes (`tandem_headless_cli_*`), and `tandem_headless_walkthrough_example`, which plays the reference adventure for both roles, including its `hidden` and `wrong` steps.
+`ctest` runs the in-process CLI tests (`tandem_headless_tests`: passed, failed and skipped roles, the menu, a retry on the error screen, the library, I/O failures, escaping, the reported cues), `tandem-cues` (`test_cue_audition.cpp`, `tandem_cues_*`), end-to-end checks of the real binary's exit codes (`tandem_headless_cli_*`), and `tandem_headless_walkthrough_example`, which plays the reference adventure for both roles, including its `hidden` and `wrong` steps.

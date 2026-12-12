@@ -26,11 +26,46 @@
 
 The engine knows nothing about SDL, Arduino, M5Stack, MeshCore, radios or Launcher. The facade in [`engine/include/tandem/game.hpp`](../engine/include/tandem/game.hpp) and the three interfaces beside it (`Framebuffer`, `KeyEvent`, `Storage`) are the whole contract between the engine and a platform ([ADR-0002](adr/0002-engine-owned-framebuffer.md)).
 
+`Storage` has one optional hook, `refresh()`, with a default that does nothing and succeeds. The engine calls it just before it reads its storage again at the player's request (Enter on the error screen, or `Game::reloadContent()`): once per request, on the content storage and then on the saves storage (once if both are one object), never by itself or in a loop. After a save failed, the engine also calls it on the saves storage once before the next save attempt (the player's next state-changing action), so a card put back mid-game takes saves again; the saves storage must therefore be able to remount on its own. A backend on removable media re-establishes access there: a card pulled and put back leaves a stale mount, so the firmware remounts the SD card. It returns false while the medium is unavailable; the engine then reads nothing and stays on the error screen. It must not create, change or delete any file.
+
+## Adventure library (issue #2)
+
+One firmware can offer every adventure on the card; each adventure and role keeps its own saves.
+
+- **Contract, additive:**
+  - `Storage::listDirectories(path, maxEntries)` returns the names of the directories directly inside `path` (`""` is the root), or `Missing`, `TooMany` or `Failed`. Its default returns `Failed`, so existing backends compile and behave as before.
+  - `Game::Options::library` (default false) turns the library on. `adventureDir` is then unused, and `roleId`, if set, applies to whichever adventure is chosen.
+  - `GameSnapshot` gains `adventureDir` and the screen name `"library"`.
+  - A game without `library` offers no library. One change reaches single-adventure games too: leaving a role whose latest progress can't be saved asks first (below), where it used to drop that progress silently.
+- **Discovery:**
+  - The library lists the content root and skips hidden names (starting with `.`).
+  - It reads each remaining directory's `adventure.toml` with the ordinary loader, under its size and value limits; it never reads a role file. It keeps only the directory, `id` and `title`, then drops the parsed file.
+  - The order is by directory name (byte order), whatever order the medium lists them in.
+  - More than 16 directories is an error, not an arbitrary subset. Hidden ones don't count, up to 8 of them (the listing asks for at most 24 names).
+  - A directory whose `adventure.toml` doesn't load stays listed, marked as unplayable. Choosing it shows its error screen, and Enter retries as usual.
+- **Saves stay apart:**
+  - Saves are kept under the adventure's `id` (ADR-0004), so two directories with the same `id` would share them. Every directory with a duplicated `id` is unplayable: all of them, not all but the first, so adding a copy can never hand an existing adventure's saves to another directory.
+  - The check runs on every load in library mode (a choice, a retry, a reload), against a fresh scan of the card, not the list on screen: a copy made while the list was shown is seen. If the card can't be scanned, nothing plays.
+  - A directory whose `adventure.toml` parses but fails later checks (a title too long, a typo in a key) still reserves its `id`, so a twin that is broken today can't free the id for the other. The residual: a file that doesn't parse at all (a syntax error) or can't be read reserves nothing.
+  - An `id` is an identifier (`[a-z][a-z0-9_]*`) of at most 32 characters, so it can never be a reserved name such as the firmware diagnostics' `_diag` folder or a hidden one. Role ids have the same cap: both name save files and go into every save record.
+- **Screens and menu:**
+  - A **library** screen lists the titles, numbered; unplayable entries are dimmed with the reason. Choosing one opens the adventure's role selection (or its fixed role), where each role resumes its own saves.
+  - In library mode the in-game menu adds **Choose another adventure**. The error screen's Escape opens the menu too (Back; for a saves error, Use the save that can still be read when the other save file can be read, and Restart this role; Choose another adventure), so a broken adventure is never a dead end.
+  - Leaving a role or an adventure keeps its progress, which is on the card after every state change. If the last save failed, leaving first tries to save once more (refreshing the storage), from the error screen too, where it saves the progress held in memory. If that fails as well, the menu says why (the saves can't be written or read, or the adventure records more than a save can hold) and asks "Leave without it? It will be lost." (Enter: leave anyway, Escape: stay). A card that won't take saves can't trap the player, and nothing is dropped without that choice.
+- **RAM:**
+  - The listing holds at most 24 names. The library keeps at most 16 entries, each with its directory name (up to 255 bytes, the FAT and POSIX limit), its `id` (up to 32), its title (up to 38) and a display line: under 16 KB in the worst case (a test measures it), a few hundred bytes for ordinary names.
+  - The scan parses one `adventure.toml` at a time, the same peak as loading one adventure today.
+  - Nothing is allocated per frame or key; scanning allocates like loading.
+- **Platforms:**
+  - The simulator gains `--library`; the headless runner's `play` gains `--library`. Existing options and commands are unchanged.
+  - The firmware keeps playing its one adventure until it implements `listDirectories` (opendir/readdir on the SD card) and sets `library`.
+
 ## Constraints the engine keeps
 
 - **C++17, no exceptions, no RTTI needed.** The engine library is built with `-fno-exceptions -Werror` on the desktop, so code that wouldn't build for the device fails early.
 - **Memory:** the target has about 320 KB of usable internal RAM and no PSRAM [S, to measure: [HW]]. Allocate at load time. Don't allocate per frame or per key. Keep the parsed content compact: copy what is needed out of the toml++ tree, then drop the tree.
-- **Failure:** never crash on bad content or a bad save. Show an error screen with the file and the problem.
+- **Failure:** never crash on bad content or a bad save. Show an error screen with the file and the problem, and let the player try again with one key, so a fixed file or a re-inserted card needs no restart.
+- **A failed load never costs progress:** loading writes no save, a failed load or retry keeps the progress held in memory for the next attempt, and once the content loads the role resumes from its newest save. Progress belongs to one adventure id and role id: if a reload finds the adventure's id changed, the role starts from the new id's own saves as if just chosen, the progress stays under the old id, and any that couldn't be saved is dropped with a notice (ADR-0004, review round 4). A save slot whose read fails (an I/O failure, not bad bytes) may hold the newest progress, so the role waits on the error screen until it can be read, rather than starting fresh, or playing on from an older slot, and saving over it. When the other slot holds a valid record, the menu offers Use the save that can still be read: after a confirmation naming the file and saying it may go back to an earlier point, the role plays on from that record and its next save replaces the file that can't be read, if the slots are still as the confirmation named them (ADR-0004, review rounds 4 and 5). So that a damaged save file can't lock a role out for good, that error screen's Escape opens the menu, whose Restart this role (after its confirmation) writes the fresh state over both slots and reads them back, the save that can still be read last. It is done only when nothing old can outrank the fresh state; otherwise the error says the card has a problem, names the file, and says what the saves hold now. Every confirmed Restart writes over whatever the slots hold, so it is also the way out of saves that changed (ADR-0004, review round 5). Nothing overwrites such a slot without that confirmed choice. And before every save the slots are read again: unless they still hold what the game loaded or last saved, nothing is written, so a different card, a restored backup or another copy of the game that saved to the same folder is detected and not written over (ADR-0004, review round 4). This is a check made just before each write, not a lock: one copy of the game writes one adventure's role at a time, and a write between the check and the save, a card swapped during a save, FAT damage or a controller cache aren't covered (ADR-0004, closeout N4).
 - **Determinism:** no wall-clock time and no randomness in game rules. Animations advance only by `tick(ms)`, so tests are exact.
 
 ## Screens (key bindings provisional until the keyboard is verified)
@@ -39,20 +74,26 @@ The layout is a title bar, 11 body rows of 39 columns (X.org misc-fixed 6×10), 
 
 | Screen | Purpose |
 |---|---|
-| Title / role selection | the adventure title and each role's name and description; pick a role (skipped when the platform fixes the role) |
+| Library | with `Options::library`: every adventure directory by name, numbered; unplayable ones dimmed with the reason. Pick one to open its role selection |
+| Title / role selection | the adventure title and each role's name and description; pick a role (skipped when the platform fixes the role). In the library, Escape goes back to it |
 | Scene | title bar; scene text and details, revealed by the typewriter and scrollable; a footer with key hints |
 | Actions | the visible actions, numbered; pick one with its number or move and confirm |
-| Prompt | the prompt text and a one-line input; Enter submits, Escape cancels |
-| Message | the result text of an action; any key continues |
+| Prompt | the prompt text and a one-line input; Enter tries the answer. Enter on an empty answer goes back, like Escape: on the Cardputer the bare `` ` `` types here, so this is the way out any keyboard has |
+| Message | the result text of an action; any key continues. If the action's save failed, the footer says so at once |
 | Inventory | items carried and their descriptions |
 | Ending | the ending scene; the role's story is over |
-| Error | what failed to load and where |
+| Error | what failed to load and where; Enter tries again (refreshing the storage first), and a failed attempt says how many have failed. When the saves can't be read, or in the library, Escape opens the menu (Back; Use the save that can still be read, when one save can't be read but the other can; Restart this role for the saves; Choose another adventure in the library) |
+| Menu | Escape from a scene or an ending: Continue, Restart this role, Choose another role (when the role isn't fixed), Choose another adventure (in the library). Opened from the error screen, Continue reads Back and the restart's confirmation offers "Esc: back"; Use the save that can still be read asks first too ("Enter: use that save  Esc: back"). Leaving a role whose last save failed tries to save once more; if that fails, it asks before leaving without the unsaved progress |
 
 The interaction principles are fixed even though the exact keys are not:
 - Any key finishes a typewriter reveal at once. That key does nothing else.
 - Number keys pick actions directly.
 - Outside text entry, letter keys can be shortcuts. In text entry, every printable key types.
 - Every key binding lives in one table in the engine. A platform only translates its physical keys into `KeyEvent`s.
+
+## Sound cues
+
+Sound is optional and never the only signal. The engine expresses what happened as a neutral **cue** (`tandem/cue.hpp`: reveal, keystroke, move, select, back, accepted, rejected, ending, problem), each going with something the screen shows. `Game` queues cues in a fixed 16-entry ring and a platform drains them with `Game::takeCues()` after `handleKey()` and `tick()`, as it checks `needsRender()`; a platform without sound ignores them. As with frames ([ADR-0002](adr/0002-engine-owned-framebuffer.md)), the engine also renders the sounds: `CueVoice` (`tandem/sound.hpp`) turns a cue into 16-bit PCM with integer arithmetic only, so every platform plays the same samples, and host tests pin them. The engine never calls an audio API. The headless runner reports cues in its JSON, `tandem-cues` writes them as WAV files, and the simulator plays them on request (`--sound`, F10). The firmware has no sound yet. Research, design and the device plan: [docs/research/audio.md](research/audio.md).
 
 ## Ownership while work runs in parallel
 
