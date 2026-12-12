@@ -3,6 +3,7 @@
 
   card_check.py identify --before BEFORE.plist --after AFTER.plist --out RECORD.json
   card_check.py check --disk /dev/diskN --target RECORD.json
+  card_check.py volume --card /Volumes/NAME --target RECORD.json [--manifest MANIFEST.json]
 
 identify  BEFORE and AFTER are `diskutil list -plist external physical`, saved
           by the owner with the card out, then in. Refuses, and records
@@ -22,6 +23,15 @@ check     Just before the erase, chained as `check ... && diskutil eraseDisk
           list -plist external physical` must list that disk and no other,
           with the same partitions; a fresh `diskutil info -plist` must give
           the same recorded properties; and the rules above must still hold.
+
+volume    Before the Mac writes files to the card (stage 4's copy, and each
+          later stage that changes the card): --card must be a volume mounted
+          at /Volumes/<name>, on a FAT file system, whose whole disk is the only
+          external physical disk attached, passes the rules above, and has the
+          recorded device properties (an erase or a re-insertion may change
+          its identifier, partitions and scheme, which are not compared).
+          With --manifest (card_manifest.py create's record), the card must
+          also hold the sentinel file recorded there, with the same SHA-256.
 
 What this establishes: the disk being erased is the one whole disk that
 appeared when the owner inserted the card, nothing else external was attached
@@ -45,6 +55,7 @@ listing), 3 diskutil not found, 5 diskutil failed. JSON on stdout
 """
 
 import argparse
+import hashlib
 import json
 import os
 import plistlib
@@ -57,6 +68,12 @@ from pathlib import Path
 MAX_BYTES = 2 * 1024**4  # 2 TiB
 BUSES = ("USB", "Secure Digital")
 DISK_RE = re.compile(r"^/dev/disk\d+$")
+VOLUMES = "/Volumes"
+SENTINEL = "tandem-sentinel.txt"
+# Device properties an erase or a re-insertion doesn't change: what the
+# volume check compares with the record.
+DEVICE_KEYS = ("MediaName", "IORegistryEntryName", "DeviceTreePath", "BusProtocol", "Internal", "RemovableMedia",
+               "Removable", "Ejectable", "WholeDisk", "TotalSize", "Size", "DeviceBlockSize", "MediaType")
 
 # What the record keeps, and where each key name is known from. Keys diskutil
 # doesn't print are recorded as null, and must still be absent at check.
@@ -302,6 +319,72 @@ def cmd_check(args):
     return result
 
 
+def is_fat(volume):
+    """Whether `diskutil info -plist` describes a FAT volume. The plist key
+    names are [?] for a card reader: FilesystemType "msdos", or a
+    personality or name with FAT in it. None present refuses."""
+    if volume.get("FilesystemType") == "msdos":
+        return True
+    names = (volume.get(k) for k in ("FilesystemPersonality", "FilesystemName", "FilesystemUserVisibleName"))
+    return any(isinstance(n, str) and "FAT" in n.upper() for n in names)
+
+
+def sentinel_digest(manifest_path):
+    try:
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        entries = manifest["entries"]
+        found = [e for e in entries if isinstance(e, dict) and e.get("path") == SENTINEL]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise UsageError(f"cannot read the card manifest {manifest_path}: {e}") from e
+    if len(found) != 1 or not isinstance(found[0].get("sha256"), str):
+        raise UsageError(f"{manifest_path} records no {SENTINEL}")
+    return found[0]["sha256"]
+
+
+def cmd_volume(args):
+    record = load_target(args.target)
+    want_sentinel = sentinel_digest(args.manifest) if args.manifest else None
+    card = os.path.realpath(args.card)
+    result = {"version": 1, "command": "volume", "ok": False, "card": args.card, "refusals": []}
+    if os.path.dirname(card) != VOLUMES or not os.path.ismount(card):
+        raise UsageError(f"{args.card!r} is not a volume mounted at {VOLUMES}/<name>: set CARD to the card's path, "
+                         "such as /Volumes/TANDEM")
+    volume = diskutil("info", "-plist", card)
+    parent = volume.get("ParentWholeDisk")
+    if not isinstance(parent, str) or not re.fullmatch(r"disk\d+", parent):
+        result["refusals"].append(f"diskutil names no whole disk behind {card}")
+        return result
+    disk = "/dev/" + parent
+    try:
+        now = whole_disks(diskutil("list", "-plist", "external", "physical"), "diskutil list")
+    except ValueError as e:
+        raise DiskutilError(str(e)) from e
+    info = diskutil("info", "-plist", disk)
+    root = diskutil("info", "-plist", "/")
+    reasons = []
+    if volume.get("MountPoint") != card:
+        reasons.append(f"diskutil reports the volume mounted at {volume.get('MountPoint')!r}, not {card}")
+    if not is_fat(volume):
+        reasons.append("not a FAT file system (stage 4, step 3)")
+    if set(now) != {parent}:
+        reasons.append(f"external physical disks now: {', '.join(sorted(now)) or 'none'}; only {parent} may be "
+                       "attached")
+    reasons += differences({k: record["info"].get(k) for k in DEVICE_KEYS},
+                           {k: jsonable(info.get(k)) for k in DEVICE_KEYS}, "info")
+    reasons += refusals_for(disk, info, root)
+    if want_sentinel is not None:
+        try:
+            with open(os.path.join(card, SENTINEL), "rb") as f:
+                got = hashlib.sha256(f.read()).hexdigest()
+        except OSError:
+            got = None
+        if got != want_sentinel:
+            reasons.append(f"the card's {SENTINEL} is {'missing' if got is None else 'not the recorded one'}")
+    result.update(summary(disk, info, now.get(parent)))
+    result.update({"ok": not reasons, "refusals": reasons})
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Bind an SD card erase to the card the owner inserted (docs/hardware-session-1.md, stage 4). "
@@ -315,12 +398,17 @@ def main(argv=None):
     p = sub.add_parser("check", help="confirm a disk is the recorded card, unchanged (before the erase)")
     p.add_argument("--disk", required=True, help="the whole disk to erase, e.g. /dev/disk4")
     p.add_argument("--target", required=True, help="card record written by identify")
+    p = sub.add_parser("volume", help="confirm a mounted volume is on the recorded card (before writing files)")
+    p.add_argument("--card", required=True, help="the mounted card, e.g. /Volumes/TANDEM")
+    p.add_argument("--target", required=True, help="card record written by identify")
+    p.add_argument("--manifest", help="card_manifest.py create's record: the sentinel must match it")
     args = parser.parse_args(argv)
 
     try:
         if args.command == "check" and not DISK_RE.match(args.disk):
             raise UsageError(f"{args.disk!r} is not a whole-disk node such as /dev/disk4")
-        result = cmd_identify(args) if args.command == "identify" else cmd_check(args)
+        commands = {"identify": cmd_identify, "check": cmd_check, "volume": cmd_volume}
+        result = commands[args.command](args)
     except UsageError as e:
         log(str(e))
         return 2
