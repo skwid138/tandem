@@ -306,10 +306,10 @@ def load_mac_list(path):
 # --- Talking to the device (read-only) ---
 
 
-def run_esptool(esptool, port, args):
+def run_esptool(esptool, port, args, timeout=180):
     cmd = [str(esptool), "--chip", "esp32s3", "--port", port, "--before", "no-reset", "--after", "no-reset", *args]
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as e:
         raise EsptoolError(f"esptool {args[0]} timed out") from e
     except OSError as e:
@@ -466,14 +466,20 @@ def load_target(path):
     return mac
 
 
-def cmd_check(args, deny):
-    target = load_target(args.target)
-    facts, _ = read_device(args.esptool, args.port, with_table=False)
+def check_target(esptool, port, target, deny):
+    """The device facts on `port`, and why it is not the target with MAC `target` ([] if it is)."""
+    facts, _ = read_device(esptool, port, with_table=False)
     reasons = refusals_for(facts, deny)
     if len(facts["macs"]) == 1 and facts["macs"][0] != target:
         reasons.append("the MAC is not the target's: wrong device or wrong port")
     if target in deny:
         reasons.append("the target record's MAC is on a deny list")
+    return facts, reasons
+
+
+def cmd_check(args, deny):
+    target = load_target(args.target)
+    facts, reasons = check_target(args.esptool, args.port, target, deny)
     return {"version": 1, "command": "check", "ok": not reasons, "refusals": reasons, "device": facts}
 
 

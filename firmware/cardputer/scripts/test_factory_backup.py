@@ -1,0 +1,526 @@
+#!/usr/bin/env python3
+"""Tests for factory_backup.py, against a fake esptool and a synthetic 8 MiB flash.
+
+No device, no serial port, nothing written outside a temporary folder. The fake
+prints what esptool v5.4.0 prints for these commands (esptool/__init__.py
+banner, cmds.py print_flash_id, get_security_info, read_flash_status,
+read_flash and verify_flash) and logs every invocation, so the tests also check
+that only read-only commands ever reach the device.
+
+The target record is made by the real device_gate.py identify against the same
+synthetic flash, so the two scripts are tested together.
+
+Run: python3 -I firmware/cardputer/scripts/test_factory_backup.py
+"""
+
+import hashlib
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+BACKUP = HERE / "factory_backup.py"
+GATE = HERE / "device_gate.py"
+sys.path.insert(0, str(HERE))
+import device_gate  # noqa: E402
+import factory_backup  # noqa: E402  (its constants are the contract checked here)
+
+TARGET_MAC = "aa:bb:cc:00:11:22"
+OTHER_MAC = "aa:bb:cc:44:55:66"
+LAB_MAC = "aa:bb:cc:99:88:77"
+FLASH_BYTES = 8 * 1024 * 1024
+
+FAKE_ESPTOOL = r'''
+import hashlib, json, os, shutil, sys
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps(args) + "\n")
+sub = next(a for a in args if not a.startswith("-") and a not in (
+    "esp32s3", os.environ["FAKE_PORT"], "no-reset", "keep"))
+if os.environ.get("FAKE_FAIL_ON") == sub:
+    print("A fatal error occurred: Failed to connect to ESP32-S3: No serial data received.", file=sys.stderr)
+    sys.exit(2)
+print(f"Connected to ESP32-S3 on {os.environ['FAKE_PORT']}:")
+print(f"{'Chip type:':<20}ESP32-S3 (QFN56) (revision v0.2)")
+print(f"{'Features:':<20}Wi-Fi, BT 5 (LE), Dual Core + LP Core, 240MHz, Embedded Flash 8MB (GD)")
+print(f"{'MAC:':<20}{os.environ['FAKE_MAC']}")
+print()
+print("Stub flasher is already running. No upload is necessary.")
+flash = os.environ["FAKE_FLASH"]
+if sub == "flash-id":
+    print("Flash Memory Information:")
+    print("Manufacturer: c8")
+    print("Device: 4017")
+    print("Detected flash size: 8MB")
+elif sub == "get-security-info":
+    print("Security Information:")
+    print("Flags: 0x00000000 (0b0)")
+    print("Secure Boot: Disabled")
+    print("Flash Encryption: Disabled")
+elif sub == "read-flash-status":
+    print("Flash memory status: 0x0000")
+elif sub == "read-flash":
+    i = args.index("read-flash")
+    address, size, out = int(args[i + 1], 0), int(args[i + 2], 0), args[i + 3]
+    with open(flash, "rb") as f:
+        f.seek(address)
+        data = f.read(size)
+    with open(out, "wb") as f:
+        f.write(data)
+    print(f"Read {len(data)} bytes from {address:#010x} in 0.1 seconds (327.7 kbit/s) to '{out}'.")
+elif sub == "verify-flash":
+    image_path = args[-1]
+    with open(image_path, "rb") as f:
+        image = f.read()
+    if os.environ.get("FAKE_CREATE"):
+        with open(os.environ["FAKE_CREATE"], "w") as f:
+            f.write('{"planted": true}')
+    if os.environ.get("FAKE_TOUCH_IMAGE"):
+        with open(image_path, "r+b") as f:
+            f.seek(0x100000)
+            f.write(b"\x00")
+    print(f"Verifying {len(image):#x} ({len(image)}) bytes at 0x00000000 in flash against '{image_path}'...")
+    if os.environ.get("FAKE_VERIFY_SILENT"):
+        sys.exit(0)
+    with open(flash, "rb") as f:
+        device = f.read(len(image))
+    if hashlib.md5(device).digest() == hashlib.md5(image).digest():
+        print("Verification successful (digest matched).")
+    else:
+        print("Verification failed (digest mismatch).")
+        print("A fatal error occurred: Verification failed.", file=sys.stderr)
+        sys.exit(2)
+else:
+    print(f"fake esptool: unexpected command {sub}", file=sys.stderr); sys.exit(9)
+'''
+
+READ_ONLY = {"flash-id", "get-security-info", "read-flash-status", "read-flash", "verify-flash"}
+
+
+def factory_table():
+    """M5Stack's factory layout sector, as device_gate.py expects it (FACTORY_LAYOUT, its MD5 entry, FF)."""
+    body = b""
+    for label, ptype, subtype, offset, size, flags in device_gate.FACTORY_LAYOUT:
+        body += (b"\xaa\x50" + bytes([ptype, subtype]) + offset.to_bytes(4, "little") + size.to_bytes(4, "little")
+                 + label.encode().ljust(16, b"\x00") + flags.to_bytes(4, "little"))
+    body += b"\xeb\xeb" + b"\xff" * 14 + hashlib.md5(body).digest()
+    return body.ljust(0x1000, b"\xff")
+
+
+def synthetic_flash(seed=b"factory"):
+    """8 MiB that stand in for a new device's flash: varied bytes, the factory table at 0x8000."""
+    block = hashlib.sha256(seed).digest() * 2048  # 64 KiB
+    data = bytearray(block * (FLASH_BYTES // len(block)))
+    data[0x8000:0x9000] = factory_table()
+    return bytes(data)
+
+
+class BackupTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.esptool = self.dir / "esptool"
+        self.esptool.write_text(f"#!{sys.executable} -I\n{FAKE_ESPTOOL}")
+        self.esptool.chmod(self.esptool.stat().st_mode | stat.S_IXUSR)
+        self.log = self.dir / "esptool-calls.jsonl"
+        self.port = str(self.dir / "cu.usbmodem-test")  # stands in for the device node
+        Path(self.port).write_text("")
+        self.flash = self.dir / "device-flash.bin"  # what the fake device holds
+        self.flash.write_bytes(synthetic_flash())
+        self.env = dict(os.environ, FAKE_LOG=str(self.log), FAKE_PORT=self.port, FAKE_MAC=TARGET_MAC,
+                        FAKE_FLASH=str(self.flash))
+        self.env.pop("PLATFORMIO_CORE_DIR", None)
+        self.deny = self.dir / "deny-macs.txt"
+        self.deny.write_text(LAB_MAC + "\n")
+        self.ev = self.dir / "ev"  # stands in for a session's evidence folder
+        self.ev.mkdir()
+        self.target = self.ev / "target.json"
+        self.image = self.ev / "factory-flash.bin"
+        self.record = self.ev / "factory-backup.json"
+        code = self.gate("identify", "--out", str(self.target), "--deny-mac-file", str(self.deny))
+        self.assertEqual(code, 0, "identify must accept the synthetic factory device")
+
+    def tearDown(self):
+        for path in self.ev.iterdir():
+            path.chmod(0o600)
+        self.tmp.cleanup()
+
+    def gate(self, *args):
+        proc = subprocess.run([sys.executable, "-I", str(GATE), *args, "--port", self.port,
+                               "--esptool", str(self.esptool)], capture_output=True, text=True, env=self.env)
+        return proc.returncode
+
+    def read_flash(self):
+        """What stage 1's read-flash leaves: the device's 8 MiB in the image file."""
+        shutil.copyfile(self.flash, self.image)
+
+    def run_backup(self, *args, port=None):
+        proc = subprocess.run([sys.executable, "-I", str(BACKUP), *args], capture_output=True, text=True, env=self.env)
+        result = json.loads(proc.stdout) if proc.stdout.strip() else None
+        return proc.returncode, result, proc.stderr
+
+    def verify(self, port=None, extra=()):
+        return self.run_backup("verify", "--port", self.port if port is None else port, "--esptool",
+                               str(self.esptool), "--deny-mac-file", str(self.deny), "--target", str(self.target),
+                               "--image", str(self.image), "--out", str(self.record), *extra)
+
+    def require(self, image=None, record=None, target=None):
+        return self.run_backup("require", "--target", str(target or self.target), "--image", str(image or self.image),
+                               "--record", str(record or self.record))
+
+    def calls(self):
+        return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
+
+    def assert_read_only_calls(self):
+        for call in self.calls():
+            self.assertEqual(call[:8], ["--chip", "esp32s3", "--port", self.port, "--before", "no-reset", "--after",
+                                        "no-reset"], call)
+            self.assertIn(call[8], READ_ONLY, call)
+
+    def assert_refused(self, code, result, text, record_must_not_exist=True):
+        self.assertEqual(code, 1, result)
+        self.assertFalse(result["ok"])
+        self.assertTrue(any(text in r for r in result["refusals"]), result["refusals"])
+        if record_must_not_exist:
+            self.assertFalse(self.record.exists())
+        self.assertEqual([p.name for p in self.ev.iterdir() if p.name.endswith(".tmp")], [])
+        self.assert_read_only_calls()
+
+    def verified(self):
+        self.read_flash()
+        code, result, err = self.verify()
+        self.assertEqual(code, 0, err)
+        return result
+
+
+class VerifyTest(BackupTest):
+    def test_valid_evidence_is_recorded_and_bound_to_the_target(self):
+        result = self.verified()
+        record = json.loads(self.record.read_text())
+        self.assertEqual(record, result)
+        self.assertEqual(record["command"], "factory-backup")
+        self.assertIs(record["ok"], True)
+        self.assertEqual(record["mac"], TARGET_MAC)
+        self.assertEqual(record["target_record_sha256"], hashlib.sha256(self.target.read_bytes()).hexdigest())
+        self.assertEqual(record["image"]["bytes"], FLASH_BYTES)
+        self.assertEqual(record["image"]["sha256"], hashlib.sha256(self.flash.read_bytes()).hexdigest())
+        self.assertEqual(record["image"]["partition_table_sha256"], hashlib.sha256(factory_table()).hexdigest())
+        self.assertEqual(record["verification"]["result"], "Verification successful (digest matched).")
+        self.assertEqual(factory_backup.VERIFY_OK, "Verification successful (digest matched).")  # esptool v5.4.0
+        self.assertEqual(stat.S_IMODE(self.record.stat().st_mode), 0o400)
+        self.assertEqual(stat.S_IMODE(self.image.stat().st_mode), 0o400)
+        self.assert_read_only_calls()
+        verify_calls = [c for c in self.calls() if c[8] == "verify-flash"]
+        self.assertEqual(verify_calls, [["--chip", "esp32s3", "--port", self.port, "--before", "no-reset", "--after",
+                                         "no-reset", "verify-flash", "--flash-mode", "keep", "--flash-freq", "keep",
+                                         "--flash-size", "keep", "0x0", str(self.image)]])
+
+    def test_the_device_is_checked_before_the_verification(self):
+        self.verified()
+        subs = [c[8] for c in self.calls()]
+        last_verify = len(subs) - 1 - subs[::-1].index("verify-flash")
+        self.assertEqual(subs[last_verify - 3:last_verify], ["flash-id", "get-security-info", "read-flash-status"])
+
+    def test_missing_image_is_refused(self):
+        code, result, _ = self.verify()
+        self.assert_refused(code, result, "can't be read")
+        self.assertEqual(self.calls()[-1][8], "read-flash")  # only identify's table read: no device contact
+
+    def test_truncated_image_is_refused(self):
+        self.read_flash()
+        with open(self.image, "r+b") as f:
+            f.truncate(FLASH_BYTES - 4096)
+        code, result, _ = self.verify()
+        self.assert_refused(code, result, f"not {FLASH_BYTES}")
+
+    def test_image_of_another_size_is_refused(self):
+        self.image.write_bytes(synthetic_flash() * 2)  # a 16 MB part read whole
+        code, result, _ = self.verify()
+        self.assert_refused(code, result, f"not {FLASH_BYTES}")
+
+    def test_symlinked_image_is_refused(self):
+        self.image.symlink_to(self.flash)
+        code, result, _ = self.verify()
+        self.assert_refused(code, result, "not a regular file")
+
+    def test_image_with_another_partition_table_is_refused(self):
+        other = bytearray(synthetic_flash())
+        other[0x8000:0x9000] = b"\xff" * 0x1000
+        self.image.write_bytes(bytes(other))
+        code, result, _ = self.verify()
+        self.assert_refused(code, result, "not the one identify read")
+
+    def test_failed_verification_is_refused(self):
+        self.read_flash()
+        with open(self.image, "r+b") as f:  # the read returned one wrong byte
+            f.seek(0x400000)
+            f.write(b"\x5a")
+        code, result, _ = self.verify()
+        self.assert_refused(code, result, "doesn't match the image")
+        self.assertIn("verify-flash", [c[8] for c in self.calls()])
+
+    def test_verification_without_the_success_line_is_refused(self):
+        self.read_flash()
+        self.env["FAKE_VERIFY_SILENT"] = "1"
+        code, result, _ = self.verify()
+        self.assert_refused(code, result, "not counted as verified")
+
+    def test_image_changed_during_verification_is_refused(self):
+        self.read_flash()
+        self.env["FAKE_TOUCH_IMAGE"] = "1"
+        code, result, _ = self.verify()
+        self.assert_refused(code, result, "changed during the verification")
+
+    def test_wrong_device_is_refused_before_any_verification(self):
+        self.read_flash()
+        self.env["FAKE_MAC"] = OTHER_MAC
+        code, result, _ = self.verify()
+        self.assert_refused(code, result, "not the target's")
+        self.assertNotIn("verify-flash", [c[8] for c in self.calls()])
+
+    def test_deny_listed_device_is_refused(self):
+        self.read_flash()
+        self.deny.write_text(TARGET_MAC + "\n")
+        code, result, _ = self.verify()
+        self.assert_refused(code, result, "deny list")
+        self.assertNotIn("verify-flash", [c[8] for c in self.calls()])
+
+    def test_no_device_on_the_port_records_nothing(self):
+        self.read_flash()
+        self.env["FAKE_FAIL_ON"] = "verify-flash"
+        code, result, err = self.verify()
+        self.assertEqual(code, 5)
+        self.assertIsNone(result)
+        self.assertIn("Nothing was recorded", err)
+        self.assertFalse(self.record.exists())
+
+    def test_existing_record_is_never_replaced(self):
+        self.verified()
+        before = self.record.read_bytes()
+        calls = len(self.calls())
+        self.image.chmod(0o600)
+        code, _, err = self.verify()
+        self.assertEqual(code, 2)
+        self.assertIn("never replaced", err)
+        self.assertEqual(self.record.read_bytes(), before)
+        self.assertEqual(len(self.calls()), calls, "an existing record stops verify before any device contact")
+
+    def test_record_appearing_during_the_verification_is_kept(self):
+        self.read_flash()
+        self.env["FAKE_CREATE"] = str(self.record)
+        code, _, err = self.verify()
+        self.assertEqual(code, 2)
+        self.assertIn("never replaced", err)
+        self.assertEqual(self.record.read_text(), '{"planted": true}')
+        self.assertEqual([p.name for p in self.ev.iterdir() if p.name.endswith(".tmp")], [])
+
+    def test_malformed_target_record_is_a_usage_error(self):
+        self.read_flash()
+        self.target.chmod(0o600)
+        self.target.write_text('{"version": 1, "command": "identify", "ok": true}')
+        code, _, err = self.verify()
+        self.assertEqual(code, 2)
+        self.assertIn("not a target record", err)
+        self.assertFalse(self.record.exists())
+
+    def test_unset_port_is_a_usage_error(self):
+        self.read_flash()
+        code, _, err = self.verify(port="")
+        self.assertEqual(code, 2)
+        self.assertFalse(self.record.exists())
+
+
+class RequireTest(BackupTest):
+    def setUp(self):
+        super().setUp()
+        self.verified()
+        self.calls_before = len(self.calls())
+
+    def tearDown(self):
+        self.assertEqual(len(self.calls()), self.calls_before, "require must never talk to the device")
+        super().tearDown()
+
+    def rewrite(self, path, data):
+        path.chmod(0o600)
+        path.write_bytes(data) if isinstance(data, bytes) else path.write_text(data)
+
+    def edit_record(self, change):
+        record = json.loads(self.record.read_text())
+        change(record)
+        self.rewrite(self.record, json.dumps(record))
+
+    def assert_require_refused(self, text, **kwargs):
+        code, result, err = self.require(**kwargs)
+        self.assertEqual(code, 1, err)
+        self.assertFalse(result["ok"])
+        self.assertTrue(any(text in r for r in result["refusals"]), result["refusals"])
+        self.assertIn("REFUSED:", err)
+
+    def test_valid_evidence_passes(self):
+        code, result, err = self.require()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["mac"], TARGET_MAC)
+        self.assertEqual(result["image"]["sha256"], hashlib.sha256(self.flash.read_bytes()).hexdigest())
+        self.assertIn("require: OK", err)
+
+    def test_missing_record_is_refused(self):
+        self.assert_require_refused("no readable backup record", record=self.ev / "absent.json")
+
+    def test_missing_image_is_refused(self):
+        self.assert_require_refused("can't be read", image=self.ev / "absent.bin")
+
+    def test_truncated_image_is_refused(self):
+        self.image.chmod(0o600)
+        with open(self.image, "r+b") as f:
+            f.truncate(FLASH_BYTES - 1)
+        self.assert_require_refused(f"not {FLASH_BYTES}")
+
+    def test_modified_image_is_refused(self):
+        data = bytearray(self.image.read_bytes())
+        data[FLASH_BYTES - 1] ^= 0xFF
+        self.rewrite(self.image, bytes(data))
+        self.assert_require_refused("not the recorded one")
+
+    def test_replaced_image_is_refused(self):
+        self.rewrite(self.image, synthetic_flash(b"another device"))
+        self.assert_require_refused("not the recorded one")
+
+    def test_record_for_another_target_is_refused(self):
+        self.edit_record(lambda r: r.update(mac=OTHER_MAC))
+        self.assert_require_refused("another device")
+
+    def test_replaced_target_record_is_refused(self):
+        target = json.loads(self.target.read_text())
+        target["device"]["port"] = "/dev/cu.usbmodem-other"
+        self.rewrite(self.target, json.dumps(target, indent=2))
+        self.assert_require_refused("not the one the backup was verified against")
+
+    def test_target_record_of_another_device_is_refused(self):
+        target = json.loads(self.target.read_text())
+        target["mac"] = OTHER_MAC
+        self.rewrite(self.target, json.dumps(target))
+        self.assert_require_refused("another device")
+
+    def test_malformed_target_record_is_refused(self):
+        self.rewrite(self.target, "not json")
+        self.assert_require_refused("cannot read the target record")
+
+    def test_failed_verification_record_is_refused(self):
+        self.edit_record(lambda r: r["verification"].update(result="Verification failed (digest mismatch)."))
+        self.assert_require_refused("no successful verification")
+
+    def test_record_that_is_not_ok_is_refused(self):
+        self.edit_record(lambda r: r.update(ok=1))
+        self.assert_require_refused("doesn't say the backup was verified")
+
+    def test_malformed_record_is_refused(self):
+        self.rewrite(self.record, '{"version": 1, "command": "factory-backup"')
+        self.assert_require_refused("no readable backup record")
+
+    def test_record_that_is_not_an_object_is_refused(self):
+        self.rewrite(self.record, "[]")
+        self.assert_require_refused("not a JSON object")
+
+    def test_incomplete_records_are_refused(self):
+        cases = {
+            "mac": "names no target MAC",
+            "target_record_sha256": "no target record digest",
+            "image": "has no image",
+            "verification": "no successful verification",
+            "command": "not a backup record",
+            "ok": "doesn't say the backup was verified",
+        }
+        original = self.record.read_text()
+        for key, text in cases.items():
+            with self.subTest(key=key):
+                self.rewrite(self.record, original)
+                self.edit_record(lambda r, key=key: r.pop(key))
+                self.assert_require_refused(text)
+
+    def test_incomplete_image_entries_are_refused(self):
+        cases = {"bytes": "image length", "sha256": "no image sha256",
+                 "partition_table_sha256": "no image partition_table_sha256"}
+        original = self.record.read_text()
+        for key, text in cases.items():
+            with self.subTest(key=key):
+                self.rewrite(self.record, original)
+                self.edit_record(lambda r, key=key: r["image"].pop(key))
+                self.assert_require_refused(text)
+
+    def test_record_claiming_another_length_is_refused(self):
+        self.edit_record(lambda r: r["image"].update(bytes=FLASH_BYTES - 4096))
+        self.assert_require_refused("image length")
+
+    def test_record_with_a_boolean_length_is_refused(self):
+        self.edit_record(lambda r: r["image"].update(bytes=True))
+        self.assert_require_refused("image length")
+
+    def test_record_with_another_image_digest_is_refused(self):
+        self.edit_record(lambda r: r["image"].update(sha256="0" * 64))
+        self.assert_require_refused("not the recorded one")
+
+    def forge_image_with_another_table(self):
+        """A full read whose table sector isn't the target's (say, taken after the game was written)."""
+        data = bytearray(synthetic_flash())
+        data[0x8000:0x9000] = b"\xff" * 0x1000
+        self.rewrite(self.image, bytes(data))
+        return hashlib.sha256(bytes(data)).hexdigest(), hashlib.sha256(b"\xff" * 0x1000).hexdigest()
+
+    def test_forged_record_for_an_image_with_another_table_is_refused(self):
+        image_sha, table_sha = self.forge_image_with_another_table()
+        self.edit_record(lambda r: r["image"].update(sha256=image_sha, partition_table_sha256=table_sha))
+        self.assert_require_refused("the record's partition table is not the target's")
+
+    def test_forged_record_naming_the_targets_table_for_another_image_is_refused(self):
+        image_sha, _ = self.forge_image_with_another_table()
+        self.edit_record(lambda r: r["image"].update(sha256=image_sha))
+        self.assert_require_refused("the backup image's partition table is not the recorded one")
+
+    def test_record_with_another_partition_table_is_refused(self):
+        self.edit_record(lambda r: r["image"].update(partition_table_sha256="0" * 64))
+        self.assert_require_refused("partition table")
+
+
+class CoreDirEsptoolTest(BackupTest):
+    """Without --esptool, the gate and the backup both run the esptool in $PLATFORMIO_CORE_DIR."""
+
+    def run_without_esptool_flag(self, script, *args):
+        proc = subprocess.run([sys.executable, "-I", str(script), *args], capture_output=True, text=True, env=self.env)
+        return proc.returncode, proc.stderr
+
+    def test_both_use_the_core_dirs_esptool(self):
+        core = self.dir / "shared-core"
+        tool = core / "packages" / "tool-esptool" / "esptool"
+        tool.parent.mkdir(parents=True)
+        shutil.copy2(self.esptool, tool)
+        self.env["PLATFORMIO_CORE_DIR"] = str(core)
+        self.read_flash()
+        code, err = self.run_without_esptool_flag(GATE, "check", "--port", self.port, "--target", str(self.target))
+        self.assertEqual(code, 0, err)
+        code, err = self.run_without_esptool_flag(BACKUP, "verify", "--port", self.port, "--target", str(self.target),
+                                                  "--image", str(self.image), "--out", str(self.record))
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.record.exists())
+
+    def test_a_core_dir_without_esptool_stops_both(self):
+        self.env["PLATFORMIO_CORE_DIR"] = str(self.dir / "empty-core")
+        self.read_flash()
+        calls = len(self.calls())
+        code, err = self.run_without_esptool_flag(GATE, "check", "--port", self.port, "--target", str(self.target))
+        self.assertEqual(code, 3, err)
+        self.assertIn("empty-core", err)
+        code, err = self.run_without_esptool_flag(BACKUP, "verify", "--port", self.port, "--target", str(self.target),
+                                                  "--image", str(self.image), "--out", str(self.record))
+        self.assertEqual(code, 3, err)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(len(self.calls()), calls)
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,320 @@
+#!/usr/bin/env python3
+"""Factory flash backup evidence for hardware sessions (docs/hardware-session-1.md).
+
+The owner decided (2026-12-12) that a verified full 8 MiB read of a new
+device's flash is a prerequisite to its first flash write. This script turns
+that into a gate:
+
+  verify   Run once, in stage 1, right after `esptool read-flash 0 ALL
+           <image>`, with the device still in download mode. Refuses, and
+           records nothing, unless:
+           - the image is a regular file of exactly 8,388,608 bytes;
+           - its partition-table sector (0x8000-0x8FFF) is byte for byte the
+             one identify read from the target (the target record's
+             partition_table_sha256): a read of another device, or of this one
+             after a write, doesn't match;
+           - the device on the port is still the recorded target (the device
+             gate's check: one MAC equal to the record's, on no deny list);
+           - `esptool verify-flash 0x0 <image>` reports "Verification
+             successful (digest matched)": the chip computes an MD5 of its own
+             flash and esptool compares it with the file's, a path
+             independent of the read's data transfer;
+           - the image is unchanged after the verification.
+           Then the image is made read-only and the backup record is created.
+           The record binds the target (its MAC and the SHA-256 of the target
+           record's exact bytes) to the image (its length and SHA-256) and to
+           the verification. It is never replaced, and appears whole or not
+           at all.
+
+  require  Before every flash write, chained as `require ... && esptool
+           write-flash ...`. Reads files only; never the device. Refuses
+           unless the record exists, is complete and well formed, says the
+           verification succeeded, names the target in the target record
+           (MAC, and the record's exact bytes: a target record replaced or
+           edited since doesn't match), and the image still has the recorded
+           length, SHA-256 and partition-table sector.
+
+What the backup holds: the 8 MiB of flash at 0x0, as this device's flash read
+back on the day. It does not hold the eFuses (base MAC, chip and flash
+configuration, security settings, calibration), which live in the chip, nor
+the flash chip's status register (its Quad Enable bit), nor the SD card.
+Writing it back would be an exact-device restoration: a separate operation the
+owner approves on its own, which this script never performs and the session-1
+runbook doesn't authorize. Going back to M5Stack's published factory demo is a
+different thing (the runbook's recovery path).
+
+Output: JSON on stdout ("version": 1), messages on stderr. Exit codes:
+0 verified and recorded (verify) or evidence complete (require), 1 refused,
+2 usage error, 3 esptool not found, 5 esptool failed (no device in download
+mode on that port, a read error).
+
+Stdlib only. Run with python3 -I.
+"""
+
+import argparse
+import datetime
+import hashlib
+import json
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+# python3 -I leaves the script's own directory off sys.path. The gate is the
+# sibling file in this directory of the repository, not an installed module.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import device_gate  # noqa: E402
+
+FLASH_BYTES = device_gate.FLASH_BYTES  # 8 MiB, the ADV's ESP32-S3FN8
+TABLE_START = device_gate.PARTITION_TABLE_OFFSET
+TABLE_END = TABLE_START + device_gate.PARTITION_TABLE_SIZE
+# esptool v5.4.0, cmds.py verify_flash: printed once per verified region when
+# the chip's MD5 of its flash equals the file's. Anything else is not success.
+VERIFY_OK = "Verification successful (digest matched)."
+VERIFY_FAILED = "Verification failed"
+RECORD_COMMAND = "factory-backup"
+VERIFY_METHOD = "esptool verify-flash 0x0: the chip's MD5 of its flash compared with the image's"
+SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+HASH_CHUNK = 1 << 20
+
+
+class UsageError(Exception):
+    pass
+
+
+def log(msg):
+    print(f"factory_backup: {msg}", file=sys.stderr)
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def image_facts(path):
+    """(facts, problems) for the backup image at `path`: its length, SHA-256 and table sector's SHA-256."""
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        return None, [f"the backup image {path} can't be read: {e.strerror or e}"]
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+        return None, [f"the backup image {path} is not a regular file"]
+    if st.st_size != FLASH_BYTES:
+        return None, [f"the backup image is {st.st_size} bytes, not {FLASH_BYTES} (the whole 8 MiB flash)"]
+    digest = hashlib.sha256()
+    table = bytearray()
+    size = 0
+    try:
+        with open(path, "rb") as f:
+            while chunk := f.read(HASH_CHUNK):
+                if size < TABLE_END and size + len(chunk) > TABLE_START:
+                    table += chunk[max(0, TABLE_START - size):TABLE_END - size]
+                digest.update(chunk)
+                size += len(chunk)
+    except OSError as e:
+        return None, [f"the backup image {path} can't be read: {e.strerror or e}"]
+    if size != FLASH_BYTES:
+        return None, [f"the backup image changed while it was read ({size} bytes)"]
+    return {"file": os.path.basename(path), "bytes": size, "sha256": digest.hexdigest(),
+            "partition_table_sha256": sha256_bytes(bytes(table))}, []
+
+
+def load_target(path):
+    """(mac, partition_table_sha256, sha256 of the record's bytes) of a target record written by identify."""
+    mac = device_gate.load_target(path)  # raises device_gate.UsageError unless it is one
+    raw = Path(path).read_bytes()
+    record = json.loads(raw)
+    table = record.get("device", {}).get("partition_table_sha256") if isinstance(record.get("device"), dict) else None
+    if not isinstance(table, str) or not SHA256_RE.match(table):
+        raise device_gate.UsageError(f"{path} has no partition_table_sha256: not a target record identify wrote")
+    return mac, table, sha256_bytes(raw)
+
+
+def write_once(out, record):
+    """Create `out` holding `record`, read-only, whole or not at all; never replace it."""
+    tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(record, f, indent=2)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o400)
+        try:
+            os.link(tmp, out)  # fails if `out` exists: a record is never replaced
+        except FileExistsError as e:
+            raise UsageError(f"{out} appeared during the verification; a backup record is never replaced") from e
+    finally:
+        os.unlink(tmp)
+
+
+def cmd_verify(args, deny):
+    out = Path(args.out)
+    if out.exists() or out.is_symlink():
+        raise UsageError(f"{out} exists; a backup record is never replaced")
+    if not out.parent.is_dir():
+        raise UsageError(f"{out.parent} is not a directory")
+    mac, target_table, target_sha = load_target(args.target)
+    result = {"version": 1, "command": "verify", "ok": False, "refusals": []}
+    image, problems = image_facts(args.image)
+    if not problems and image["partition_table_sha256"] != target_table:
+        problems.append("the image's partition table (0x8000) is not the one identify read from the target: "
+                        "a read of another device, or of this one after a write")
+    if problems:
+        result["refusals"] = problems
+        return result
+    facts, reasons = device_gate.check_target(args.esptool, args.port, mac, deny)
+    result["device"] = facts
+    if reasons:
+        result["refusals"] = reasons
+        return result
+    try:
+        text = device_gate.run_esptool(args.esptool, args.port, [
+            "verify-flash", "--flash-mode", "keep", "--flash-freq", "keep", "--flash-size", "keep",
+            "0x0", str(args.image)], timeout=600)
+    except device_gate.EsptoolError as e:
+        if VERIFY_FAILED not in str(e):
+            raise
+        result["refusals"] = ["verify-flash: the device's flash doesn't match the image: read it again"]
+        return result
+    if text.count(VERIFY_OK) != 1:
+        result["refusals"] = [f"verify-flash exited 0 without printing {VERIFY_OK!r}: not counted as verified"]
+        return result
+    after, problems = image_facts(args.image)
+    if problems or after != image:
+        result["refusals"] = problems or ["the image changed during the verification"]
+        return result
+    os.chmod(args.image, 0o400)
+    record = {
+        "version": 1,
+        "command": RECORD_COMMAND,
+        "ok": True,
+        "mac": mac,
+        "target_record_sha256": target_sha,
+        "image": image,
+        "verification": {"method": VERIFY_METHOD, "result": VERIFY_OK, "device": facts},
+        "created_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    write_once(out, record)
+    return record
+
+
+def record_problems(record):
+    """Why `record` is not a complete backup record ([] if it is)."""
+    if not isinstance(record, dict):
+        return ["the backup record is not a JSON object"]
+    problems = []
+    if record.get("version") != 1 or record.get("command") != RECORD_COMMAND:
+        problems.append("not a backup record written by factory_backup.py verify")
+    if record.get("ok") is not True:
+        problems.append("the record doesn't say the backup was verified")
+    if not isinstance(record.get("mac"), str) or not device_gate.MAC_RE.match(record["mac"]):
+        problems.append("the record names no target MAC")
+    if not isinstance(record.get("target_record_sha256"), str) or not SHA256_RE.match(record["target_record_sha256"]):
+        problems.append("the record has no target record digest")
+    image = record.get("image")
+    if not isinstance(image, dict):
+        problems.append("the record has no image")
+    else:
+        if type(image.get("bytes")) is not int or image["bytes"] != FLASH_BYTES:
+            problems.append(f"the record's image length is not {FLASH_BYTES}")
+        for key in ("sha256", "partition_table_sha256"):
+            if not isinstance(image.get(key), str) or not SHA256_RE.match(image[key]):
+                problems.append(f"the record has no image {key}")
+    verification = record.get("verification")
+    if not isinstance(verification, dict) or verification.get("result") != VERIFY_OK:
+        problems.append("the record has no successful verification")
+    return problems
+
+
+def cmd_require(args):
+    result = {"version": 1, "command": "require", "ok": False, "refusals": []}
+    try:
+        record = json.loads(Path(args.record).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        result["refusals"] = [f"no readable backup record at {args.record}: {e}"]
+        return result
+    problems = record_problems(record)
+    if problems:
+        result["refusals"] = problems
+        return result
+    try:
+        mac, target_table, target_sha = load_target(args.target)
+    except device_gate.UsageError as e:
+        result["refusals"] = [str(e)]
+        return result
+    if record["mac"] != mac:
+        problems.append("the backup record is for another device than the target record")
+    if record["target_record_sha256"] != target_sha:
+        problems.append("the target record is not the one the backup was verified against (replaced or edited)")
+    if record["image"]["partition_table_sha256"] != target_table:
+        problems.append("the record's partition table is not the target's")
+    image, image_problems = image_facts(args.image)
+    problems += image_problems
+    if image and image["sha256"] != record["image"]["sha256"]:
+        problems.append("the backup image's SHA-256 is not the recorded one: modified or replaced")
+    if image and image["partition_table_sha256"] != record["image"]["partition_table_sha256"]:
+        problems.append("the backup image's partition table is not the recorded one")
+    if problems:
+        result["refusals"] = problems
+        return result
+    result.update(ok=True, mac=mac, image=image, verified_utc=record.get("created_utc"))
+    return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Factory flash backup evidence: verify once, then require before every write "
+                    "(docs/hardware-session-1.md).")
+    sub = parser.add_subparsers(dest="command", required=True)
+    v = sub.add_parser("verify", help="verify the image against the device and create the backup record (stage 1)")
+    v.add_argument("--port", required=True, help="serial port of the device in download mode")
+    v.add_argument("--esptool", default=str(device_gate.default_esptool()),
+                   help="esptool executable (default: as device_gate.py)")
+    v.add_argument("--deny-mac-file", action="append", default=[],
+                   help="file of MACs that must never be written to, one per line (repeatable)")
+    v.add_argument("--target", required=True, help="target record written by device_gate.py identify")
+    v.add_argument("--image", required=True, help="the full flash read (8 MiB)")
+    v.add_argument("--out", required=True, help="backup record to create (never overwritten)")
+    r = sub.add_parser("require", help="refuse unless the backup evidence is complete (before every write)")
+    r.add_argument("--target", required=True, help="target record written by device_gate.py identify")
+    r.add_argument("--image", required=True, help="the full flash read (8 MiB)")
+    r.add_argument("--record", required=True, help="backup record written by verify")
+    args = parser.parse_args(argv)
+
+    try:
+        if args.command == "verify":
+            # An unset shell variable gives --port "". Never let esptool go
+            # looking for a device on its own.
+            if not args.port or not os.path.exists(args.port):
+                raise UsageError(f"port {args.port!r} does not exist: set PORT to the device's port")
+            if not os.access(args.esptool, os.X_OK):
+                log(f"esptool not found or not executable: {args.esptool}")
+                return 3
+            deny = set()
+            for path in args.deny_mac_file:
+                deny |= device_gate.load_mac_list(path)
+            result = cmd_verify(args, deny)
+        else:
+            result = cmd_require(args)
+    except (UsageError, device_gate.UsageError) as e:
+        log(str(e))
+        return 2
+    except device_gate.EsptoolError as e:
+        log(str(e))
+        log("is the device in download mode on that port? Nothing was recorded.")
+        return 5
+    json.dump(result, sys.stdout, indent=2)
+    sys.stdout.write("\n")
+    if result["ok"]:
+        image = result["image"]
+        log(f"{args.command}: OK, {image['bytes']} bytes, sha256 {image['sha256']}, target {result['mac']}")
+        return 0
+    for reason in result["refusals"]:
+        log(f"REFUSED: {reason}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
