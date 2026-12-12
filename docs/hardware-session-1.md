@@ -788,7 +788,7 @@ In a new session's evidence folder, first copy session 1's `target.json`, `card-
    diskutil eject "${CARD:?set CARD first}"
    ```
 
-   **Expect:** two lines per role played (`slot0` and `slot1`), under `example/` and `lighthouse/`.
+   **Expect:** a `slot0` line for each role played, and a `slot1` line for each role that has saved more than once (the slots alternate, ADR-0004), under `example/` and `lighthouse/`.
 
 4. Card into the device, connect USB. Restart one Dark Lighthouse role (Menu → Restart this role, Enter), take one action, unplug USB. Card into the Mac:
 
@@ -800,7 +800,7 @@ In a new session's evidence folder, first copy session 1's `target.json`, `card-
    diskutil eject "${CARD:?set CARD first}"
    ```
 
-   **Expect:** `FAILED` for exactly the two `lighthouse/slot*/<role>.sav` files of the restarted role, and `OK` for every other save file (`shasum` then warns that two checksums did not match: that is the expected result here). Then `card_manifest: compare: OK` and `exit 0`. **Failure:** any other save file `FAILED`, or a `CHANGED:`, `ADDED:` or `REMOVED:` line outside `/tandem/saves`: stop and report.
+   **Expect:** `FAILED` only for the restarted role's `lighthouse/slot*/<role>.sav` files recorded in step 3 (one or two of them), and `OK` for every other save file (`shasum` then warns that one or two checksums did not match: that is the expected result here). A restarted role that had only `slot0` also gains a `slot1`, which this list doesn't cover; the manifest comparison lists it under `/tandem/saves`. Then `card_manifest: compare: OK` and `exit 0`. **Failure:** any other save file `FAILED`, or a `CHANGED:`, `ADDED:` or `REMOVED:` line outside `/tandem/saves`: stop and report.
 
 5. Card into the device, connect USB: the restarted role starts over, the others resume. Quit the monitor and summarise the logs as in stage 9, without `--session 1`.
 
