@@ -124,6 +124,10 @@ constexpr std::string_view kDroppedRoleGone =
     "Progress that couldn't be saved was dropped: its role is no longer in this adventure.";
 constexpr std::string_view kResetFailed =
     "Couldn't start over: the saves couldn't be changed. Your progress is as it was.";
+// A recovery confirmed on a saves error after the card changed under it
+// (closeout review N1): the confirmation was for another adventure.
+constexpr std::string_view kAdventureChanged =
+    "The adventure changed on the card, so nothing was done. Press Enter to load it as it is now.";
 constexpr std::string_view kResetPending = "This role will start over once its content loads.";
 constexpr std::string_view kResetUnreachable =
     "Can't start over until adventure.toml loads: the saves can't be found without it.";
@@ -254,6 +258,48 @@ struct Game::Impl {
       case SaveSlots::Found::Unavailable:
         break;  // handled above
     }
+  }
+
+  // A role chosen on the title screen. The list on screen may be older than
+  // the card, so the adventure is loaded again and the role found by its id:
+  // its saves are then those of the id the card holds now, never the old
+  // id's (closeout review N1). A role that is gone shows the roles as they
+  // are now.
+  void chooseRole(int pick) {
+    const std::string roleId = adventure.roles[static_cast<std::size_t>(pick)].id;
+    if (!loadCurrentAdventure()) {
+      adventureLoaded = false;
+      showError();
+      return;
+    }
+    const int index = adventure.findRole(roleId);
+    if (index < 0) {
+      showTitle();
+      return;
+    }
+    startRole(index);
+  }
+
+  // Before a recovery confirmed on a saves error writes to the slots or
+  // plays from them: the card is remounted and the adventure loaded again,
+  // and the confirmation stands only if the adventure still has the id and
+  // the role it was shown for, with no other folder sharing the id
+  // (closeout review N1). Otherwise nothing is written: the error says why,
+  // and Enter loads the adventure as it is now, like any retry.
+  bool stillTheSameAdventure() {
+    const std::string id = adventure.id;
+    if (!refreshStorage() || !loadCurrentAdventure()) {
+      adventureLoaded = false;
+      showError();
+      return false;
+    }
+    if (adventure.id != id || adventure.findRole(chosenRole) < 0) {
+      error = kAdventureChanged;
+      showError();
+      return false;
+    }
+    savesStale = false;  // just remounted
+    return true;
   }
 
   // Loads the current adventure's adventure.toml. In the library an id that
@@ -563,6 +609,12 @@ struct Game::Impl {
       const SaveSlots::Restarted restarted = slots.restart(toPortable(role, fresh));
       if (!restarted.done) {
         savesStale = true;  // a write failed: refresh before the next one
+        // Unless the newest save is untouched and nothing can load in its
+        // place, the card may no longer hold the progress being played: say
+        // saving failed, so leaving asks first (closeout review N2).
+        if (!restarted.kept || restarted.unknown) {
+          saveFailed = true;
+        }
         restartText = std::string(kRestartFailed) + slots.unreadablePath() + std::string(kRestartFailedEnd) +
                       std::string(restartTail(restarted, kRestartAsItWas));
         showMessage(restartText, scene().title, ScreenId::Scene, false);
@@ -579,14 +631,13 @@ struct Game::Impl {
     // come back after a reset, so reset the slots now if the adventure tells
     // where they are, and forget the kept progress; the role then starts
     // fresh once its content loads.
-    const int index = adventureLoaded ? adventure.findRole(chosenRole) : -1;
     // A restart from here reads and writes the slots: a card put back since
-    // the error was shown must be remounted first, or it reads as damaged.
-    if (index >= 0 && !saves.refresh()) {
-      error = kSavesUnavailable;
-      showError();
+    // the error was shown must be remounted first, or it reads as damaged,
+    // and the adventure must still be the one the restart was confirmed for.
+    if (adventureLoaded && adventure.findRole(chosenRole) >= 0 && !stillTheSameAdventure()) {
       return false;
     }
+    const int index = adventureLoaded ? adventure.findRole(chosenRole) : -1;
     SaveSlots::Restarted restarted;
     if (index >= 0) {
       const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
@@ -649,15 +700,16 @@ struct Game::Impl {
   // first, so a card put back since is read afresh.
   void playFromReadable() {
     // The entry is offered only on this role's saves error, so the role is
-    // there; a card that can't be remounted is reported as for a restart.
-    const int index = adventureLoaded ? adventure.findRole(chosenRole) : -1;
-    if (index < 0 || !saves.refresh()) {
+    // there; a card that can't be remounted, or holds another adventure
+    // now, is reported as for a restart.
+    if (!adventureLoaded || adventure.findRole(chosenRole) < 0) {
       error = kSavesUnavailable;
       showError();
       return;
     }
-    savesStale = false;  // just remounted
-    startRole(index, &consent);
+    if (stillTheSameAdventure()) {
+      startRole(adventure.findRole(chosenRole), &consent);
+    }
   }
 
   // After a write to the saves failed (a save, or a restart), the card may
@@ -1014,7 +1066,7 @@ struct Game::Impl {
     if (screen == ScreenId::Library) {
       chooseAdventure(pick);
     } else if (screen == ScreenId::Title) {
-      startRole(pick);
+      chooseRole(pick);
     } else if (screen == ScreenId::Menu) {
       pickMenu(pick);
     } else {

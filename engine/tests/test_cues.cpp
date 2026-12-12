@@ -379,7 +379,9 @@ TEST_CASE("back on an ending after a refused restart: no second Ending") {
   press(g, Key::Enter);  // Restart
   press(g, Key::Enter);  // confirmed, refused: a notice
   REQUIRE(g.snapshot().screen == "message");
-  CHECK(drained(g) == "back move select select");
+  // The write that failed leaves its file unknown, so saving shows as failed
+  // (closeout review N2): the Problem cue, not a second Select.
+  CHECK(drained(g) == "back move select problem");
   press(g, Key::Enter);  // back to the ending
   REQUIRE(g.snapshot().screen == "ending");
   CHECK(drained(g) == "select");
