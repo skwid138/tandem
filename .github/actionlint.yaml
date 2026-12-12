@@ -1,0 +1,8 @@
+# actionlint 1.7.12 (2026-03) predates the ubuntu-26.04 runner label, which
+# GitHub lists as a hosted-runner label (actions/runner-images README, "Available
+# Images", checked 2026-12-10). Ignore only that unknown-label error. Drop this
+# once actionlint knows the label.
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      - 'label "ubuntu-26\.04" is unknown'

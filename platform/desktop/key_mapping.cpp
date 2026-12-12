@@ -19,6 +19,8 @@ SimCommand simCommandFor(SDL_Keycode key, Uint16 mod, bool repeat) {
       return (mod & KMOD_SHIFT) ? SimCommand::ReloadBoth : SimCommand::ReloadActive;
     case SDLK_F6:
       return SimCommand::ResetActive;
+    case SDLK_F10:
+      return SimCommand::ToggleSound;
     case SDLK_F12:
       return SimCommand::Screenshot;
     case SDLK_q:

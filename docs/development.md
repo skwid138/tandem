@@ -1,0 +1,163 @@
+# Development and CI
+
+How the project is built and checked, how to run each CI job on your own machine, and why the firmware build in CI is set up the way it is. The working agreement (TDD, commits, pull requests, privacy) is in [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## What runs where
+
+| Workflow | Runs on | What it checks |
+|---|---|---|
+| [`ci.yml`](../.github/workflows/ci.yml) (**CI**) | every pull request; pushes to `main` | engine, host storage, headless runner and desktop simulator (Linux and macOS), sanitizers, firmware host tests, the content validator on three Python versions, and the workflows themselves |
+| [`secret-scan.yml`](../.github/workflows/secret-scan.yml) | every pull request; pushes to `main` | gitleaks over the new commits, through the maintainer's shared reusable workflow |
+| [`firmware.yml`](../.github/workflows/firmware.yml) (**firmware**) | every pull request and push to `main`; manual dispatch | a change classification; when the change can affect the firmware, the PlatformIO firmware build, its image and symbol gates, a byte-identical rebuild and the engine guard's negative test; always, the `firmware gate` verdict (see [Firmware in CI](#firmware-in-ci)) |
+
+### Check names
+
+These are the exact names GitHub shows, for use as required status checks:
+
+| Check | Job | Runs |
+|---|---|---|
+| `build and test (Linux, GCC)` | `ci.yml` `desktop` | CMake build of everything with GCC 15 on Ubuntu 26.04 and SDL2 2.32 from apt; all CTest tests, including the walkthroughs, the simulator under SDL's dummy video driver, the font table check and the content validation of the reference adventures (`content/example`, `content/lighthouse`) |
+| `build and test (macOS, Apple clang)` | `ci.yml` `desktop` | the same on macOS 26 with Apple clang and Homebrew's `sdl2-compat` |
+| `sanitizers (Linux, Clang, ASan and UBSan)` | `ci.yml` `sanitizers` | engine, host and headless runner tests built with AddressSanitizer (leak detection on) and UndefinedBehaviorSanitizer, every finding fatal; Clang 21, the image's default `clang++` |
+| `firmware host tests (Linux, GCC)` | `ci.yml` `firmware-host` | `firmware/cardputer/host-tests` (CTest), and every `firmware/cardputer/scripts/test_*.py`: the image check, the wrong-device gate that runs before flash writes (against a fake esptool), the SD card check (against a fake `diskutil`), the card manifest and the status summary. Each must end in a plain `OK`; a skip, an expected failure or no tests fails the job |
+| `content validator (Python 3.12)` | `ci.yml` `validator` | in `tools/validate`: `uv sync --locked`, ruff, ruff format, mypy, pytest, and the validator on `content/example` |
+| `content validator (Python 3.13)` | `ci.yml` `validator` | the same on 3.13 |
+| `content validator (Python 3.14)` | `ci.yml` `validator` | the same on 3.14 |
+| `CI tooling (actionlint, gate tests)` | `ci.yml` `tooling` | actionlint (with shellcheck) on every workflow, and the test gate's own tests |
+| `gitleaks / gitleaks` | `secret-scan.yml` | the secret scan |
+| `firmware changes` | `firmware.yml` `changes` | [`firmware_gate.py`](../.github/scripts/firmware_gate.py) `classify`: build or skip, with the reason and every changed path in the summary |
+| `firmware build (PlatformIO, Linux)` | `firmware.yml` `build` | the firmware build, only when `firmware changes` decided to build; **not** for a required check, because it is skipped otherwise |
+| `firmware gate` | `firmware.yml` `gate` | always: passes only if the classification succeeded and was honoured (a required build succeeded, or an unneeded one was skipped). **This is the firmware check to require**, once it has been seen on a pull request |
+
+**Why the gate job exists.** A required check from a workflow filtered by path never reports on a pull request that doesn't touch those paths, so GitHub would wait for it forever. So the firmware workflow has no path filter. It runs on every pull request, decides for itself, and reports one stable check, `firmware gate`, that is always there.
+
+**The classification is conservative** (`firmware_gate.py`, tested in `test_firmware_gate.py`):
+- **What it skips:** only a change whose every path is documentation (`docs/`, any `*.md`, `LICENSE`) or adventure content (`content/`), which the firmware build never reads. Anything else builds, including `.github/`, build scripts, `.gitignore` and engine tests.
+- **How it compares:** a pull request is compared from the merge base of its base and head (GitHub's "Files changed"); a push, from the commit before it. The checkout has the whole history, and renames count as a deletion plus an addition.
+- **It builds whenever in doubt:** an unusable base (a new branch, a force push, all zeros), an empty diff, or any other event.
+- **What fails the gate:** a git failure (an error, not a decision); a failed or cancelled classification; a required build that failed, was cancelled or was skipped.
+- **When it runs again:** a pull request is classified again when it is opened, pushed, reopened or edited. Editing covers retargeting to another base; editing only the description re-runs it too.
+- **No merge queue support:** the workflow has no `merge_group` trigger. If a merge queue ever requires `firmware gate`, add one first, or the queue will wait for a check that never comes.
+- **The build also asserts the engine guard's pre-link check ran** for both environments, by finding its line in the build log, so a PlatformIO change that dropped the action would fail the build.
+
+### Nothing is reported as passed that didn't run
+
+CTest exits 0 when a test is skipped or disabled, and when an optional test was never registered (the content validation test needs `uv`; the font table check needs Python 3). pytest exits 0 with skipped tests. So every job that runs tests hands the JUnit report to [`.github/scripts/junit_gate.py`](../.github/scripts/junit_gate.py), which:
+
+- fails on any failed, skipped, disabled or not-run test, including a doctest case skipped inside a test that CTest counts as passed;
+- fails when a test the job lists with `--require` is missing from the report, which is how a test that was silently not registered is caught;
+- reads doctest's summary line and fails closed on one it can't read in full (doctest's `--no-skipped-summary` drops the skipped count) or on a run with no test case; a test listed with `--doctest` must also show that summary, because doctest's `--minimal` prints nothing when everything passes;
+- fails closed on anything it doesn't recognise: an unknown status, counts that disagree with the listed tests, an empty or unreadable report;
+- writes every test it saw, and what the job leaves to another job on purpose (`--note`), to the job's summary page.
+
+Its tests (`.github/scripts/test_junit_gate.py`) include an end-to-end run against a real CTest; CI sets `REQUIRE_CMAKE=1` so that test can never skip there. A targeted mutation check (each guarded condition broken in a scratch copy, 2026-12-10) first found two conditions no test covered; tests were added. After the doctest checks were added, all 22 mutants fail the suite.
+
+The required test names (`--require`, `--doctest`) are listed in `ci.yml`. Renaming or removing one of those tests means updating `ci.yml` in the same change. A new test needs no change: it is gated as soon as it is registered, and so is a new `firmware/cardputer/scripts/test_*.py`.
+
+## Running the checks locally
+
+Every command runs from the repository root and is zsh- and bash-safe.
+
+### Build and test (macOS or Linux)
+
+Requirements: CMake 3.20 or newer (CI's report flags need 3.21), a C++17 compiler, SDL2, Python 3 and [uv](https://docs.astral.sh/uv/). macOS: Xcode Command Line Tools, then `brew install cmake sdl2-compat uv`. Debian or Ubuntu: `sudo apt-get install build-essential cmake libsdl2-dev python3`, and uv from its installer or your package manager.
+
+```sh
+cmake -S . -B build -DTANDEM_BUILD_TESTS=ON -DTANDEM_BUILD_SIMULATOR=ON
+cmake --build build -j
+ctest --test-dir build --output-on-failure --no-tests=error --test-output-size-passed 1048576 --output-junit ctest-junit.xml
+python3 -I .github/scripts/junit_gate.py build/ctest-junit.xml --require validate_example_content --require tandem_font_table_up_to_date
+```
+
+The last command is the CI gate (in CI it also requires one test from each component; see `ci.yml`). Without `uv` on `PATH`, CMake prints `uv not found: the content validation test is not registered`, and the gate then fails on the missing `validate_example_content` instead of reporting success.
+
+### Sanitizers
+
+Apple clang supports ASan and UBSan too (leak detection is a Linux feature):
+
+```sh
+cmake -S . -B build-san -DTANDEM_BUILD_SIMULATOR=OFF -DCMAKE_BUILD_TYPE=Debug "-DCMAKE_CXX_FLAGS=-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer"
+cmake --build build-san -j
+ctest --test-dir build-san --output-on-failure --exclude-regex '^validate_'
+```
+
+### Firmware host tests
+
+```sh
+cmake -S firmware/cardputer/host-tests -B build-fw-tests
+cmake --build build-fw-tests -j
+ctest --test-dir build-fw-tests --output-on-failure
+python3 -I firmware/cardputer/scripts/test_image_check.py
+python3 -I firmware/cardputer/scripts/test_device_gate.py
+python3 -I firmware/cardputer/scripts/test_card_check.py
+python3 -I firmware/cardputer/scripts/test_card_manifest.py
+python3 -I firmware/cardputer/scripts/test_status_summary.py
+```
+
+### Content validator
+
+```sh
+cd tools/validate
+uv sync --locked
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked mypy
+uv run --locked pytest -rs
+```
+
+To try another Python, set it for the session first, for example `export UV_PYTHON=3.14`, then run the same commands. `uv` downloads that Python if it isn't installed.
+
+### Workflows and the gate
+
+```sh
+actionlint
+REQUIRE_CMAKE=1 python3 -I -m unittest discover -s .github/scripts -p 'test_*.py'
+```
+
+actionlint picks up `.github/actionlint.yaml`, which only silences its unknown-label error for `ubuntu-26.04` (a GitHub-hosted label newer than actionlint 1.7.12).
+
+## Workflow security
+
+- `permissions: contents: read` at the top of every workflow; no job asks for more. The repository's default token is read-only as well.
+- Every action is pinned to a full commit SHA, with its version in a comment, and Dependabot proposes updates weekly ([`.github/dependabot.yml`](../.github/dependabot.yml): GitHub Actions and the validator's `uv.lock`).
+- `actions/checkout` runs with `persist-credentials: false`. No workflow uses a secret, publishes anything, or uploads an artifact.
+- Downloads are checked: uv against setup-uv's bundled SHA-256 (`require-checksums: true`), actionlint against its release checksum, and PlatformIO Core with its Python dependencies against the hashes in [`firmware/cardputer/requirements-pio.txt`](../firmware/cardputer/requirements-pio.txt) (`--require-hashes`), since what it installs feeds the package cache that `main`'s runs share. The PlatformIO registry checks its own packages.
+- A new push to a pull request cancels that pull request's older run. Every other run (each push to `main`, each manual dispatch) gets a concurrency group of its own (`github.run_id`), so it is never cancelled. A shared group for `main` would not do: GitHub keeps at most one pending run per group and cancels the one it replaces, and `queue: max`, which lifts that, can't be combined with `cancel-in-progress` and isn't known to actionlint 1.7.12 [V: [workflow syntax, `concurrency`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency), 2026-12-10].
+- Runner images are pinned by label (`ubuntu-26.04`, `macos-26`), so a move of `ubuntu-latest` can't silently change the compiler. Moving to a new image is a deliberate edit. Labels and compilers: [actions/runner-images](https://github.com/actions/runner-images#available-images) README and `images/ubuntu/toolsets/toolset-2604.json` (GCC 15.2 as `g++`, Clang 21 as `clang++`) at commit `1937559d`, 2026-12-10 [V]; Ubuntu 26.04's `libsdl2-dev` is SDL 2.32.10 [V: packages.ubuntu.com, 2026-12-10].
+
+## Firmware in CI
+
+**Decision (2026-12-10):** build the firmware in CI on Linux, build only, in its own workflow. Nothing is uploaded.
+
+**Amended (2026-12-11, pre-hardware closeout):**
+- The workflow runs on every pull request and push to `main`, and builds when its own classification says the change can affect the firmware.
+- `firmware gate` always reports, so it can be required ([Check names](#check-names)).
+- Each build also proves the engine guard (closeout N3). With the libraries installed, it points the engine link at a copy of `engine/` outside the checkout, and the build must refuse it before compiling.
+- The build itself stays unrequired.
+
+Why build it at all:
+
+- Every PlatformIO build runs the firmware's own safety gates: the app-only image check, the Launcher slot budget and the audit that no flash-write, NVS, SD-format, Wi-Fi or Bluetooth start-up code is linked ([firmware README](../firmware/cardputer/README.md#what-every-build-checks)). CI is the only place they run automatically.
+- The device compiles the engine with a different compiler and standard library (GCC 14 for Xtensa, libstdc++, C++20) than the desktop. That has broken the device build once already while every desktop check passed ([research notes](research/embedded-platform.md), the `std::quoted` clash at `6d97dfe`) [V].
+
+Cost and size:
+
+- The pinned packages for Linux are about 1.2 GB to download: the Xtensa toolchain 330 MB, the RISC-V toolchain 585 MB (the platform requires it), the ESP32-S3 libraries 86 MB, esptool 86 MB, the framework 49 MB, plus two debuggers [V: PlatformIO registry API, 2026-12-10, for the listed sizes; debugger sizes I]. Installed, they take about 5.4 GB on disk on the development Mac, more than half of it the RISC-V toolchain [V, measured]. PlatformIO's own download cache (`.cache/platformio/.cache`, about 1.2 GB) is left out of the GitHub cache.
+- The workflow caches the installed packages (keyed on `platformio.ini`), roughly 1–1.5 GB compressed [I]. GitHub keeps 10 GB of caches per repository by default and removes entries not used for 7 days, so this workflow, which runs only on some changes, will often start cold. A pull request's cache belongs to its merge ref; it can read `main`'s cache but never write it [V: [Dependency caching reference](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching), 2026-12-10].
+- Time: in the maintainer's comparable lab workflow, restoring a 1.09 GB PlatformIO cache took 12–19 s on Linux and a cold install of the packages about 2 minutes [V: GitHub Actions runs of that workflow, 2026-12-04 to 2026-12-08]. This firmware is smaller than that lab's, so a run should take about 5–10 minutes cold and less with the cache, including the second build [I; the first real runs will tell].
+- Money: standard GitHub-hosted runners are free in public repositories [V: [GitHub Actions billing](https://docs.github.com/en/billing/concepts/product-billing/github-actions), 2026-12-10].
+
+Reproducibility:
+
+- PlatformIO Core 6.2.0 and its 22 dependencies are locked with hashes in `firmware/cardputer/requirements-pio.txt`, resolved for every platform from `requirements-pio.in` as of 2026-12-10T18:00Z, which reproduces the venv the recorded firmware builds used, package for package. Dependabot doesn't watch this lock: PlatformIO is pinned on purpose, together with the research notes. Refresh it by hand, with the command at the top of the file and a new `--exclude-newer` date, when PlatformIO is upgraded or one of its dependencies has a security fix.
+- `scripts/reproducible.py` sets `SOURCE_DATE_EPOCH` to the commit time and maps build paths, and the version string `X.Y.Z+g<commit>` is part of the image. The workflow builds the `cardputer` image twice from clean on the same runner and fails unless the two are byte-identical. It also fails on a `.dirty` version.
+- A CI digest is **not** expected to match the digests recorded on the development Mac: a pull request builds GitHub's merge commit, so the version string differs, and toolchain packages for other hosts embed their own paths [S: the maintainer's cardputer-lab `research/meshcore-builds/README.md`]. CI therefore checks rebuild stability on Linux, not equality with the Mac.
+
+Why not a required check, and not more:
+
+- It depends on the PlatformIO registry, PyPI and GitHub being reachable; an outage there says nothing about the change, and should not block a merge.
+- A path-filtered workflow can't be a required check (see [Check names](#check-names)).
+- No macOS firmware build: the digests already differ by host, macOS runners are slower to start, and the development Mac builds the firmware anyway.
+- No artifacts: a downloadable `firmware.bin` from CI would look like a release. Writing firmware to a device stays an owner action ([hardware validation plan](hardware-validation-plan.md)).
+
+Limits: until the first real runs, everything about this workflow on GitHub (download times, cache size, the Linux rebuild being byte-identical) is expected, not measured [I].

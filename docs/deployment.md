@@ -14,13 +14,29 @@ The game is standalone firmware. It must build and run without any firmware swit
 - **Target:** ESP32-S3, 8 MB flash header, no PSRAM, appended image hash. No secure boot, signing, flash encryption or app rollback.
 - **Size:** Launcher's slot is the app size rounded up to 64 KiB.
   - With MeshCore resident, at most 0x4B0000 is free, or 0x440000 after another guest was removed.
+  - Beside an already installed large guest there may be no room. For example, next to ESP32 Bit Pirate v1.8 (a 0x3E0000 slot plus its 0x70000 `spiffs`), only 0x60000 stays free, so the game can only replace such a guest. Otherwise Launcher shows its layout menu, which must be cancelled.
+  - The build at `b65cf38` was 706,784 bytes, a 0xB0000 slot; each release records its own size.
   - **Budget: an app slot of 0x200000 or less, and the build fails above it.** That leaves room for a second guest in a future layout.
-- **Flash:** the game touches no flash partition:
-  - no SPIFFS, LittleFS or FAT on flash;
-  - no OTA or `Update`, and no change to the boot partition or `otadata`;
-  - no raw flash or partition-table writes;
-  - never writes or erases NVS, which every firmware on the device shares;
-  - never erases the core-dump partition.
+- **Flash partitions:** the game writes and erases no flash partition. It only reads.
+  - No SPIFFS, LittleFS or FAT on flash.
+  - No OTA or `Update`, and no change to the boot partition or `otadata`.
+  - No raw flash or partition-table writes.
+  - Never writes or erases NVS, which every firmware on the device shares. NVS is never initialized.
+  - Never writes or erases the core-dump partition: a crash's core dump is refused.
+- **One flash *configuration* write is outside the game's control: the Quad Enable (QE) bit.**
+  - QE is a non-volatile bit in the flash chip's status register that QIO mode needs. Setting it is not a partition write: no byte of any partition changes.
+  - ESP-IDF may set it in two places before the game's code runs, and no link-time guard can block either:
+    - **The second-stage bootloader, if it is a QIO build.** Under Launcher this is Launcher's bootloader, not the game's. M5Launcher 3.0.0's release image carries the QIO bootloader of its framework build (ESP-IDF v5.5.4, `bootloader_qio_80m`).
+    - **The game's own startup** (`esp_flash_init_main`, then the flash driver's `set_io_mode`). The precompiled Arduino-ESP32 3.3.12 libraries run the flash in QIO (`CONFIG_ESPTOOLPY_FLASHMODE_QIO`). The image header says DIO, but the ESP32-S3 app startup doesn't use the header's flash mode.
+  - Both read the status register first. **They write only if QE is clear, and neither ever clears it** (ESP-IDF v5.5.5 `spi_flash_chip_generic.c` `spi_flash_common_set_io_mode` with `force_check = false`; `flash_qio_mode.c` `enable_qio_mode`).
+  - **So under Launcher, QE is already set when the game starts, and the game writes nothing.** Standalone (the merged test image), a QIO bootloader sets QE, if it is clear, before the game runs.
+  - Nothing on the paths checked in ESP-IDF v4.4.7, v5.5.4 or v5.5.5 clears QE, so switching between QIO and DIO firmware doesn't toggle it.
+    - Firmware or a host tool that writes the status register directly could clear it.
+    - The next boot through a QIO bootloader would then set it again, with one write.
+  - At boot the bootloader also clears any block-protection bits set in the status register, keeping QE. That is bootloader behavior, not the game's.
+  - **Observing it:** a full flash read doesn't show the status register. Read it in download mode with esptool's `read-flash-status --bytes 2`. That is read-only, but it is a device operation and needs the owner's approval.
+    - QE's position depends on the flash vendor. For GigaDevice GD25Q-class parts it is bit 9 of the two-byte value.
+    - [V] for the source and binaries; [HW] for the register's value on a given device.
 - **SD card:**
   - FAT32 on MBR, mounted without format-on-fail.
   - The game reads and writes only inside its own top-level folder (`/tandem`).
@@ -38,7 +54,7 @@ The game is standalone firmware. It must build and run without any firmware swit
 - **Release record** for every firmware build:
   - asset name, size and SHA-256;
   - Launcher slot plan;
-  - image header fields;
+  - image header fields, the image header's flash mode (DIO) and the libraries' runtime flash mode (QIO);
   - toolchain and library pins, and a reproducibility check;
   - a hazard-symbol audit:
     - no flash write or erase function is linked: not the public API, not the ROM routines, and not the driver layer outside the libraries that own it;
@@ -50,7 +66,7 @@ The game is standalone firmware. It must build and run without any firmware swit
   - version `X.Y.Z+g<commit>`, shown on screen and on serial.
 
   Content and saves are versioned separately on the SD card, so a content update never changes the firmware digest.
-- **Every new firmware digest needs a fresh compatibility assessment** in the lab before it is installed next to a real MeshCore identity.
+- **Every new firmware digest needs a fresh compatibility assessment** in the lab before it is installed next to a real MeshCore identity. An assessment holds for one Launcher version, one resident build and one layout. A new Launcher version brings its own bootloader, which decides the flash mode at boot.
 
 ## Deployment paths
 

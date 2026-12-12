@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Targeted mutation check of the save/load guards (CLAUDE.md, "Engineering").
+"""Targeted mutation check of the save/load and retry guards (CLAUDE.md, "Engineering").
 
 Exports the committed tree (git HEAD) into a scratch directory, then breaks
 one guarded condition at a time, rebuilds and runs the engine tests. A
@@ -11,7 +11,8 @@ Usage (standard library only; needs git, cmake and a C++17 compiler):
     python3 -I engine/tests/mutation_check.py <scratch-dir>
 
 Exit status: 0 when every mutant is killed or listed as equivalent, 1 when
-one survives, 2 on usage or setup errors. Each anchor must match exactly
+one survives, 2 on usage or setup errors or when a mutant doesn't build (it
+tests nothing, so it must be rewritten until it compiles). Each anchor must match exactly
 once, so a mutant that no longer applies fails loudly instead of passing.
 """
 
@@ -46,8 +47,8 @@ MUTANTS = [
      "    if (true) {",
      "load ignores the sequence (last valid slot wins)"),
     ("M5", "engine/src/save.cpp",
-     "  const int target = newestSlot_ < 0 ? 0 : 1 - newestSlot_;",
-     "  const int target = newestSlot_ < 0 ? 0 : newestSlot_;",
+     "  const int target = newestSlot_ < 0 ? 0 : 1 - newestSlot_;\n  const std::uint64_t sequence",
+     "  const int target = newestSlot_ < 0 ? 0 : newestSlot_;\n  const std::uint64_t sequence",
      "save overwrites the newest slot"),
     ("M6", "engine/src/save.cpp",
      "  const std::uint64_t sequence = newestSlot_ < 0 ? 1 : newestSequence_ + 1;",
@@ -90,8 +91,8 @@ MUTANTS = [
      "      false) {",
      "read-back items not compared"),
     ("M11", "engine/src/save.cpp",
-     "  if (!storage_.write(path, record)) {\n    return false;",
-     "  if (!storage_.write(path, record)) {\n    newestSlot_ = target;\n    newestSequence_ = sequence;\n    return false;",
+     "  if (!writeOwn(path, record)) {\n    return false;",
+     "  if (!writeOwn(path, record)) {\n    newestSlot_ = target;\n    newestSequence_ = sequence;\n    return false;",
      "bookkeeping advances after a failed write"),
     ("M12", "engine/src/save.cpp",
      "  if (data.back() != '\\n') {",
@@ -101,14 +102,6 @@ MUTANTS = [
      "!parseNames(v, record.state.items) || !lines.atEnd()) {",
      "!parseNames(v, record.state.items)) {",
      "trailing lines accepted"),
-    ("M14a", "engine/src/save.cpp",
-     "  save(fresh);\n  return true;\n}",
-     "  return true;\n}",
-     "reset leaves the old progress in the other slot"),
-    ("M14b", "engine/src/save.cpp",
-     "  save(fresh);\n  return true;\n}",
-     "  return save(fresh);\n}",
-     "reset reports failure although the fresh state is the newest"),
     ("M15", "engine/src/save.cpp",
      "  return anyFile ? Found::Unreadable : Found::Nothing;",
      "  (void)anyFile;\n  return Found::Nothing;",
@@ -126,8 +119,8 @@ MUTANTS = [
      "    if (newestSlot_ < 0 || record.sequence >= newestSequence_) {",
      "equal sequences resolve to the later slot"),
     ("M20", "engine/src/save.cpp",
-     "  const int target = newestSlot_ < 0 ? 0 : 1 - newestSlot_;",
-     "  const int target = newestSlot_ < 0 ? 1 : 1 - newestSlot_;",
+     "  const int target = newestSlot_ < 0 ? 0 : 1 - newestSlot_;\n  const std::uint64_t sequence",
+     "  const int target = newestSlot_ < 0 ? 1 : 1 - newestSlot_;\n  const std::uint64_t sequence",
      "the first save goes to slot 1"),
     ("M21", "engine/src/save.cpp",
      "    if (v > (kMaxSequence - digit) / 10) {\n      return false;  // would overflow\n    }\n",
@@ -150,21 +143,645 @@ MUTANTS = [
      "",
      "save writes lists in the order given"),
     ("M26", "engine/src/game.cpp",
-     "    // whatever the card returns now (review round 1, T4).\n    if (!slots.isFor(adventure.id, info.id)) {",
-     "    // whatever the card returns now (review round 1, T4).\n    if (true) {",
-     "reload re-reads the slots and drops the bookkeeping"),
+     "    // (review round 1, T4), and the next save checks the slots anyway (R2).\n    roleLoaded = true;",
+     "    // (review round 1, T4), and the next save checks the slots anyway (R2).\n"
+     "    PortableState reread;\n    slots.open(adventure.id, info.id, reread);\n    roleLoaded = true;",
+     "reload re-reads the slots and keeps the progress in memory (takes its bearings from a changed card)"),
     ("M27", "engine/src/game.cpp",
-     "      if (!slots.reset(toPortable(role, fresh))) {",
-     "      if ((slots.reset(toPortable(role, fresh)), false)) {",
+     "      if (!restarted.done) {\n        savesStale = true;",
+     "      if (false) {\n        savesStale = true;",
      "a reset that wasn't saved still starts over in memory"),
     ("M28", "engine/src/game.cpp",
-     "    if (done) {\n      carried.reset();\n    }",
-     "    (void)done;",
+     "    if (restarted.done) {\n      carried.reset();\n    }",
+     "",
      "a reset after a failed reload keeps the old progress in memory"),
+    # Content error recovery (issue #1): the retry and the guards that keep
+    # a failed load or a retry from costing saved progress.
+    ("R1", "engine/src/game.cpp",
+     "        if (command == Command::Confirm) {\n          reloadContent();  // one key press, one attempt",
+     "        if (false) {\n          reloadContent();  // one key press, one attempt",
+     "Enter on the error screen doesn't retry"),
+    ("R2", "engine/src/game.cpp",
+     "        if (command == Command::Confirm) {\n          reloadContent();  // one key press, one attempt",
+     "        if (command != Command::None) {\n          reloadContent();  // one key press, one attempt",
+     "scrolling the error screen retries too"),
+    ("R3", "engine/src/game.cpp",
+     "    if (!content.refresh()) {\n      error = kContentUnavailable;",
+     "    if (false) {\n      error = kContentUnavailable;",
+     "the content storage isn't refreshed before a retry"),
+    ("R4", "engine/src/game.cpp",
+     "    if (!content.refresh()) {\n      error = kContentUnavailable;",
+     "    if ((content.refresh(), false)) {\n      error = kContentUnavailable;",
+     "a failed content refresh is ignored: the card is read anyway"),
+    ("R5", "engine/src/game.cpp",
+     "    if (&saves != &content && !saves.refresh()) {",
+     "    if (false) {",
+     "the saves storage isn't refreshed before a retry"),
+    ("R6", "engine/src/game.cpp",
+     "    if (&saves != &content && !saves.refresh()) {",
+     "    if (!saves.refresh()) {",
+     "one storage serving both is refreshed twice per retry"),
+    ("R7", "engine/src/game.cpp",
+     "    if (&saves != &content && !saves.refresh()) {",
+     "    if (&saves != &content && (saves.refresh(), false)) {",
+     "a failed saves refresh is ignored"),
+    ("R8", "engine/src/game.cpp",
+     "    if (!refreshStorage() || !loadCurrentAdventure()) {\n      carried = keep;",
+     "    if (!refreshStorage() || !loadCurrentAdventure()) {\n      carried.reset();",
+     "a failed retry drops the progress held in memory"),
+    ("R9", "engine/src/game.cpp",
+     "    failedRetries = retrying ? failedRetries + 1 : 0;",
+     "    failedRetries = retrying ? 1 : 0;",
+     "the failed-retry count doesn't advance"),
+    ("S1", "engine/src/save.cpp",
+     "    if (data.status == ReadResult::Status::Failed) {\n      ++failures;",
+     "    if (false) {\n      ++failures;",
+     "a slot that couldn't be read counts as corrupt: the role starts fresh"),
+    ("S2", "engine/src/save.cpp",
+     "  if (!usable_) {\n    lastFailure_ = Failure::Closed;\n    return false;\n  }",
+     "  if (false) {\n    lastFailure_ = Failure::Closed;\n    return false;\n  }",
+     "unavailable slots still save"),
+    ("S3", "engine/src/save.cpp",
+     "  return usable_ && adventureId_ == adventureId && roleId_ == roleId;",
+     "  return adventureId_ == adventureId && roleId_ == roleId;",
+     "unavailable slots pass for open, so they aren't opened again"),
+    ("S4", "engine/src/save.cpp",
+     "  usable_ = false;\n  consent_ = Consent{};\n  replaceable_ = -1;",
+     "  consent_ = Consent{};\n  replaceable_ = -1;",
+     "an open() that finds the slots unavailable keeps the previous permission to save"),
+    ("S5", "engine/src/save.cpp",
+     "  usable_ = true;\n  replaceable_ = failed;",
+     "  replaceable_ = failed;",
+     "slots that open never allow a save (fails closed too far)"),
+    # Review round 4, R1: a slot that can't be read beside a valid one holds
+    # the role, unless the player chooses to play on from the valid one.
+    ("O1", "engine/src/save.cpp",
+     "  if (failures > 0 && !asAgreed) {",
+     "  if (failures > 0 && !readableBeside) {\n    (void)asAgreed;",
+     "a slot that can't be read beside a valid one is ignored: the older record loads"),
+    ("O2", "engine/src/save.cpp",
+     "agreed != nullptr && readableBeside && failed == agreed->slot",
+     "agreed != nullptr && failed == agreed->slot",
+     "consent without a readable record starts fresh over the unreadable slot"),
+    ("O3", "engine/src/save.cpp",
+     "  if (failures > 0 && !asAgreed) {",
+     "  if (failures > 0) {\n    (void)asAgreed;",
+     "the player's consent doesn't load the readable record (locked out)"),
+    ("O4", "engine/src/save.cpp",
+     "    if (readableBeside) {\n      consent_.slot = failed;",
+     "    if (true) {\n      consent_.slot = failed;",
+     "a readable record is offered when there is none"),
+    ("O5", "engine/src/save.cpp",
+     "    if (readableBeside) {\n      consent_.slot = failed;",
+     "    if (false) {\n      consent_.slot = failed;",
+     "the readable record is never offered"),
+    ("O6", "engine/src/save.cpp",
+     "    unreadablePath_ = path;\n    lastFailure_ = Failure::Storage;\n    result.kept = keep >= 0;",
+     "    unreadablePath_ = path;\n    lastFailure_ = Failure::Storage;\n    consent_ = Consent{};\n    result.kept = keep >= 0;",
+     "after a restart that isn't done, the save that can still be read is no longer offered"),
+    # Review round 5, P1 and U4: the consent is bound to what the
+    # confirmation named, and covers that slot whatever it reads as.
+    ("K1", "engine/src/save.cpp",
+     " && failed == agreed->slot && newestBytes == agreed->readable;",
+     " && newestBytes == agreed->readable;",
+     "the consent applies to whichever slot fails at the later open"),
+    ("K2", "engine/src/save.cpp",
+     " && failed == agreed->slot && newestBytes == agreed->readable;",
+     " && failed == agreed->slot;",
+     "the consent applies to a readable record it never named (another card)"),
+    ("K3", "engine/src/save.cpp",
+     "    if (slot == replaceable_) {\n      continue;\n    }",
+     "",
+     "the agreed slot reading again blocks every save"),
+    ("K4", "engine/src/game.cpp",
+     "        consent = slots.consent();",
+     "        consent = SaveSlots::Consent{};",
+     "the confirmation's consent isn't the one the slots would accept"),
+    ("O7", "engine/src/game.cpp",
+     "    if (menuReturn == ScreenId::Error && savesError && slots.hasReadableRecord()) {",
+     "    if (menuReturn == ScreenId::Error && savesError) {",
+     "the menu offers a readable save that isn't there"),
+    ("O8", "engine/src/game.cpp",
+     "      startRole(adventure.findRole(chosenRole), &consent);",
+     "      startRole(adventure.findRole(chosenRole));",
+     "Use the save that can still be read, confirmed, loads nothing"),
+    ("O9", "engine/src/game.cpp",
+     "    if (!refreshStorage() || !loadCurrentAdventure()) {\n      adventureLoaded = false;",
+     "    if (!loadCurrentAdventure()) {\n      adventureLoaded = false;",
+     "a recovery confirmed on the saves error reads the card without remounting it"),
+    ("O13", "engine/src/game.cpp",
+     "        if (readableIsStart()) {\n          confirmText += kConfirmReadableIsStart;",
+     "        if (false && readableIsStart()) {\n          confirmText += kConfirmReadableIsStart;",
+     "the confirmation doesn't say the save that can be read is the role's start"),
+    ("O11", "engine/src/game.cpp",
+     "    savesStale = false;  // just remounted\n",
+     "",
+     "Use the save that can still be read remounts the card twice after a failed save"),
+    ("O12", "engine/src/game.cpp",
+     "    if (menuReturn == ScreenId::Error && savesError && slots.hasReadableRecord()) {",
+     "    if (menuReturn == ScreenId::Error && slots.hasReadableRecord()) {",
+     "a content error's menu offers the readable save of an earlier saves error"),
+    ("O10", "engine/src/game.cpp",
+     "      if (command == Command::Confirm && confirmEntry == MenuEntry::PlayReadable) {",
+     "      if (false) {",
+     "confirming Use the save that can still be read leaves the role instead"),
+    ("S6", "engine/src/game.cpp",
+     "    if (found == SaveSlots::Found::Unavailable) {",
+     "    if (false) {",
+     "the game plays a role whose slots couldn't be read"),
+    # Review round 4, R4: progress never moves to another adventure id.
+    ("I1", "engine/src/game.cpp",
+     "    if (!keep || !slots.isFor(adventure.id, info.id)) {",
+     "    if (!keep) {",
+     "a reload carries the progress in memory into a changed adventure id's saves"),
+    ("I2", "engine/src/game.cpp",
+     "    if (!keep || !slots.isFor(adventure.id, info.id)) {",
+     "    if (!keep || true) {",
+     "a reload drops the progress in memory although the id is the same"),
+    ("I3", "engine/src/game.cpp",
+     "      const bool dropped = keep && saveFailed;\n      carried.reset();\n      saveFailed = false;\n      startRole(index);",
+     "      const bool dropped = false;\n      carried.reset();\n      saveFailed = false;\n      startRole(index);",
+     "progress that couldn't be saved is dropped silently when the id changes"),
+    ("I4", "engine/src/game.cpp",
+     "      const bool dropped = keep && saveFailed;\n      carried.reset();\n      saveFailed = false;\n      startRole(index);",
+     "      const bool dropped = keep.has_value();\n      carried.reset();\n      saveFailed = false;\n      startRole(index);",
+     "an id change says progress was dropped although it was saved"),
+    ("I5", "engine/src/game.cpp",
+     "      error += ' ';\n      error += kDroppedIdChanged;",
+     "      error += ' ';\n      (void)kDroppedIdChanged;",
+     "an id change that ends on an error doesn't say progress was dropped"),
+    ("I6", "engine/src/game.cpp",
+     "    if (screen == ScreenId::Message) {\n      droppedText += ' ';",
+     "    if (false) {\n      droppedText += ' ';",
+     "the dropped-progress notice hides the unreadable save's notice"),
+    # Review round 5, U3 and U9: what a reload drops, it drops for good,
+    # and it says where play goes on only where it does.
+    ("I7", "engine/src/game.cpp",
+     "      carried.reset();\n      saveFailed = false;\n      startRole(index);",
+     "      carried.reset();\n      startRole(index);",
+     "an id change keeps the failed-save flag: a stale \"Saving failed!\""),
+    ("I8", "engine/src/game.cpp",
+     "      carried.reset();\n      saveFailed = false;\n      startRole(index);",
+     "      saveFailed = false;\n      startRole(index);",
+     "an id change keeps the dropped progress, which comes back with the old id"),
+    ("I9", "engine/src/game.cpp",
+     "        carried.reset();\n        saveFailed = false;\n        chosenRole.clear();",
+     "        carried.reset();\n        chosenRole.clear();",
+     "a role that is gone leaves a stale \"Saving failed!\" for the next role"),
+    ("I10", "engine/src/game.cpp",
+     "        if (dropped) {\n          showMessage(kDroppedRoleGone",
+     "        if (dropped && false) {\n          showMessage(kDroppedRoleGone",
+     "a role that is gone drops what couldn't be saved without a word"),
+    ("I11", "engine/src/game.cpp",
+     "      droppedText += startedFrom == SaveSlots::Found::Record ? kDroppedGoesOn : kDroppedStartsOver;",
+     "      droppedText += kDroppedGoesOn;\n      (void)kDroppedStartsOver;",
+     "the notice says play goes on from a save that isn't there"),
+    # A card put back mid-game: the save after a failed one refreshes first.
+    ("P1", "engine/src/game.cpp",
+     "  bool savesReachable() { return !savesStale || saves.refresh(); }",
+     "  bool savesReachable() { return true; }",
+     "a save after a failed one doesn't refresh the card"),
+    ("P2", "engine/src/game.cpp",
+     "  bool savesReachable() { return !savesStale || saves.refresh(); }",
+     "  bool savesReachable() { return saves.refresh() || !savesStale; }",
+     "every save refreshes the card"),
+    ("P3", "engine/src/game.cpp",
+     "  bool savesReachable() { return !savesStale || saves.refresh(); }",
+     "  bool savesReachable() { return !savesStale || (saves.refresh(), true); }",
+     "a failed refresh is ignored: the save is written anyway"),
+    ("P4", "engine/src/game.cpp",
+     "    saveFailed = !(savesReachable() && slots.save(toPortable(role, state)));",
+     "    saveFailed = !slots.save(toPortable(role, state));",
+     "saving after a failed save doesn't refresh"),
+    ("P5", "engine/src/game.cpp",
+     "      if (!savesReachable()) {\n        savesStale = true;\n        notice = kResetFailed;",
+     "      if (false) {\n        savesStale = true;\n        notice = kResetFailed;",
+     "starting over after a failed save doesn't refresh"),
+    # The deliberate way out of an unreadable-saves error.
+    ("U1", "engine/src/game.cpp",
+     "        } else if (command == Command::Back && (savesError || options.library)) {",
+     "        } else if (command == Command::Back && options.library) {",
+     "Escape on the saves error doesn't open the menu"),
+    ("U2", "engine/src/game.cpp",
+     "        } else if (command == Command::Back && (savesError || options.library)) {",
+     "        } else if (command == Command::Back) {",
+     "Escape on a content error opens the menu too"),
+    ("U7", "engine/src/game.cpp",
+     "    if (index >= 0 && !restarted.done && savesError) {",
+     "    if (index >= 0 && !restarted.done && savesError && false) {",
+     "a failed restart from the saves error doesn't say the card has a problem"),
+    ("U8", "engine/src/game.cpp",
+     "    if (restarted.done && savesError) {",
+     "    if (false) {",
+     "a successful restart doesn't start the role"),
+    # Review round 5: one restart for every confirmed Restart (P3), the
+    # readable newest written last (U1), cleared only after a write that
+    # landed (P4), at least one fresh record (U8).
+    ("R10", "engine/src/save.cpp",
+     "    order[0] = 1 - keep;\n    order[1] = keep;",
+     "    order[0] = keep;\n    order[1] = 1 - keep;",
+     "the readable newest record is written first, so a failed restart clobbers it"),
+    ("R11", "engine/src/save.cpp",
+     "    if (slot == keep) {\n      break;",
+     "    if (false) {\n      break;",
+     "a restart whose last write fails is reported not done, though the fresh state outranks the rest"),
+    ("R12", "engine/src/save.cpp",
+     "    if (keep < 0 && wrote && back.ok() && !record) {",
+     "    if (keep < 0 && back.ok() && !record) {\n      (void)wrote;",
+     "a slot that reads back empty counts as cleared though its write failed (a misread)"),
+    ("R13", "engine/src/save.cpp",
+     "    if (keep < 0 && wrote && back.ok() && !record) {",
+     "    if (wrote && back.ok() && !record) {",
+     "beside a readable newest, the other slot reading empty is enough to overwrite the newest"),
+    ("R14", "engine/src/save.cpp",
+     "  const std::uint64_t base = keep >= 0 ? there[keep].sequence : 0;",
+     "  const std::uint64_t base = 0;",
+     "the fresh state isn't numbered above the record it must outrank"),
+    ("R15", "engine/src/save.cpp",
+     "  if (newest < 0) {\n    // Both cleared",
+     "  if (false) {\n    // Both cleared",
+     "a restart that left nothing fresh is reported done"),
+    ("R16", "engine/src/save.cpp",
+     "  } else if (held[1].status == ReadResult::Status::Failed && held[0].status != ReadResult::Status::Failed) {",
+     "  } else if (false) {",
+     "with nothing readable, the slot that can't be read isn't written first"),
+    ("R17", "engine/src/save.cpp",
+     "  if (keep >= 0 && there[keep].sequence > kMaxSequence - 2) {",
+     "  if (false) {",
+     "a crafted largest sequence can't be restarted over"),
+    ("R18", "engine/src/save.cpp",
+     "    result.unknown = !back.ok() || (record && now.sequence >= base);",
+     "    result.unknown = false;",
+     "a restart that couldn't read back a slot claims to know what it holds"),
+    ("R19", "engine/src/save.cpp",
+     "    result.freshLeft = newest >= 0;",
+     "    result.freshLeft = false;",
+     "a restart that left the fresh state in one slot doesn't say so"),
+    ("R20", "engine/src/save.cpp",
+     "    if (back.ok() && back.data == records[i]) {\n      newest = i;",
+     "    if (back.ok() && wrote && back.data == records[i]) {\n      newest = i;",
+     "a restart's write that landed but said it failed doesn't count (the screen and the next start disagree)"),
+    ("R21", "engine/src/game.cpp",
+     "      return r.unknown ? kRestartKeptUnknown : kept;",
+     "      return r.unknown && false ? kRestartKeptUnknown : kept;",
+     "a restart that couldn't read a slot back says the progress is as it was"),
+    ("R22", "engine/src/game.cpp",
+     "        PortableState ignored;\n        slots.open(adventure.id, info.id, ignored);  // only to aim the slots at this role",
+     "        PortableState ignored;",
+     "a restart from the error writes another role's slots"),
+    ("R24", "engine/src/save.cpp",
+     "    result.freshLeft = newest >= 0;\n    return result;\n  }",
+     "    result.freshLeft = newest >= 0;\n    if (i == 0) {\n      continue;\n    }\n    return result;\n  }",
+     "a restart goes on to the next slot after one it couldn't clear, and names the last"),
+    ("X9", "engine/src/save.cpp",
+     "    if (valid[slot] && (keep < 0 || there[slot].sequence > there[keep].sequence)) {",
+     "    if (valid[slot] && (keep < 0 || there[slot].sequence >= there[keep].sequence)) {",
+     "a restart over a tie keeps slot 1, though open() loads slot 0: a failure clobbers what loads"),
+    ("R25", "engine/src/save.cpp",
+     "  newestRecord_ = std::move(records[newest]);\n  replaceable_ = -1;",
+     "  newestRecord_ = std::move(records[newest]);",
+     "a done restart keeps the consent to replace a slot, now the newest"),
+    ("R23", "engine/src/save.cpp",
+     "  usable_ = true;\n  newestSlot_ = order[newest];",
+     "  newestSlot_ = order[newest];",
+     "a restart that is done leaves the slots closed"),
+    ("U9", "engine/src/game.cpp",
+     "    if (menuReturn == ScreenId::Error) {\n      screen = ScreenId::Error;  // the error, its notice and its menu as they were",
+     "    if (false) {\n      screen = ScreenId::Error;  // the error, its notice and its menu as they were",
+     "the menu's Continue or Escape leaves the error for a scene that isn't loaded"),
+    ("U10", "engine/src/game.cpp",
+     "    if (options.roleId.empty() && menuReturn != ScreenId::Error) {",
+     "    if (options.roleId.empty()) {",
+     "the error's menu offers another role (dropping progress held in memory)"),
+    ("U11", "engine/src/game.cpp",
+     "    savesError = false;\n    errorNotice = {};",
+     "    errorNotice = {};",
+     "a later content error keeps the saves error's menu"),
+    # Review round 4, R2: before every write the slots must still hold what
+    # the game loaded or last saved.
+    ("C1", "engine/src/save.cpp",
+     "      lastFailure_ = Failure::Storage;\n      return false;\n    }\n    if (slot == newestSlot_) {",
+     "      continue;\n    }\n    if (slot == newestSlot_) {",
+     "a slot that can't be read is written over unread"),
+    ("C2", "engine/src/save.cpp",
+     "      lastFailure_ = Failure::Storage;\n      return false;\n    }\n    if (slot == newestSlot_) {",
+     "      if (slot == newestSlot_ || newestSlot_ < 0) {\n        lastFailure_ = Failure::Storage;\n        return false;\n      }\n      continue;\n    }\n    if (slot == newestSlot_) {",
+     "a slot read at open is trusted unread later (another copy may have saved there)"),
+    ("C12", "engine/src/save.cpp",
+     "  replaceable_ = failed;",
+     "  replaceable_ = -1;\n  (void)failed;",
+     "the slot the player agreed to replace can't be written while it can't be read"),
+    ("C13", "engine/src/save.cpp",
+     "  replaceable_ = -1;  // replaced\n",
+     "",
+     "once replaced, the newest slot is still written unread"),
+    ("C3", "engine/src/save.cpp",
+     "      if (!data.ok() || data.data != newestRecord_) {",
+     "      if (!data.ok()) {",
+     "the newest slot isn't compared with the record the game knows"),
+    ("C4", "engine/src/save.cpp",
+     "    if (record.sequence < newestSequence_ || (record.sequence == newestSequence_ && newestSlot_ == 0)) {",
+     "    if (record.sequence <= newestSequence_) {",
+     "a record with the newest's sequence in slot 0 counts as behind the newest in slot 1"),
+    ("C15", "engine/src/save.cpp",
+     "    if (record.sequence < newestSequence_ || (record.sequence == newestSequence_ && newestSlot_ == 0)) {",
+     "    if (record.sequence < newestSequence_) {",
+     "a record tied with the newest, behind it as open() ranks them, blocks saving"),
+    ("C5", "engine/src/save.cpp",
+     "    if (slot == target && isOwnWrite(data.data)) {",
+     "    if ((void)target, false) {",
+     "the game's own save that didn't verify blocks the next save"),
+    ("C6", "engine/src/save.cpp",
+     "    if (slot == target && isOwnWrite(data.data)) {",
+     "    if ((void)target, true) {",
+     "a newer record in the other slot is written over"),
+    ("C14", "engine/src/save.cpp",
+     "    if (slot == target && isOwnWrite(data.data)) {",
+     "    if ((void)target, isOwnWrite(data.data)) {",
+     "the game's own write is let stand where it outranks the save being made"),
+    # Review round 5, P2: every write issued since the last open or verify
+    # is remembered, and only writes actually issued.
+    ("V1", "engine/src/save.cpp",
+     "    written_[writtenCount_ % kRememberedWrites] = crc32(record);\n    ++writtenCount_;",
+     "    written_[0] = crc32(record);\n    writtenCount_ = 1;",
+     "only the last write is remembered as the game's own"),
+    ("V2", "engine/src/save.cpp",
+     "  if (!isOwnWrite(record)) {\n    written_[",
+     "  if (true) {\n    written_[",
+     "retries of the same record fill the ring and push out an earlier write that landed"),
+
+    ("C16", "engine/src/save.cpp",
+     "  if (!unchanged()) {\n    return false;  // lastFailure_ says why",
+     "  if (!unchanged() || true) {\n    lastFailure_ = Failure::Changed;\n    return false;  // lastFailure_ says why",
+     "save never writes: every save refused as a change"),
+    ("C17", "engine/src/save.cpp",
+     "    if (data.status == ReadResult::Status::Failed) {\n      // Only the slot",
+     "    if (data.status == ReadResult::Status::Failed || data.status == ReadResult::Status::TooLarge) {\n      // Only the slot",
+     "an oversized file in a slot blocks saving, though it holds nothing to keep"),
+    ("C7", "engine/src/save.cpp",
+     "  if (!unchanged()) {",
+     "  if ((unchanged(), false)) {",
+     "a save writes whatever the slots hold now"),
+    ("C8", "engine/src/save.cpp",
+     "    newestRecord_ = std::move(newestBytes);\n",
+     "",
+     "open() doesn't remember the record it loaded"),
+    ("C9", "engine/src/save.cpp",
+     "  newestRecord_ = std::move(record);\n",
+     "",
+     "a verified save isn't remembered as the newest record"),
+    ("C10", "engine/src/save.cpp",
+     "  newestRecord_ = std::move(records[newest]);\n",
+     "",
+     "a restart that is done isn't remembered as the newest record"),
+    ("C11", "engine/src/game.cpp",
+     "      case SaveSlots::Failure::Changed:\n        return kUnsavedChanged;",
+     "      case SaveSlots::Failure::Changed:\n        return kUnsavedChanged.empty() ? kUnsavedChanged : kUnsavedStorage;",
+     "changed saves are blamed on the card"),
+    # The adventure library (issue #2): discovery, selection and keeping
+    # saves apart.
+    ("L1", "engine/src/library.cpp",
+     "  std::sort(listed.names.begin(), listed.names.end());\n",
+     "",
+     "the library keeps the medium's order"),
+    ("L2", "engine/src/library.cpp",
+     "[](const std::string& name) { return name.empty() || name[0] == '.'; }",
+     "[](const std::string& name) { return name.empty(); }",
+     "hidden directories are listed"),
+    ("L3", "engine/src/library.cpp",
+     "    if (e.playable() && other != nullptr) {",
+     "    if (e.playable() && other != nullptr && other < &e) {",
+     "the first of the duplicates stays playable"),
+    ("L4", "engine/src/library.cpp",
+     "    if (e.playable() && other != nullptr) {",
+     "    if (e.playable() && other != nullptr && false) {",
+     "duplicate ids aren't marked"),
+    ("L5", "engine/src/library.cpp",
+     "    if (e.dir != dir && !e.id.empty() && e.id == id) {",
+     "    if ((dir.empty() || true) && !e.id.empty() && e.id == id) {",
+     "an adventure counts as a duplicate of itself"),
+    ("L6", "engine/src/library.cpp",
+     "    if (e.dir != dir && !e.id.empty() && e.id == id) {",
+     "    if (e.dir != dir && e.id == id) {",
+     "unloadable entries (no id) count as duplicates of each other"),
+    ("G1", "engine/src/game.cpp",
+     "      if (const LibraryEntry* other = library.otherWithId(adventure.id, adventureDir)) {",
+     "      if (const LibraryEntry* other = (library.otherWithId(adventure.id, adventureDir), nullptr)) {",
+     "a duplicated id loads and plays (shared saves)"),
+    ("G2", "engine/src/game.cpp",
+     "    if (options.library) {\n      // A fresh scan, not the list on screen",
+     "    if (!options.library) {\n      // A fresh scan, not the list on screen",
+     "the duplicate check runs outside the library only"),
+    ("G3", "engine/src/game.cpp",
+     "    adventureDir = library.entries[static_cast<std::size_t>(index)].dir;",
+     "    adventureDir = library.entries[0].dir;\n    (void)index;",
+     "choosing any entry opens the first"),
+    ("G4", "engine/src/game.cpp",
+     "    if (saveFailed && roleLoaded) {\n      persist();",
+     "    if (false) {\n      persist();",
+     "leaving after a failed save doesn't try to save again"),
+    ("G5", "engine/src/game.cpp",
+     "    if (!progressSaved()) {\n      confirming = true;",
+     "    if ((progressSaved(), false)) {\n      confirming = true;",
+     "leaving drops unsaved progress without asking"),
+    ("G6", "engine/src/game.cpp",
+     "      const int index = library.find(select);",
+     "      const int index = -1;\n      (void)select;",
+     "back in the library, the adventure just left isn't selected"),
+    ("G7", "engine/src/game.cpp",
+     "        if (command == Command::Back && options.library) {\n          returnToLibrary();",
+     "        if (false) {\n          returnToLibrary();",
+     "Escape on the role selection doesn't go back to the library"),
+    ("G8", "engine/src/game.cpp",
+     "        } else if (command == Command::Back && (savesError || options.library)) {",
+     "        } else if (command == Command::Back && savesError) {",
+     "a content error in the library is a dead end"),
+    ("G9", "engine/src/game.cpp",
+     "    if (menuReturn != ScreenId::Error || savesError) {",
+     "    if (true) {",
+     "a content error's menu offers Restart"),
+    ("G10", "engine/src/game.cpp",
+     "    if (options.library) {\n      menu[menuCount++] = MenuEntry::ChooseAdventure;",
+     "    if (false) {\n      menu[menuCount++] = MenuEntry::ChooseAdventure;",
+     "the menu has no Choose another adventure"),
+    ("G11", "engine/src/game.cpp",
+     "    if (options.library && adventureDir.empty()) {\n      // No adventure chosen: list them again.",
+     "    if (false) {\n      // No adventure chosen: list them again.",
+     "a retry on the library's error doesn't list again"),
+    ("G12", "engine/src/game.cpp",
+     "    if (options.library && adventureDir.empty()) {\n      showLibrary({});",
+     "    if (false) {\n      showLibrary({});",
+     "the library mode starts without the library"),
+    ("G13", "engine/src/save.cpp",
+     "  std::string p(adventureId);\n  p += \"/slot\";",
+     "  std::string p(\"all\");\n  (void)adventureId;\n  p += \"/slot\";",
+     "every adventure's saves in one place"),
+    ("G14", "engine/src/save.cpp",
+     "  p.append(roleId);\n  p += \".sav\";",
+     "  p.append(\"role\");\n  (void)roleId;\n  p += \".sav\";",
+     "every role's saves in one file"),
+    # Review round 3: leaving a prompt without Escape (P5), the error menu's
+    # wording (P10), a failed save shown at once (P11).
+    ("E1", "engine/src/game.cpp",
+     "    return command == Command::Back || (screen == ScreenId::Prompt && command == Command::Confirm && inputLength == 0);",
+     "    return command == Command::Back;",
+     "Enter on an empty answer doesn't leave the prompt"),
+    ("E2", "engine/src/game.cpp",
+     "    return command == Command::Back || (screen == ScreenId::Prompt && command == Command::Confirm && inputLength == 0);",
+     "    return command == Command::Back || (screen == ScreenId::Prompt && command == Command::Confirm);",
+     "Enter leaves the prompt even with an answer typed"),
+    ("E3", "engine/src/game.cpp",
+     "    return command == Command::Back || (screen == ScreenId::Prompt && command == Command::Confirm && inputLength == 0);",
+     "    return command == Command::Back || (command == Command::Confirm && inputLength == 0);",
+     "Enter counts as going back on every screen"),
+    ("E4", "engine/src/game.cpp",
+     "    const bool backKey = !revealing && goesBack(commandFor(mode, event, number));",
+     "    const bool backKey = !revealing && commandFor(mode, event, number) == Command::Back;",
+     "leaving a prompt with Enter cues Select, not Back"),
+    ("B1", "engine/src/game.cpp",
+     "? (menuReturn == ScreenId::Error ? kMenuBack : kMenuContinue)",
+     "? (false ? kMenuBack : kMenuContinue)",
+     "the error's menu says Continue"),
+    ("B2", "engine/src/game.cpp",
+     "               : menuReturn == ScreenId::Error                ? hints::kConfirmFromError",
+     "               : false                                        ? hints::kConfirmFromError",
+     "the error's restart confirmation says keep playing"),
+    ("W1", "engine/src/game.cpp",
+     " ||\n                       screen == ScreenId::Message)) {",
+     ")) {",
+     "a failed save isn't shown on the action's message"),
+    ("W2", "engine/src/game.cpp",
+     "    if (saveFailed && (screen == ScreenId::Scene ||",
+     "    if (!revealing && saveFailed && (screen == ScreenId::Scene ||",
+     "a failed save waits until the reveal ends"),
+    # Review round 3, persistence (T4, T5; T1's mutants were replaced by
+    # U4-U17 in round 4) and the library (L1-L9),
+    # with the reviewers' surviving mutants X1-X3.
+    ("T4", "engine/src/game.cpp",
+     "        savesStale = true;  // a write failed: refresh before the next one\n",
+     "",
+     "a restart refused for a missing card doesn't refresh before the next save"),
+    ("T5", "engine/src/game.cpp",
+     "    if (adventureLoaded && adventure.findRole(chosenRole) >= 0 && !stillTheSameAdventure()) {",
+     "    if (false) {",
+     "a restart from the error reads and writes a stale card, unchecked"),
+    ("T6", "engine/src/game.cpp",
+     "    if (savesStale) {\n      saves.refresh();\n    }",
+     "",
+     "after a failed write, a role's slots are read without remounting"),
+    ("X1", "engine/src/game.cpp",
+     "    carried.reset();\n    saveFailed = false;\n    if (entry == MenuEntry::ChooseAdventure) {",
+     "    saveFailed = false;\n    if (entry == MenuEntry::ChooseAdventure) {",
+     "progress the player left without saving is still held, and comes back"),
+    ("X2", "engine/src/game.cpp",
+     "    adventureLoaded = false;\n    chosenRole = options.roleId;\n    showLibrary(left);",
+     "    chosenRole = options.roleId;\n    showLibrary(left);",
+     "a reset on the library screen reaches the adventure just left"),
+    ("X3", "engine/src/game.cpp",
+     "      // No adventure chosen: list them again.\n      if (refreshStorage()) {",
+     "      // No adventure chosen: list them again.\n      if (true) {",
+     "the library lists a stale card again without remounting it"),
+    ("X4", "engine/src/game.cpp",
+     "    } else if (saveFailed && carried) {",
+     "    } else if (false) {",
+     "leaving from the error screen doesn't save the progress held in memory"),
+    ("X5", "engine/src/game.cpp",
+     "      } else if (command == Command::Confirm && confirmEntry != MenuEntry::Restart) {",
+     "      } else if (false) {",
+     "Leave anyway doesn't leave"),
+    ("X6", "engine/src/game.cpp",
+     "      case SaveSlots::Failure::TooLarge:\n        return kUnsavedTooLarge;",
+     "      case SaveSlots::Failure::TooLarge:\n        return kUnsavedTooLarge.empty() ? kUnsavedTooLarge : kUnsavedStorage;",
+     "content too large to save is blamed on the card"),
+    ("L12", "engine/src/loader.cpp",
+     "      out.id = raw;\n",
+     "      (void)raw;\n",
+     "a twin that fails validation frees its id"),
+    ("L7", "engine/src/library.cpp",
+     "  ListResult listed = content.listDirectories(\"\", kMaxLibraryEntries + kHiddenHeadroom);",
+     "  ListResult listed = content.listDirectories(\"\", kMaxLibraryEntries);",
+     "hidden directories count toward the 16"),
+    ("L8", "engine/src/game.cpp",
+     "      library = scanLibrary(content);\n      if (library.status != Library::Status::Ok) {",
+     "      if (library.status != Library::Status::Ok) {",
+     "the duplicate check uses the list on screen, not a fresh scan"),
+    ("L9", "engine/src/game.cpp",
+     "      if (library.status != Library::Status::Ok) {\n        error = libraryProblem();\n        return false;\n      }\n      if (const",
+     "      if (const",
+     "an adventure plays when the card couldn't be scanned"),
+    ("L10", "engine/src/loader.cpp",
+     "  if (id.size() > kMaxSaveIdChars) {",
+     "  if (false) {",
+     "an id too long for a save loads"),
+    ("L11", "engine/src/loader.cpp",
+     "    if (isIdentifier(raw) && raw.size() <= kMaxSaveIdChars) {",
+     "    if (isIdentifier(raw)) {",
+     "an id too long to play still reserves itself"),
+    ("N1", "engine/src/game.cpp",
+     "int numberColumns(std::size_t count) { return count >= 10 ? kWideNumberColumns : kNumberColumns; }",
+     "int numberColumns(std::size_t count) { return (void)count, kNumberColumns; }",
+     "two-digit numbers run into their entry"),
+    ("N2", "engine/src/game.cpp",
+     "        color = line.style == Style::Dim ? palette::kSelectedDim : palette::kSelectedText;",
+     "        color = palette::kSelectedText;",
+     "a selected unplayable entry looks playable"),
     ("M18", "engine/src/save.cpp",
      "  if (!lines.field(\"seq\", v) || !parseSequence(v, record.sequence)) {\n    return false;\n  }",
      "  if (!lines.field(\"seq\", v)) {\n    return false;\n  }\n  if (!parseSequence(v, record.sequence)) {\n    record.sequence = 0;\n  }",
      "an unparsable sequence counts as 0"),
+    # Closeout review N1: recovery confirmations and title choices recheck
+    # the adventure's identity before touching its saves.
+    ("Z1", "engine/src/game.cpp",
+     "    if (adventure.id != id || adventure.findRole(chosenRole) < 0) {",
+     "    if (adventure.findRole(chosenRole) < 0) {",
+     "a recovery confirmed after the id changed uses the old id's saves"),
+    ("Z2", "engine/src/game.cpp",
+     "    if (adventure.id != id || adventure.findRole(chosenRole) < 0) {",
+     "    if (adventure.id != id) {",
+     "a recovery confirmed after its role left goes ahead"),
+    ("Z3", "engine/src/game.cpp",
+     "    if (!refreshStorage() || !loadCurrentAdventure()) {\n      adventureLoaded = false;\n      showError();\n      return false;",
+     "    if (!refreshStorage()) {\n      adventureLoaded = false;\n      showError();\n      return false;",
+     "a recovery confirmation never loads the adventure again"),
+    ("Z4", "engine/src/game.cpp",
+     "    if (stillTheSameAdventure()) {\n      startRole(adventure.findRole(chosenRole), &consent);",
+     "    if (saves.refresh()) {\n      startRole(adventure.findRole(chosenRole), &consent);",
+     "Use the save that can still be read skips the identity check"),
+    ("Z5", "engine/src/game.cpp",
+     "    if (adventureLoaded && adventure.findRole(chosenRole) >= 0 && !stillTheSameAdventure()) {",
+     "    if (adventureLoaded && adventure.findRole(chosenRole) >= 0 && !saves.refresh()) {",
+     "a Restart from the saves error skips the identity check"),
+    ("Z6", "engine/src/game.cpp",
+     "    const std::string roleId = adventure.roles[static_cast<std::size_t>(pick)].id;\n    if (!loadCurrentAdventure()) {",
+     "    const std::string roleId = adventure.roles[static_cast<std::size_t>(pick)].id;\n    if (false) {",
+     "a role chosen on the title uses the adventure as first loaded"),
+    ("Z7", "engine/src/game.cpp",
+     "    const int index = adventure.findRole(roleId);\n    if (index < 0) {\n      showTitle();",
+     "    const int index = adventure.findRole(roleId) < 0 ? 0 : adventure.findRole(roleId);\n    if (index < 0) {\n      showTitle();",
+     "a role chosen on the title after it left starts anyway"),
+    # Closeout review N2: a restart that wasn't done reports saving as failed
+    # unless the newest save is untouched and nothing can load in its place.
+    ("Z8", "engine/src/game.cpp",
+     "        if (!restarted.kept || restarted.unknown) {",
+     "        if (restarted.unknown) {",
+     "a restart that left nothing readable to keep says nothing"),
+    ("Z9", "engine/src/game.cpp",
+     "        if (!restarted.kept || restarted.unknown) {",
+     "        if (!restarted.kept) {",
+     "a restart that left a file unknown says nothing"),
+    ("Z10", "engine/src/game.cpp",
+     "        if (!restarted.kept || restarted.unknown) {",
+     "        if (true) {",
+     "a restart refused with the progress as it was still says saving failed"),
+    # Closeout review P-A: kept means the record this game last saved or loaded.
+    ("Z11", "engine/src/save.cpp",
+     "  result.keptLatest = keep >= 0 && held[keep].data == newestRecord_;",
+     "  result.keptLatest = keep >= 0;",
+     "an older record kept after a failed read counts as the progress played"),
+    ("Z12", "engine/src/game.cpp",
+     "        restarted.unknown = restarted.unknown || (restarted.kept && !restarted.keptLatest);\n",
+     "",
+     "a restart that kept an older record says the progress is as it was"),
 ]
 
 # Mutants shown to be equivalent (no input can tell them apart), with why.
@@ -173,9 +790,18 @@ MUTANTS = [
 # byte leaves a well-formed CRC line, and the single-byte-change test
 # catches it.
 EQUIVALENT: dict[str, str] = {
+    "L6": "Only a playable entry is marked as a duplicate, and a playable entry "
+          "always has an id; the Game asks only about a loaded adventure's id. "
+          "An empty id therefore never meets otherWithId with an empty id whose "
+          "answer matters; the guard is defence in depth.",
     "M10b": "decodeSaveRecord leaves `check` untouched when it fails, so its "
             "sequence stays 0, and the sequence comparison rejects it: the "
             "encoder never writes sequence 0.",
+    "K1": "The bytes check implies the slot check unless both slots hold "
+          "byte-identical records (two restarts that failed part-way can each "
+          "leave the same fresh record, numbered 1; or a crafted card). Then "
+          "the slot replaced holds the very record played on from, so nothing "
+          "is lost. The slot check is defence in depth.",
 }
 
 
@@ -183,9 +809,49 @@ def run(cmd: list[str], cwd: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True)
 
 
+# make compares modification times, which can leak one mutant into the next
+# build (seen on macOS with GNU Make 3.81, /usr/bin/ar and ranlib): a restored
+# source can look no newer than the object compiled from its mutant, and a
+# rebuilt object no newer than the static library archived a moment before.
+# The two helpers below are the defence; other harnesses (the cue and clue
+# checks) should use them rather than copy them.
+
+
+class FreshWriter:
+    """Writes a source with a modification time newer than anything built so
+    far. A fixed step from a fixed start isn't enough: once the builds have
+    taken longer than the head start, real time overtakes the stamps and a
+    restored source looks older than its mutant's object. So each stamp is
+    the later of the last stamp and now, plus two seconds (make 3.81 compares
+    whole seconds)."""
+
+    def __init__(self) -> None:
+        self.last = time.time()
+
+    def write(self, path: Path, text: str) -> None:
+        path.write_text(text)
+        self.last = max(self.last, time.time()) + 2
+        os.utime(path, (self.last, self.last))
+
+
+def discard_objects(build: Path, rel: str) -> None:
+    """Deletes what was compiled from the source `rel`, so the next build
+    compiles it again whatever the clocks say: its own object files (CMake
+    names them <file>.o, in every target) for a .cpp, or every object of the
+    engine and its tests for a header, whose dependents aren't known here."""
+    name = Path(rel).name
+    pattern = name + ".o" if name.endswith(".cpp") else "*.o"
+    for obj in build.rglob(pattern):
+        obj.unlink()
+
+
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__, file=sys.stderr)
+        return 2
+    ids = [m[0] for m in MUTANTS]
+    if len(ids) != len(set(ids)):
+        print(f"error: duplicate mutant ids: {sorted({i for i in ids if ids.count(i) > 1})}", file=sys.stderr)
         return 2
     scratch = Path(sys.argv[1]).resolve()
     src = scratch / "src"
@@ -205,24 +871,18 @@ def main() -> int:
         return 2
     tests = build / "engine" / "tandem_engine_tests"
 
-    # make compares modification times, which leaks one mutant into the next
-    # in two ways seen on macOS (GNU Make 3.81, /usr/bin/ar and ranlib): a
-    # restored source can look no newer than the object built from its
-    # mutant, and a rebuilt object can look no newer than the static library
-    # archived a moment before, so the library keeps the mutant's object.
-    # Every write therefore gets a strictly increasing time in the future,
-    # and the library and test binary are deleted before every build.
-    clock = [time.time() + 60]
-
-    def write(path: Path, text: str) -> None:
-        path.write_text(text)
-        clock[0] += 2
-        os.utime(path, (clock[0], clock[0]))
+    # See FreshWriter and discard_objects: every write is newer than any
+    # object, what the written file compiled to is deleted before the build,
+    # and so are the library and the test binary.
+    writer = FreshWriter()
+    write = writer.write
 
     failing: list[str] = []
 
-    def build_and_test() -> str:
+    def build_and_test(changed: str | None = None) -> str:
         failing.clear()
+        if changed is not None:
+            discard_objects(build, changed)
         for stale in (build / "engine" / "libtandem_engine.a", tests):
             stale.unlink(missing_ok=True)
         b = run(["cmake", "--build", str(build), "-j", "--target", "tandem_engine_tests"], scratch)
@@ -242,6 +902,7 @@ def main() -> int:
     print(f"Mutation check of {head} (baseline passes)")
     print(f"{'id':4} {'result':12} {'file':22} what it breaks")
     surviving = []
+    unbuildable = []
     for mid, rel, original, mutant, what in MUTANTS:
         path = src / rel
         text = path.read_text()
@@ -250,18 +911,23 @@ def main() -> int:
             return 2
         write(path, text.replace(original, mutant))
         try:
-            result = build_and_test()
+            result = build_and_test(rel)
         finally:
             write(path, text)
         if result == "survived" and mid in EQUIVALENT:
             result = "equivalent"
         elif result == "survived":
             surviving.append(mid)
+        elif result == "build-failed":
+            unbuildable.append(mid)
         print(f"{mid:4} {result:12} {Path(rel).name:22} {what}")
         if failing:
             shown = "; ".join(failing[:3]) + (f"; +{len(failing) - 3} more" if len(failing) > 3 else "")
             print(f"     by: {shown}")
     # Every file is restored: the tree must pass again, or a mutant leaked.
+    # Everything the mutants touched compiles afresh first.
+    for rel in sorted({m[1] for m in MUTANTS}):
+        discard_objects(build, rel)
     final = build_and_test()
     print(f"restored tree: {'passes' if final == 'survived' else final}")
     if final != "survived":
@@ -271,6 +937,9 @@ def main() -> int:
     if surviving:
         print(f"SURVIVED: {', '.join(surviving)}")
         return 1
+    if unbuildable:
+        print(f"DIDN'T BUILD (rewrite them): {', '.join(unbuildable)}")
+        return 2
     return 0
 
 

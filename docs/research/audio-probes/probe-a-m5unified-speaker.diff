@@ -1,0 +1,50 @@
+diff --git a/firmware/cardputer/src/main.cpp b/firmware/cardputer/src/main.cpp
+index 95acf9c..baa60cc 100644
+--- a/firmware/cardputer/src/main.cpp
++++ b/firmware/cardputer/src/main.cpp
+@@ -48,6 +48,8 @@ SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+ namespace {
+ 
+ using namespace tandem::cardputer;
++constexpr int kProbeClickLen = 320;  // AUDIO PROBE A
++std::int16_t g_probeClick[kProbeClickLen];
+ 
+ // microSD on the ADV: SPI2 (Arduino's SPI/FSPI) on G40/G39/G14, CS G12. The
+ // display has its own SPI3 bus and pins, so the two never share a bus.
+@@ -304,6 +306,7 @@ void handle(const tandem::KeyEvent& event) {
+     return;
+   }
+ #endif
++  M5.Speaker.playRaw(g_probeClick, kProbeClickLen, 16000, false, 1, 0, true);  // AUDIO PROBE A
+   app.game->handleKey(event);
+ }
+ 
+@@ -332,7 +335,7 @@ void setup() {
+   cfg.serial_baudrate = 115200;
+   cfg.internal_imu = false;
+   cfg.internal_rtc = false;
+-  cfg.internal_spk = false;
++  cfg.internal_spk = true;  // AUDIO PROBE A
+   cfg.internal_mic = false;
+   cfg.external_imu = false;
+   cfg.external_rtc = false;
+@@ -341,6 +344,19 @@ void setup() {
+   // false: not M5Cardputer's keyboard reader (see keyboard.hpp).
+   M5Cardputer.begin(cfg, false);
+   M5.Display.setRotation(1);  // landscape, 240 x 135
++  {  // AUDIO PROBE A: M5Unified Speaker
++    auto spk = M5.Speaker.config();
++    spk.dma_buf_count = 4;
++    spk.dma_buf_len = 256;
++    spk.task_pinned_core = 0;
++    M5.Speaker.config(spk);
++    M5.Speaker.begin();
++    M5.Speaker.setVolume(64);
++    for (int i = 0; i < kProbeClickLen; ++i) {
++      const int env = 8000 * (kProbeClickLen - i) / kProbeClickLen;
++      g_probeClick[i] = static_cast<std::int16_t>(((i / 8) & 1) ? env : -env);
++    }
++  }
+ 
+   // Deselect the radio before anything clocks the shared SPI lines. The
+   // level goes into the output latch first, so switching the pin to output

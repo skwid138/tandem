@@ -25,6 +25,10 @@ inline constexpr std::size_t kMaxInputChars = 32;
 // Display length limits, measured on the normalized text (spec, "Text",
 // "Lengths"). Each keeps its line, or a prompt's input line, on screen.
 inline constexpr std::size_t kMaxTitleChars = 38;  // adventure and scene titles
+// An adventure's id names its save directory and a role's id its save files
+// (ADR-0004), and both go into every save record: capped so a path stays
+// within FAT's 255-byte names and a record within kMaxSaveRecordBytes.
+inline constexpr std::size_t kMaxSaveIdChars = 32;
 inline constexpr std::size_t kMaxRoleNameChars = 30;
 inline constexpr std::size_t kMaxRoleDescriptionChars = 160;
 inline constexpr std::size_t kMaxItemNameChars = 30;

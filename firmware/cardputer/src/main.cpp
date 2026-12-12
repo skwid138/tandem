@@ -1,8 +1,9 @@
 // Cardputer ADV backend for tandem-adventure: presents the engine's frame,
 // turns key presses into KeyEvents, gives the engine SD-card storage and runs
 // the tick loop. Hardware access stays here; the logic worth testing lives in
-// key_translator, tca8418, sd_paths, sd_storage and loop_timing, which the
-// host tests cover.
+// key_translator, tca8418, sd_paths, sd_storage, loop_timing and
+// status_report, which the host tests cover. Status lines on the USB serial
+// port report heap, stack and frame timing (README.md, "Status lines").
 //
 // SD layout: /sd/tandem/adventures/<dir>/...         content, read only
 //            /sd/tandem/saves/<id>/slot0/<role>.sav   saves, written by the
@@ -15,9 +16,11 @@
 #include <SPI.h>
 #include <driver/gpio.h>
 #include <esp_heap_caps.h>
+#include <esp_random.h>
 #include <esp_system.h>
 #include <sys/stat.h>
 
+#include <algorithm>
 #include <memory>
 
 #include "flash_guard.hpp"
@@ -26,6 +29,7 @@
 #include "screen.hpp"
 #include "sd_paths.hpp"
 #include "sd_storage.hpp"
+#include "status_report.hpp"
 #include "tandem/game.hpp"
 #include "version.hpp"
 #if defined(TANDEM_DIAG)
@@ -33,17 +37,15 @@
 #include "tandem/walkthrough.hpp"
 #endif
 
-#ifndef TANDEM_ADVENTURE_DIR
-#define TANDEM_ADVENTURE_DIR "example"
-#endif
 
 // The game runs in Arduino's loop task, whose stack is 8,192 bytes by default
 // (CONFIG_ARDUINO_LOOP_STACK_SIZE). Loading content recurses once per TOML
 // nesting level, capped at 6 (engine/src/toml_config.hpp); the static
 // worst case is in docs/research/embedded-platform.md ("Stack"). FatFs keeps
 // its long-name buffer on the caller's stack too. The diagnostics build
-// reports the measured high-water mark [HW].
-SET_LOOP_TASK_STACK_SIZE(16 * 1024);
+// reports the measured high-water mark [HW], and so do the status lines.
+constexpr std::size_t kLoopStackBytes = 16 * 1024;
+SET_LOOP_TASK_STACK_SIZE(kLoopStackBytes);
 
 namespace {
 
@@ -76,7 +78,6 @@ constexpr const char* kMountPoint = "/sd";
 constexpr const char* kContentRoot = "tandem/adventures";
 constexpr const char* kSavesRoot = "tandem/saves";
 constexpr const char* kDiagSavesRoot = "tandem/saves/_diag";  // no adventure id starts with '_'
-constexpr const char* kAdventureDir = TANDEM_ADVENTURE_DIR;
 
 // Idle between loop passes. Each pass drains the keyboard controller's whole
 // FIFO (10 events), so a key is lost only if more than 10 events arrive
@@ -86,15 +87,19 @@ constexpr std::uint32_t kLoopDelayMs = 5;
 // At most about 30 pushes per second. The typewriter can ask for a redraw on
 // nearly every tick, and each full push takes about 13 ms of SPI time.
 constexpr std::uint32_t kMinFrameIntervalMs = 33;
+// USB serial transmit buffer (Arduino's default is 256 B). Room for a few
+// status lines at once (each up to about 430 B), so asking for a report gets
+// all of it; costs 1.75 KB more heap than the default.
+constexpr std::size_t kSerialTxBytes = 2048;
 
-// Error: an adapter error screen; any key retries.
+// Error: the adapter's "No SD card" screen; Enter retries, like the engine's
+//   own error screen (docs/keyboard.md).
 // Waiting: a notice (after a crash reset, or before diagnostics write to
-//   the card); any key goes on to startGame().
+//   the card); any key goes on to startGame(), like the engine's notices.
 enum class Mode { Error, Waiting, Playing, Diag };
 
 struct App {
   Mode mode = Mode::Error;
-  bool sdMounted = false;
   std::unique_ptr<tandem::Framebuffer> frame;
   std::unique_ptr<SdStorage> content;
   std::unique_ptr<SdStorage> saves;
@@ -112,28 +117,80 @@ struct App {
 
 App app;
 
-void logBootReport(const char* stage) {
-  Serial.printf(
-      "[tandem] %s: version %s, heap free %u, largest %u, min %u, flash writes refused %u, formats refused %u\n",
-      stage, kFirmwareVersion, static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT)),
-      static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_8BIT)),
-      static_cast<unsigned>(heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT)),
-      static_cast<unsigned>(refusedFlashWrites()), static_cast<unsigned>(refusedFormats()));
-}
-
-bool isFile(const std::string& path) {
-  struct stat st {};
-  return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
-}
-
-bool mountSd() {
-  if (app.sdMounted) {
-    return true;
+// The USB serial port (HWCDC, the USB-Serial/JTAG peripheral) for status
+// lines. room() is the free space in its transmit buffer: a write that fits
+// never waits, whether or not a host is reading.
+class SerialSink final : public LineSink {
+ public:
+  std::size_t room() override {
+    const int n = Serial.availableForWrite();
+    return n > 0 ? static_cast<std::size_t>(n) : 0;
   }
-  // No format on failure: a card that won't mount is reported, never wiped.
-  app.sdMounted = SD.begin(kSdCs, SPI, kSdHz, kMountPoint, kSdMaxOpenFiles, false);
-  return app.sdMounted;
+  void write(const char* data, std::size_t size) override {
+    Serial.write(reinterpret_cast<const std::uint8_t*>(data), size);
+  }
+};
+
+// Called from the loop task only (setup() runs there too), so the stack
+// high-water mark is the game's own.
+DeviceReadings readDevice() {
+  // Internal RAM that byte-wide code can use: the application's heap. This
+  // chip has no PSRAM; the flag keeps it that way if a build ever had some.
+  constexpr std::uint32_t kCaps = MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT;
+  DeviceReadings r;
+  r.heapTotal = heap_caps_get_total_size(kCaps);
+  r.heapFree = heap_caps_get_free_size(kCaps);
+  r.heapLargest = heap_caps_get_largest_free_block(kCaps);
+  r.heapMin = heap_caps_get_minimum_free_size(kCaps);
+  // ESP-IDF's StackType_t is one byte, so this is in bytes.
+  r.stackFreeMin = uxTaskGetStackHighWaterMark(nullptr);
+  r.flashRefused = refusedFlashWrites();
+  r.formatsRefused = refusedFormats();
+  return r;
 }
+
+SerialSink serialSink;
+StatusReporter statusReport(serialSink, readDevice, kLoopStackBytes, kFirmwareVersion);
+
+// Any byte from the host asks for a status report (README.md, "Status lines").
+bool serialAsked() {
+  bool asked = false;
+  while (Serial.available() > 0) {
+    Serial.read();
+    asked = true;
+  }
+  return asked;
+}
+
+
+// The microSD card, through Arduino's SD library (one FatFs volume at /sd).
+// Every SdStorage holds this one object, so the content's and the saves'
+// refresh() remount the same card (tandem::Storage::refresh).
+class ArduinoSdCard final : public SdCard {
+ public:
+  bool mounted() const override { return mounted_; }
+
+  // A card pulled and put back leaves a stale mount, and SD.begin() returns
+  // at once while one exists (SD.cpp), so the old mount is ended first.
+  // SD.end() does nothing when no card is mounted. Mounting reads the boot
+  // sector and writes nothing.
+  bool remount() override {
+    SD.end();
+    mounted_ = false;
+    // The radio stays deselected before the shared lines are clocked again
+    // (setup() set it; nothing else drives G5).
+    digitalWrite(kLoraNss, HIGH);
+    // No format on failure: a card that won't mount is reported, never wiped
+    // (and f_mkfs is wrapped to refuse anyway, flash_guard.cpp).
+    mounted_ = SD.begin(kSdCs, SPI, kSdHz, kMountPoint, kSdMaxOpenFiles, false);
+    return mounted_;
+  }
+
+ private:
+  bool mounted_ = false;
+};
+
+ArduinoSdCard sdCard;
 
 #if defined(TANDEM_DIAG)
 void showDiag(const std::string& last) {
@@ -157,30 +214,68 @@ std::string heapLine(const char* what, std::size_t before, std::size_t after, st
          peak + "\n";
 }
 
-// Loads the adventure and its first role with the real engine, as the game
-// would, and reports time, heap and stack. Saves are read from a separate
-// root, so the player's slots are never touched.
-void measureContentLoad() {
-  const std::string adventureFile =
-      std::string(kMountPoint) + "/" + kContentRoot + "/" + kAdventureDir + "/adventure.toml";
-  if (!isFile(adventureFile)) {
-    app.diagReport += "no adventure: load not measured\n";
-    return;
+bool isFile(const std::string& path) {
+  struct stat st {};
+  return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+// The adventure whose load the diagnostics measure: TANDEM_ADVENTURE_DIR if
+// the build defines it (-D TANDEM_ADVENTURE_DIR=\"name\"), otherwise the
+// first one the library would list (by name, hidden names skipped).
+std::string diagAdventureDir() {
+#if defined(TANDEM_ADVENTURE_DIR)
+  return TANDEM_ADVENTURE_DIR;
+#else
+  tandem::ListResult listed = app.content->listDirectories("", 16);
+  if (!listed.ok()) {
+    return {};
   }
-  SdStorage diagSaves(kMountPoint, kDiagSavesRoot);
-  std::vector<std::string> roles;
-  std::string error;
+  std::sort(listed.names.begin(), listed.names.end());
+  for (const std::string& name : listed.names) {
+    if (!name.empty() && name[0] != '.') {
+      return name;
+    }
+  }
+  return {};
+#endif
+}
+
+// Scans the library, then loads one adventure and its first role with the
+// real engine, as the game would, and reports time, heap and stack. Saves
+// are read from a separate root, so the player's slots are never touched.
+void measureContentLoad() {
+  SdStorage diagSaves(sdCard, kMountPoint, kDiagSavesRoot);
   std::size_t before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
   std::size_t minBefore = heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT);
   std::uint32_t t0 = millis();
-  const bool listed = tandem::adventureRoleIds(*app.content, kAdventureDir, roles, error);
+  {
+    tandem::Game::Options library;
+    library.library = true;
+    tandem::Game game(*app.content, diagSaves, library);  // the scan: every adventure.toml
+    const std::uint32_t ms = millis() - t0;
+    app.diagReport += heapLine("library", before, heap_caps_get_free_size(MALLOC_CAP_8BIT), minBefore, ms);
+    const tandem::GameSnapshot snap = game.snapshot();
+    app.diagReport += "screen " + snap.screen + (snap.error.empty() ? "" : ": " + snap.error.substr(0, 24)) + "\n";
+  }
+  const std::string dir = diagAdventureDir();
+  const std::string adventureFile = std::string(kMountPoint) + "/" + kContentRoot + "/" + dir + "/adventure.toml";
+  if (dir.empty() || !isFile(adventureFile)) {
+    app.diagReport += "no adventure: load not measured\n";
+    return;
+  }
+  std::vector<std::string> roles;
+  std::string error;
+  before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
+  minBefore = heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT);
+  t0 = millis();
+  const bool listed = tandem::adventureRoleIds(*app.content, dir, roles, error);
   app.diagReport += heapLine("roles", before, heap_caps_get_free_size(MALLOC_CAP_8BIT), minBefore, millis() - t0);
   if (!listed || roles.empty()) {
     app.diagReport += "roles failed: " + error.substr(0, 26) + "\n";
     return;
   }
   tandem::Game::Options options;
-  options.adventureDir = kAdventureDir;
+  options.adventureDir = dir;
   options.roleId = roles.front();
   before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
   minBefore = heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT);
@@ -215,8 +310,8 @@ void drawTestPattern(tandem::Framebuffer& f) {
 // measurement, frame timing, then a screen that shows every KeyEvent. The
 // test pattern stays on screen until the first key.
 void startDiag() {
-  app.content = std::make_unique<SdStorage>(kMountPoint, kContentRoot);
-  SdStorage selfTest(kMountPoint, kDiagSavesRoot);
+  app.content = std::make_unique<SdStorage>(sdCard, kMountPoint, kContentRoot);
+  SdStorage selfTest(sdCard, kMountPoint, kDiagSavesRoot);
   app.diagReport = runSdSelfTest(selfTest);
   measureContentLoad();
   drawTestPattern(*app.frame);
@@ -232,21 +327,27 @@ void startDiag() {
   }
   app.diagReport += "frame push avg " + std::to_string(total / kFrames) + " us, max " + std::to_string(worst) + " us\n";
   Serial.printf("[tandem] diag:\n%s", app.diagReport.c_str());
-  logBootReport("diag");
+  statusReport.poll(millis(), false, true);  // the startup figures again, and now
   app.mode = Mode::Diag;
 }
 #endif
 
-// Tries to get from "nothing" to "playing". Every failure ends on an error
-// screen that waits for a key, so a missing card or missing content can never
-// cause a reboot loop.
+// Tries to get from "nothing" to "playing". A card that won't mount ends on
+// the adapter's "No SD card" screen, which waits for Enter, so a missing card
+// can never cause a reboot loop. Everything after that is the engine's: the
+// game starts on its library screen (every adventure in
+// /tandem/adventures), and its error screen covers an empty or missing
+// folder and content that doesn't load; Enter there refreshes the storage
+// (remounts the card) and tries again.
 void startGame() {
   app.mode = Mode::Error;
   app.game.reset();
 
-  if (!mountSd()) {
-    showMessage("No SD card", {"Insert a FAT32 microSD card with", "/tandem/adventures/" TANDEM_ADVENTURE_DIR "/", "on it.", "",
-                               "Press any key to try again."});
+  // Every attempt remounts: a card pulled and put back since the last one
+  // would otherwise still be read through the stale mount.
+  if (!sdCard.remount()) {
+    showMessage("No SD card", {"Insert a FAT32 microSD card with", "adventures in /tandem/adventures/.", "",
+                               "Enter: try again."});
     Serial.println("[tandem] SD mount failed");
     return;
   }
@@ -254,32 +355,35 @@ void startGame() {
   startDiag();
   return;
 #endif
-  const std::string adventureFile =
-      std::string(kMountPoint) + "/" + kContentRoot + "/" + kAdventureDir + "/adventure.toml";
-  if (!isFile(adventureFile)) {
-    // A pulled card also lands here: retrying remounts it.
-    SD.end();
-    app.sdMounted = false;
-    showMessage("Adventure missing", {"Not found on the SD card:", "/tandem/adventures/" TANDEM_ADVENTURE_DIR "/",
-                                      "adventure.toml", "", "Press any key to try again."});
-    Serial.printf("[tandem] missing %s\n", adventureFile.c_str());
-    return;
-  }
+  app.content = std::make_unique<SdStorage>(sdCard, kMountPoint, kContentRoot);
+  app.saves = std::make_unique<SdStorage>(sdCard, kMountPoint, kSavesRoot);
 
-  app.content = std::make_unique<SdStorage>(kMountPoint, kContentRoot);
-  app.saves = std::make_unique<SdStorage>(kMountPoint, kSavesRoot);
-
+  // Every adventure on the card, each with its own saves under its id
+  // (Game::Options::library, Storage::listDirectories).
   tandem::Game::Options options;
-  options.adventureDir = kAdventureDir;
+  options.library = true;
   app.game = std::make_unique<tandem::Game>(*app.content, *app.saves, options);
   app.mode = Mode::Playing;
   app.lastTickMs = millis();
-  logBootReport("game started");
+  statusReport.started(app.lastTickMs);
+}
+
+// A key for the game, timed: a role load or a save shows up as a slow key.
+void playKey(const tandem::KeyEvent& event) {
+  const std::uint32_t t0 = micros();
+  app.game->handleKey(event);
+  statusReport.key(millis(), micros() - t0);
 }
 
 void handle(const tandem::KeyEvent& event) {
-  if (app.mode == Mode::Error || app.mode == Mode::Waiting) {
-    startGame();  // any key retries, or goes on past the notice
+  if (app.mode == Mode::Waiting) {
+    startGame();  // any key goes on past the notice
+    return;
+  }
+  if (app.mode == Mode::Error) {
+    if (event.key == tandem::Key::Enter) {
+      startGame();  // Enter tries again, as on the engine's error screen
+    }
     return;
   }
 #if defined(TANDEM_DIAG)
@@ -304,7 +408,7 @@ void handle(const tandem::KeyEvent& event) {
     return;
   }
 #endif
-  app.game->handleKey(event);
+  playKey(event);
 }
 
 // A crash or watchdog reset means the last run went wrong, maybe while
@@ -318,6 +422,52 @@ const char* crashReason(esp_reset_reason_t why) {
     case ESP_RST_WDT: return "a watchdog";
     case ESP_RST_BROWNOUT: return "low power (brownout)";
     default: return nullptr;
+  }
+}
+
+// esp_reset_reason() as the status lines' `reset=` value. The summary
+// (scripts/status_summary.py) treats panic, the watchdogs, brownout, a CPU
+// lock-up, a power glitch and unknown as problems; power-on, USB, software
+// and the rest as expected.
+const char* resetName(esp_reset_reason_t why) {
+  switch (why) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_EXT: return "ext";
+    case ESP_RST_SW: return "sw";
+    case ESP_RST_PANIC: return "panic";
+    case ESP_RST_INT_WDT: return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT: return "wdt";
+    case ESP_RST_DEEPSLEEP: return "deepsleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO: return "sdio";
+    case ESP_RST_USB: return "usb";
+    case ESP_RST_JTAG: return "jtag";
+    case ESP_RST_EFUSE: return "efuse";
+    case ESP_RST_PWR_GLITCH: return "pwr_glitch";
+    case ESP_RST_CPU_LOCKUP: return "cpu_lockup";
+    default: return "unknown";
+  }
+}
+
+// One pass of play: tick, and render and push the frame when it changed.
+// Not inlined, so loop()'s own frame (on the worst stack path) stays small.
+__attribute__((noinline)) void playStep() {
+  // Read the time after the keys: a key can start the game, which sets
+  // lastTickMs from a later millis() (review 2, C3).
+  const std::uint32_t now = millis();
+  app.game->tick(tickDelta(now, app.lastTickMs));
+  app.lastTickMs = now;
+  // render() only when the frame is pushed, so a skipped frame costs
+  // nothing and the next push shows the latest state.
+  if (app.game->needsRender() && (!app.presentedOnce || now - app.lastPresentMs >= kMinFrameIntervalMs)) {
+    const std::uint32_t t0 = micros();
+    app.game->render(*app.frame);
+    const std::uint32_t t1 = micros();
+    presentFrame(*app.frame);
+    statusReport.frame(t1 - t0, micros() - t1);
+    app.lastPresentMs = now;
+    app.presentedOnce = true;
   }
 }
 
@@ -338,6 +488,14 @@ void setup() {
   cfg.external_rtc = false;
   cfg.external_display_value = 0;
   cfg.external_speaker_value = 0;
+  // Before begin(), which keeps a buffer that already exists (HWCDC.cpp).
+  Serial.setTxBufferSize(kSerialTxBytes);
+  // Never wait for the host: with the default 100 ms, a write to a full
+  // buffer while USB is connected and nothing reads retries 20 times, about
+  // 2 s (HWCDC.cpp, write). With 0 the excess is dropped at once, for every
+  // Serial write and ESP-IDF's own log output, which shares the port. The
+  // status lines check for room first anyway (status_report.hpp).
+  Serial.setTxTimeoutMs(0);
   // false: not M5Cardputer's keyboard reader (see keyboard.hpp).
   M5Cardputer.begin(cfg, false);
   M5.Display.setRotation(1);  // landscape, 240 x 135
@@ -352,6 +510,12 @@ void setup() {
 
   showMessage("tandem-adventure", {"Starting..."});
   Serial.printf("[tandem] tandem-adventure %s\n", kFirmwareVersion);
+  // A fresh number each boot, so a log tells a restart from an ask's replay.
+  // With the radio off the RNG is not guaranteed to be truly random (ESP-IDF
+  // "Random Number Generation"), so the summary never relies on the id
+  // alone: a replay must also be followed by its ask, and every crash-type
+  // reset reason is a problem wherever it appears.
+  statusReport.setBoot(esp_random(), resetName(esp_reset_reason()));
 
   if (!app.keyboard.begin()) {
     Serial.println("[tandem] keyboard controller did not answer; retrying while polling");
@@ -360,11 +524,11 @@ void setup() {
   // instead of aborting into a reboot loop.
   if (heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) < sizeof(tandem::Rgb565) * tandem::kScreenWidth * tandem::kScreenHeight + 4096) {
     showMessage("Out of memory", {"No room for the screen buffer."});
-    logBootReport("out of memory");
+    statusReport.boot(millis());
     for (;;) delay(1000);
   }
   app.frame = std::make_unique<tandem::Framebuffer>();
-  logBootReport("boot");
+  statusReport.boot(millis());
 
   if (const char* why = crashReason(esp_reset_reason())) {
     Serial.printf("[tandem] last reset: %s; waiting for a key\n", why);
@@ -388,19 +552,8 @@ void setup() {
 void loop() {
   app.keyboard.poll(millis(), handle);
   if (app.mode == Mode::Playing) {
-    // Read the time after the keys: a key can start the game, which sets
-    // lastTickMs from a later millis() (review 2, C3).
-    const std::uint32_t now = millis();
-    app.game->tick(tickDelta(now, app.lastTickMs));
-    app.lastTickMs = now;
-    // render() only when the frame is pushed, so a skipped frame costs
-    // nothing and the next push shows the latest state.
-    if (app.game->needsRender() && (!app.presentedOnce || now - app.lastPresentMs >= kMinFrameIntervalMs)) {
-      app.game->render(*app.frame);
-      presentFrame(*app.frame);
-      app.lastPresentMs = now;
-      app.presentedOnce = true;
-    }
+    playStep();
   }
+  statusReport.poll(millis(), app.mode == Mode::Playing, serialAsked());
   delay(kLoopDelayMs);
 }

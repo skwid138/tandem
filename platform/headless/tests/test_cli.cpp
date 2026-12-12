@@ -247,6 +247,66 @@ TEST_CASE("Escape on a scene opens the in-game menu") {
   CHECK(contains(r.out, "\"sceneId\": \"reading_room\""));
 }
 
+TEST_CASE("Enter on the error screen tries again; with the files unchanged the error stays") {
+  TempDir dir;
+  dir.write("adv/adventure.toml", "format = 2\n");
+  const Run r = run({"play", "--content", dir.path.string(), "--adventure", "adv", "--role", "first", "--keys",
+                     "enter enter"});
+  CHECK(r.code == 1);
+  CHECK(contains(r.out, "\"stepsRun\": 2"));
+  CHECK(contains(r.out, "\"screen\": \"error\""));
+  CHECK(contains(r.out, "adv/adventure.toml, line 1: unsupported format 2"));
+}
+
+TEST_CASE("play --library chooses the adventure and the role with keys") {
+  TempDir dir;
+  writeFixture(dir, true);  // adv/: roles first and second
+  dir.write("other/adventure.toml",
+            "format = 1\nid = \"other\"\ntitle = \"Other\"\n"
+            "[[roles]]\nid = \"solo\"\nname = \"Solo\"\ndescription = \"One.\"\nstart = \"a\"\nfile = \"solo.toml\"\n");
+  const Run r = run({"play", "--library", "--content", dir.path.string(), "--keys", "type:12"});
+  CHECK(r.code == 0);
+  CHECK(contains(r.out, "\"library\": true"));
+  CHECK_FALSE(contains(r.out, "\"adventure\": "));
+  CHECK(contains(r.out, "\"adventureDir\": \"adv\""));
+  CHECK(contains(r.out, "\"roleId\": \"second\""));
+  CHECK(contains(r.out, "\"screen\": \"scene\""));
+
+  const Run listed = run({"play", "--library", "--content", dir.path.string()});
+  CHECK(listed.code == 0);
+  CHECK(contains(listed.out, "\"screen\": \"library\""));
+  CHECK(contains(listed.out, "\"adventureDir\": \"\""));
+
+  for (const auto& args : std::vector<std::vector<std::string>>{
+           {"play", "--library", "--content", dir.path.string(), "--adventure", "adv"},
+           {"play", "--library", "--content", dir.path.string(), "--role", "first"},
+           {"play", "--library=yes", "--content", dir.path.string()},
+           {"walkthrough", "--library", "--content", dir.path.string(), "--adventure", "adv"}}) {
+    const Run bad = run(args);
+    CHECK(bad.code == 2);
+    CHECK(contains(bad.err, "--library"));
+  }
+}
+
+TEST_CASE("an error quoting hidden controls reaches stdout's JSON escaped, as it reaches stderr") {
+  TempDir dir;
+  dir.write("adv/adventure.toml",
+            "format = 1\nid = \"adv\"\ntitle = \"Probe\"\n"
+            "[[roles]]\nid = \"first\"\nname = \"First\"\ndescription = \"One.\"\nstart = \"a\"\nfile = \"first.toml\"\n");
+  // A CSI and a right-to-left override in a value the loader quotes back.
+  dir.write("adv/first.toml",
+            "[scenes.a]\ntitle = \"A\"\ntext = \"Start.\"\n[[scenes.a.actions]]\nlabel = \"Try\"\n"
+            "prompt = \"Say it.\"\nderived_from = [\"\\u009b2J\\u202epilot:buoy\"]\nanswers = [\"x\"]\n");
+  const Run r = run({"play", "--content", dir.path.string(), "--adventure", "adv", "--role", "first"});
+  CHECK(r.code == 1);
+  CHECK(contains(r.out, "\"screen\": \"error\""));
+  CHECK_FALSE(contains(r.out, "\xC2\x9B"));
+  CHECK_FALSE(contains(r.out, "\xE2\x80\xAE"));
+  CHECK(contains(r.out, "'\\u009b2J\\u202epilot:buoy'"));
+  CHECK_FALSE(contains(r.err, "\xC2\x9B"));
+  CHECK(contains(r.err, "\\u009b2J\\u202epilot:buoy"));
+}
+
 TEST_CASE("play reports the final snapshot and writes the screenshots it was asked for") {
   TempDir dir;
   const fs::path shots = dir.path / "shots";

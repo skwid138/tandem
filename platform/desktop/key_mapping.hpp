@@ -18,6 +18,7 @@ enum class SimCommand {
   ReloadActive,  // F5
   ReloadBoth,    // Shift+F5
   ResetActive,   // F6
+  ToggleSound,   // F10
   Screenshot,    // F12
   Quit,          // Ctrl+Q
 };

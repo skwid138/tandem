@@ -1,0 +1,60 @@
+name: Bug report
+description: Something in the engine, a tool or the firmware doesn't work as documented
+labels: ["type/bug", "status/needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems don't belong here: see [SECURITY.md](https://github.com/skwid138/tandem/blob/main/SECURITY.md).
+        Never paste personal adventure content, saves or device logs. Reproduce with `content/example` or a minimal neutral adventure.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Engine
+        - Desktop simulator (tandem-sim)
+        - Headless runner (tandem-headless)
+        - Content validator (tandem-validate)
+        - Firmware (Cardputer ADV)
+        - Build or CI
+        - Documentation
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it happen?
+      options:
+        - On the desktop (simulator, headless runner, tests or build)
+        - On a Cardputer ADV
+        - Both
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Commands, a key script, or a minimal neutral adventure that shows the problem.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Output, the error screen's text, exit codes.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Commit (`git rev-parse --short HEAD`), OS, compiler, CMake and SDL2 versions; for the validator, Python and uv; for firmware, the environment and the version string it shows.
+    validations:
+      required: false

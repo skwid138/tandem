@@ -23,6 +23,9 @@ inline constexpr Rgb565 kErrorBar = rgb565(150, 34, 34);
 inline constexpr Rgb565 kTitleText = rgb565(255, 255, 255);
 inline constexpr Rgb565 kSelectedBack = rgb565(64, 104, 156);
 inline constexpr Rgb565 kSelectedText = rgb565(255, 255, 255);
+// A selected entry that is dimmed (an adventure that can't be played): it
+// stays visibly dimmer than kSelectedText on kSelectedBack.
+inline constexpr Rgb565 kSelectedDim = rgb565(176, 190, 210);
 inline constexpr Rgb565 kFooterBack = rgb565(22, 28, 42);
 inline constexpr Rgb565 kFooterText = rgb565(140, 150, 170);
 inline constexpr Rgb565 kWarning = rgb565(255, 120, 100);

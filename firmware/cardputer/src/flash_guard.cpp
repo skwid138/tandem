@@ -24,7 +24,7 @@
 #include <ff.h>
 
 namespace {
-// Counts refused attempts since boot, for the boot report. DRAM, because the
+// Counts refused attempts since boot, for the status lines. DRAM, because the
 // stubs may run with the flash cache disabled (e.g. from the panic handler).
 DRAM_ATTR volatile std::uint32_t s_refused = 0;
 volatile std::uint32_t s_refusedFormats = 0;

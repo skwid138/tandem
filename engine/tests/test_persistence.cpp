@@ -187,6 +187,8 @@ TEST_CASE("a card that loses every write: the game plays on and a restart starts
   CHECK(resumed.snapshot().screen == "scene");
 }
 
+constexpr std::size_t kNothingLoaded = 99;
+
 TEST_CASE("corrupt, truncated, garbage or unreadable slots at start") {
   MemoryStorage content = exampleContent();
   const History h = cleanHistory(content);
@@ -220,11 +222,13 @@ TEST_CASE("corrupt, truncated, garbage or unreadable slots at start") {
          return okRead(x);
        },
        4, "scene"},
+      // Review round 4, R1: playing on from save 4 would go back silently,
+      // and its next save would overwrite save 5. Nothing loads.
       {"newest unreadable",
        [&](const std::string& p, const ReadResult& d) {
          return p == newest ? statusRead(ReadResult::Status::Failed) : d;
        },
-       4, "scene"},
+       kNothingLoaded, "error"},
       {"both garbage",
        [&](const std::string&, const ReadResult&) { return okRead(std::string("\x89PNG\r\n\x1a\n", 8)); }, 0,
        "message"},
@@ -236,7 +240,7 @@ TEST_CASE("corrupt, truncated, garbage or unreadable slots at start") {
     FaultyStorage storage(played);
     storage.readFilter = c.filter;
     Game g(content, storage, kOptions);
-    CHECK(stateOf(g) == h.afterSave[c.expectedSave]);
+    CHECK(stateOf(g) == (c.expectedSave == kNothingLoaded ? State{} : h.afterSave[c.expectedSave]));
     CHECK(g.snapshot().screen == c.screen);
   }
 }
@@ -323,8 +327,8 @@ TEST_CASE("a reset that can't be saved is refused: nothing changes, and the scre
   CHECK(stateOf(g) == before);
   CHECK(g.snapshot().screen == "message");
   g.tick(1000000);
-  CHECK(flatText(g).find("Couldn't start over: the saves couldn't be changed. Your progress is as it was.") !=
-        std::string::npos);
+  CHECK(flatText(g).find("Couldn't start over: example/slot0/archivist.sav can't be read or written. Your progress is "
+                         "as it was.") != std::string::npos);
   press(g, Key::Enter);
   CHECK(g.snapshot().screen == "scene");
   CHECK(g.snapshot().sceneId == "stacks");
@@ -409,21 +413,55 @@ TEST_CASE("reload keeps the save bookkeeping, so a flaky read then can't redirec
   CHECK(stateOf(resumed) == good);
 }
 
-TEST_CASE("reload opens the new slots when the adventure id changed") {
+TEST_CASE("a changed adventure id loads that id's own saves, and the progress stays under the old id") {
   MemoryStorage content = exampleContent();
   MemoryStorage card;
   Game g(content, card, kOptions);
-  REQUIRE(chooseAction(g, "Walk to the stacks"));
+  REQUIRE(chooseAction(g, "Walk to the stacks"));  // example/slot0
+  const std::string example = card.files[slot(0)];
   detail::PortableState there;
   there.scene = "reading_room";
+  there.flags = {"read_botany"};
   card.files["renamed/slot0/archivist.sav"] = detail::encodeSaveRecord(7, "renamed", "archivist", there);
-  content.files["example/adventure.toml"] =
-      replaced(content.files["example/adventure.toml"], "id = \"example\"", "id = \"renamed\"");
+  const std::string adventure = content.files["example/adventure.toml"];
+  content.files["example/adventure.toml"] = replaced(adventure, "id = \"example\"", "id = \"renamed\"");
   g.reloadContent();
-  CHECK(g.snapshot().sceneId == "stacks");  // the state in memory is kept
-  REQUIRE(chooseAction(g, "Open the botany book"));
+  // Progress belongs to one adventure id and role: the role resumes from
+  // the new id's own save, as if it had just been chosen.
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(stateOf(g) == State{"reading_room", {"read_botany"}, {}});
+  REQUIRE(chooseAction(g, "Walk to the stacks"));
   detail::SaveRecord r;
-  REQUIRE(card.files.count("renamed/slot1/archivist.sav") == 1);
   REQUIRE(detail::decodeSaveRecord(card.files["renamed/slot1/archivist.sav"], "renamed", "archivist", r));
   CHECK(r.sequence == 8);
+  CHECK(r.state.flags == std::vector<std::string>{"read_botany"});
+  // The old id's progress is untouched, and comes back with the old id.
+  CHECK(card.files[slot(0)] == example);
+  CHECK(card.files.count(slot(1)) == 0);
+  content.files["example/adventure.toml"] = adventure;
+  g.reloadContent();
+  CHECK(stateOf(g) == State{"stacks", {}, {}});
+}
+
+TEST_CASE("progress that couldn't be saved isn't carried to a changed adventure id, and the player is told") {
+  MemoryStorage content = exampleContent();
+  MemoryStorage card;
+  FaultyStorage storage(card);
+  Game g(content, storage, kOptions);
+  REQUIRE(chooseAction(g, "Walk to the stacks"));  // saved
+  storage.failAllWrites = true;
+  REQUIRE(chooseAction(g, "Open the botany book"));  // not saved
+  content.files["example/adventure.toml"] =
+      replaced(content.files["example/adventure.toml"], "id = \"example\"", "id = \"renamed\"");
+  const auto before = card.files;
+  g.reloadContent();
+  g.tick(1000000);
+  CHECK(g.snapshot().screen == "message");
+  CHECK(flatText(g).find("Progress that couldn't be saved was dropped: this adventure's id has changed. There are "
+                         "no saves under the new id, so the role starts from the beginning.") != std::string::npos);
+  press(g, Key::Enter);
+  g.tick(1000000);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(stateOf(g) == freshArchivist());  // "renamed" has no saves yet
+  CHECK(card.files == before);
 }

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
 namespace tandem {
 
@@ -14,6 +15,19 @@ struct ReadResult {
   };
   Status status = Status::Failed;
   std::string data;
+
+  bool ok() const { return status == Status::Ok; }
+};
+
+struct ListResult {
+  enum class Status {
+    Ok,       // `names` holds every directory inside the path
+    Missing,  // no such directory
+    TooMany,  // more than the caller's limit; `names` is empty
+    Failed,   // the path isn't a directory, or it couldn't be listed
+  };
+  Status status = Status::Failed;
+  std::vector<std::string> names;  // in no particular order
 
   bool ok() const { return status == Status::Ok; }
 };
@@ -42,6 +56,34 @@ class Storage {
   // be missing, empty, or a mix of old and new bytes. Callers that need
   // durability must tolerate that (see docs/adr/0004-save-slots.md).
   virtual bool write(const std::string& path, const std::string& data) = 0;
+
+  // Re-establishes access to the medium before the engine reads it again at
+  // the player's request: Enter on the error screen, or
+  // Game::reloadContent(). A card that was pulled and put back leaves a
+  // stale mount, so on the device this remounts the SD card. The engine
+  // calls it once per request, never by itself or in a loop, on the content
+  // storage and then on the saves storage (unless both are one object).
+  // After a save failed, it also calls it on the saves storage once before
+  // the next save attempt (the player's next state-changing action), so a
+  // card put back mid-game can be saved to again: the saves storage must be
+  // able to remount on its own.
+  // Returns false if the medium is still unavailable: the engine then reads
+  // nothing and stays on its error screen. It must not create, change or
+  // delete any file. The default does nothing and succeeds: a host
+  // directory needs no refresh.
+  virtual bool refresh() { return true; }
+
+  // The names of the directories directly inside `path` ("" is the root):
+  // not files, not "." or "..", and, where the medium has them, not
+  // symlinks. More than `maxEntries` is TooMany, with no names, so a full
+  // card costs no more RAM than the limit; the caller sorts. The adventure
+  // library (Game::Options::library) needs it; the default lists nothing
+  // (Failed), so a backend without it plays one adventure as before.
+  virtual ListResult listDirectories(const std::string& path, std::size_t maxEntries) {
+    (void)path;
+    (void)maxEntries;
+    return ListResult{};
+  }
 };
 
 }  // namespace tandem

@@ -3,10 +3,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 
 #include "host_storage.hpp"
 
@@ -47,8 +49,9 @@ TEST_CASE("a written file reads back byte for byte, binary included") {
   TempDir dir;
   HostStorage storage(dir.path);
   const std::string data("line one\nline two\0with a NUL\r\n", 30);
-  REQUIRE(storage.write("saves/example/a.sav", data));
-  const ReadResult back = storage.read("saves/example/a.sav", kBig);
+  // A save slot's path, relative to the saves root (ADR-0004).
+  REQUIRE(storage.write("example/slot0/archivist.sav", data));
+  const ReadResult back = storage.read("example/slot0/archivist.sav", kBig);
   REQUIRE(back.ok());
   CHECK(back.data == data);
 }
@@ -64,8 +67,8 @@ TEST_CASE("write replaces the whole file, including a longer old one") {
 TEST_CASE("write creates a missing root and its directories") {
   TempDir dir;
   HostStorage storage(dir.path / "players" / "one");
-  REQUIRE(storage.write("example/archivist.0.sav", "x"));
-  CHECK(get(dir.path / "players" / "one" / "example" / "archivist.0.sav") == "x");
+  REQUIRE(storage.write("example/slot0/archivist.sav", "x"));
+  CHECK(get(dir.path / "players" / "one" / "example" / "slot0" / "archivist.sav") == "x");
 }
 
 TEST_CASE("a missing file is Missing; a directory or other non-file is Failed") {
@@ -151,4 +154,89 @@ TEST_CASE("a file that can't be written reports failure") {
     CHECK_FALSE(storage.write("locked/a.txt", "x"));
   }
   ::chmod((dir.path / "locked").c_str(), 0700);
+}
+
+// ---- listing directories (the adventure library) ---------------------------
+
+namespace {
+std::vector<std::string> sorted(std::vector<std::string> v) {
+  std::sort(v.begin(), v.end());
+  return v;
+}
+using ListStatus = tandem::ListResult::Status;
+}  // namespace
+
+TEST_CASE("listDirectories names the directories inside a path, never files, '.' or '..'") {
+  TempDir dir;
+  HostStorage storage(dir.path);
+  put(dir.path / "example" / "adventure.toml", "x");
+  put(dir.path / "lighthouse" / "adventure.toml", "x");
+  fs::create_directories(dir.path / ".hidden");
+  fs::create_directories(dir.path / "empty");
+  put(dir.path / "notes.txt", "a file, not an adventure");
+  put(dir.path / "example" / "sub" / "deep.toml", "x");
+
+  const tandem::ListResult root = storage.listDirectories("", 16);
+  REQUIRE(root.ok());
+  // Hidden names are listed: skipping them is the caller's choice.
+  CHECK(sorted(root.names) == std::vector<std::string>{".hidden", "empty", "example", "lighthouse"});
+
+  const tandem::ListResult inside = storage.listDirectories("example", 16);
+  REQUIRE(inside.ok());
+  CHECK(inside.names == std::vector<std::string>{"sub"});
+}
+
+TEST_CASE("listDirectories: missing, too many, not a directory, outside the root") {
+  TempDir dir;
+  HostStorage storage(dir.path);
+  for (int i = 0; i < 5; ++i) {
+    fs::create_directories(dir.path / ("d" + std::to_string(i)));
+  }
+  put(dir.path / "file.txt", "x");
+  CHECK(storage.listDirectories("nowhere", 16).status == ListStatus::Missing);
+  CHECK(storage.listDirectories("", 5).ok());
+  const tandem::ListResult tooMany = storage.listDirectories("", 4);
+  CHECK(tooMany.status == ListStatus::TooMany);
+  CHECK(tooMany.names.empty());
+  CHECK(storage.listDirectories("file.txt", 16).status == ListStatus::Failed);
+  CHECK(storage.listDirectories("../", 16).status == ListStatus::Failed);
+  CHECK(storage.listDirectories("/tmp", 16).status == ListStatus::Failed);
+  HostStorage gone(dir.path / "no-root");
+  CHECK(gone.listDirectories("", 16).status == ListStatus::Missing);
+}
+
+TEST_CASE("listDirectories never follows a symlink, to a directory or along the path") {
+  TempDir dir;
+  TempDir outside;
+  fs::create_directories(outside.path / "secret");
+  fs::create_directories(dir.path / "real");
+  fs::create_directory_symlink(outside.path, dir.path / "link");
+  HostStorage storage(dir.path);
+  const tandem::ListResult root = storage.listDirectories("", 16);
+  REQUIRE(root.ok());
+  CHECK(root.names == std::vector<std::string>{"real"});
+  CHECK(storage.listDirectories("link", 16).status == ListStatus::Failed);
+}
+
+TEST_CASE("a Storage that can't list says Failed, so existing backends need no change") {
+  struct ReadOnly : tandem::Storage {
+    ReadResult read(const std::string&, std::size_t) override { return ReadResult{}; }
+    bool write(const std::string&, const std::string&) override { return false; }
+  } plain;
+  CHECK(plain.listDirectories("", 16).status == ListStatus::Failed);
+}
+
+TEST_CASE("listDirectories fails when an entry can't be examined, rather than leave it out") {
+  TempDir dir;
+  // Readable but not searchable: the names list, but none can be examined.
+  fs::create_directories(dir.path / "locked" / "twin");
+  ::chmod((dir.path / "locked").c_str(), 0444);
+  HostStorage storage(dir.path);
+  const tandem::ListResult r = storage.listDirectories("locked", 16);
+  ::chmod((dir.path / "locked").c_str(), 0755);
+  if (::geteuid() == 0) {
+    return;  // root examines anything: nothing to test
+  }
+  CHECK(r.status == ListStatus::Failed);
+  CHECK(r.names.empty());
 }

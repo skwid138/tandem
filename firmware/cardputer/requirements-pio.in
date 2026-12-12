@@ -1,0 +1,4 @@
+# PlatformIO Core for the firmware build (firmware/cardputer/README.md).
+# Pinned on purpose: change it together with the research notes. Lock with
+# the command at the top of requirements-pio.txt.
+platformio==6.2.0

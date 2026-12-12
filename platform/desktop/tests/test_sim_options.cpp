@@ -99,3 +99,20 @@ TEST_CASE("screenshot names are stable and a role id can't steer the path") {
   CHECK(screenshotFileName("20261210-120000", 12, "p2", "") == "20261210-120000-12-p2-select.png");
   CHECK(screenshotFileName("s", 0, "p1", "../../etc/x y") == "s-00-p1-______etc_x_y.png");
 }
+
+TEST_CASE("--library offers every adventure; it takes no value and chooses adventure and roles on screen") {
+  const auto r = parseSimOptions({"--library", "--content", "c"});
+  REQUIRE(r.status == Status::Run);
+  CHECK(r.options.library);
+  CHECK(r.options.contentRoot == "c");
+  CHECK(r.options.roles == std::vector<std::string>{"", ""});
+  CHECK_FALSE(parseSimOptions({}).options.library);
+  for (const auto& args : std::vector<std::vector<std::string>>{{"--library=yes"},
+                                                                {"--library", "--adventure", "example"},
+                                                                {"--library", "--role", "archivist"},
+                                                                {"--roles", "a,b", "--library"}}) {
+    const auto bad = parseSimOptions(args);
+    CHECK(bad.status == Status::UsageError);
+    CHECK(contains(bad.error, "--library"));
+  }
+}

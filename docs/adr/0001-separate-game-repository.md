@@ -20,3 +20,7 @@ The game started as an initiative inside cardputer-lab, a public lab repository 
 - The game builds and tests without cardputer-lab, and without the firmware-switching work being finished.
 - Requirements this repository has of the switcher (flash size, no data partition, no NVS writes) are written down here and passed on as notes, not as code dependencies.
 - No remote exists yet. Creating one, and the license choice, are owner decisions before any publication.
+
+## Update (2026-12-10)
+
+The owner created the public repository [skwid138/tandem](https://github.com/skwid138/tandem), chose the project name Tandem (individual adventures may have their own names) and chose MIT for the original code and neutral example content. The history was reviewed for credentials, personal information and tracked artifacts, then published. Personal material stays out of the repository as decided above.

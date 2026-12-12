@@ -156,8 +156,8 @@ constexpr Keys kItemKeys = {"name", "description"};
 // `image` is reserved for illustrated scenes and ignored for now.
 constexpr Keys kSceneKeys = {"title", "text", "ending", "details", "actions", "image"};
 constexpr Keys kDetailKeys = {"show_if", "text"};
-constexpr Keys kActionKeys = {"label", "show_if", "text", "clear",      "set",        "take", "give",
-                              "goto",  "prompt",  "answers", "max_length", "wrong_text", "clue"};
+constexpr Keys kActionKeys = {"label", "show_if", "text", "clear", "set", "take", "give", "goto",
+                              "prompt", "answers", "max_length", "wrong_text", "clue", "derived_from"};
 constexpr Keys kWalkthroughKeys = {"roles"};
 constexpr Keys kWalkthroughRoleKeys = {"steps", "end_scene", "flags", "items"};
 constexpr Keys kStepKeys = {"choose", "answer", "wrong", "hidden"};
@@ -360,6 +360,21 @@ bool reqIdentifier(Ctx& c, const toml::table& t, std::string_view key, const std
   return true;
 }
 
+// An identifier that names save files: the adventure's id and each role's.
+bool reqSaveId(Ctx& c, const toml::table& t, const std::string& where, std::string& out) {
+  std::string id;
+  if (!reqIdentifier(c, t, "id", where, id)) {
+    return false;
+  }
+  if (id.size() > kMaxSaveIdChars) {
+    return c.fail(t.get("id"), where,
+                  "'id' is " + std::to_string(id.size()) + " characters long; at most " +
+                      std::to_string(kMaxSaveIdChars) + ", because the saves are kept under it");
+  }
+  out = std::move(id);
+  return true;
+}
+
 // Calls fn(node, string) for each element of an optional array of strings.
 template <typename Fn>
 bool forEachString(Ctx& c, const toml::table& t, std::string_view key, const std::string& where, Fn&& fn) {
@@ -490,19 +505,13 @@ bool parseItemList(Ctx& c, const toml::table& t, std::string_view key, const std
   });
 }
 
-// "<role>:<scene>" or "<role>:item:<item>". The engine reads only this
-// role's file, so it checks the shape and that the role exists; the
-// validator, which reads every file, checks that the scene or item exists and
-// shows the answer.
-bool checkClue(Ctx& c, const toml::table& t, const std::string& where, const Adventure& adventure) {
-  const std::string* clue = nullptr;
-  if (!optString(c, t, "clue", where, clue)) {
-    return false;
-  }
-  if (clue == nullptr) {
-    return true;
-  }
-  const std::string_view s = *clue;
+// "<role>:<scene>" or "<role>:item:<item>": a `clue` or one `derived_from`
+// entry (`key`). The engine reads only this role's file, so it checks the
+// shape and that the role exists; the validator, which reads every file,
+// checks that the scene or item exists and, for `clue` only, shows the
+// answer. Neither key changes how the game plays.
+bool checkReference(Ctx& c, const toml::node& at, std::string_view key, const std::string& where,
+                    std::string_view s, const Adventure& adventure) {
   const std::size_t colon = s.find(':');
   const std::string_view roleId = s.substr(0, colon == std::string_view::npos ? 0 : colon);
   std::string_view target = colon == std::string_view::npos ? std::string_view() : s.substr(colon + 1);
@@ -510,11 +519,48 @@ bool checkClue(Ctx& c, const toml::table& t, const std::string& where, const Adv
     target.remove_prefix(5);
   }
   if (!isIdentifier(roleId) || !isIdentifier(target)) {
-    return c.fail(t.get("clue"), where,
-                  "'clue' " + quotedText(s) + " must look like \"<role>:<scene>\" or \"<role>:item:<item>\"");
+    return c.fail(&at, where,
+                  quotedText(key) + " " + quotedText(s) +
+                      " must look like \"<role>:<scene>\" or \"<role>:item:<item>\"");
   }
   if (adventure.findRole(roleId) < 0) {
-    return c.fail(t.get("clue"), where, "'clue' " + quotedText(s) + " names an unknown role");
+    return c.fail(&at, where, quotedText(key) + " " + quotedText(s) + " names an unknown role");
+  }
+  return true;
+}
+
+bool checkClue(Ctx& c, const toml::table& t, const std::string& where, const Adventure& adventure) {
+  const std::string* clue = nullptr;
+  if (!optString(c, t, "clue", where, clue)) {
+    return false;
+  }
+  return clue == nullptr || checkReference(c, *t.get("clue"), "clue", where, *clue, adventure);
+}
+
+// The places the players combine to work the answer out (spec, "Derived
+// answers"). Only their shape and roles can be checked here; nothing can
+// check the players' reasoning.
+bool checkDerivedFrom(Ctx& c, const toml::table& t, const std::string& where, const Adventure& adventure) {
+  const toml::node* n = t.get("derived_from");
+  if (n == nullptr) {
+    return true;
+  }
+  // A literal clue and a derived answer say different things about the same
+  // prompt; by key, whatever the values, as the validator does.
+  if (t.get("clue") != nullptr) {
+    return c.fail(n, where, "use either 'clue' or 'derived_from', not both");
+  }
+  const toml::array* arr = n->as_array();
+  if (arr == nullptr || arr->empty()) {
+    return c.fail(n, where, "'derived_from' must be a non-empty array of strings");
+  }
+  for (const toml::node& el : *arr) {
+    if (!el.is_string()) {
+      return c.fail(&el, where, "'derived_from' must be a non-empty array of strings");
+    }
+    if (!checkReference(c, el, "derived_from", where, el.as_string()->get(), adventure)) {
+      return false;
+    }
   }
   return true;
 }
@@ -576,7 +622,7 @@ bool parsePrompt(Ctx& c, const toml::table& t, const std::string& where, const A
   if (a.wrongText.empty()) {
     a.wrongText = kDefaultWrongText;
   }
-  return checkClue(c, t, where, adventure);
+  return checkClue(c, t, where, adventure) && checkDerivedFrom(c, t, where, adventure);
 }
 
 bool parseAction(Ctx& c, const toml::table& t, const std::string& where, const Adventure& adventure,
@@ -616,9 +662,10 @@ bool parseAction(Ctx& c, const toml::table& t, const std::string& where, const A
   if (prompt != nullptr) {
     return parsePrompt(c, t, where, adventure, *prompt, a);
   }
-  // max_length, wrong_text and clue without a prompt mean nothing; the
-  // validator warns about them and the engine ignores them. Answers without
-  // a prompt would be silently dead, so they are an error on both sides.
+  // max_length, wrong_text, clue and derived_from without a prompt mean
+  // nothing; the validator warns about them and the engine ignores them.
+  // Answers without a prompt would be silently dead, so they are an error on
+  // both sides.
   if (t.get("answers") != nullptr) {
     return c.fail(t.get("answers"), where, "'answers' needs a 'prompt'");
   }
@@ -687,6 +734,17 @@ bool loadAdventure(Storage& storage, const std::string& dir, Adventure& out, std
   }
   const toml::table& root = parsed->table();
 
+  // An id that parses is kept even if the file fails further down: the
+  // library still counts it in its duplicate check, so a twin that fails
+  // validation can't free its id for the other (docs/architecture.md,
+  // "Adventure library").
+  if (const toml::node* id = root.get("id"); id != nullptr && id->is_string()) {
+    const std::string& raw = id->as_string()->get();
+    if (isIdentifier(raw) && raw.size() <= kMaxSaveIdChars) {
+      out.id = raw;
+    }
+  }
+
   // The version comes first: content of an unknown version may be laid out
   // differently, so nothing else in it is meaningful.
   const toml::node* format = root.get("format");
@@ -705,7 +763,7 @@ bool loadAdventure(Storage& storage, const std::string& dir, Adventure& out, std
     return false;
   }
 
-  if (!reqIdentifier(c, root, "id", "", out.id) ||
+  if (!reqSaveId(c, root, "", out.id) ||
       !reqText(c, root, "title", "", Shape::OneLine, kMaxTitleChars, out.title)) {
     return false;
   }
@@ -734,7 +792,7 @@ bool loadAdventure(Storage& storage, const std::string& dir, Adventure& out, std
       return c.fail(&el, "", "'roles' must be one or more [[roles]] tables");
     }
     RoleInfo info;
-    if (!reqIdentifier(c, *rt, "id", "role " + std::to_string(index), info.id)) {
+    if (!reqSaveId(c, *rt, "role " + std::to_string(index), info.id)) {
       return false;
     }
     const std::string where = "role " + quotedText(info.id);

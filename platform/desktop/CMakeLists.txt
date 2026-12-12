@@ -14,6 +14,7 @@ add_library(tandem_sim_lib STATIC
   present_pacer.cpp
   sim_options.cpp
   simulator.cpp
+  sound_output.cpp
   view_layout.cpp
 )
 target_include_directories(tandem_sim_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -32,6 +33,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_present_pacer.cpp
     tests/test_sim_options.cpp
     tests/test_view_layout.cpp
+    tests/test_sound_output.cpp
   )
   target_link_libraries(tandem_sim_tests PRIVATE tandem_sim_lib doctest)
   target_compile_options(tandem_sim_tests PRIVATE ${TANDEM_PLATFORM_WARNINGS})
@@ -41,12 +43,13 @@ if(TANDEM_BUILD_TESTS)
   add_executable(tandem_sim_sdl_tests
     tests/test_main.cpp
     tests/test_simulator.cpp
+    tests/test_simulator_sound.cpp
   )
   target_link_libraries(tandem_sim_sdl_tests PRIVATE tandem_sim_lib doctest)
   target_compile_options(tandem_sim_sdl_tests PRIVATE ${TANDEM_PLATFORM_WARNINGS})
   target_compile_definitions(tandem_sim_sdl_tests PRIVATE TANDEM_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
   add_test(NAME tandem_sim_sdl_tests COMMAND tandem_sim_sdl_tests)
-  set_tests_properties(tandem_sim_sdl_tests PROPERTIES ENVIRONMENT SDL_VIDEODRIVER=dummy)
+  set_tests_properties(tandem_sim_sdl_tests PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
 
   # The real executable: smoke runs that exit after a few frames, and its
   # exit codes. The checker script is shared with the headless runner.
@@ -59,8 +62,11 @@ if(TANDEM_BUILD_TESTS)
     COMMAND ${CMAKE_COMMAND} -DCOMMAND=$<TARGET_FILE:tandem-sim>
             "-DARGS=${smoke_dirs}|--role|archivist|--scale|1|--frames|5"
             -DEXPECT_EXIT=0 -P ${expect})
-  set_tests_properties(tandem_sim_smoke_two_views tandem_sim_smoke_one_role
-    PROPERTIES ENVIRONMENT SDL_VIDEODRIVER=dummy)
+  add_test(NAME tandem_sim_smoke_sound
+    COMMAND ${CMAKE_COMMAND} -DCOMMAND=$<TARGET_FILE:tandem-sim> "-DARGS=${smoke_dirs}|--sound|--frames|10"
+            -DEXPECT_EXIT=0 -DSTDERR_MATCHES=sound -P ${expect})
+  set_tests_properties(tandem_sim_smoke_two_views tandem_sim_smoke_one_role tandem_sim_smoke_sound
+    PROPERTIES ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy")
   add_test(NAME tandem_sim_cli_help
     COMMAND ${CMAKE_COMMAND} -DCOMMAND=$<TARGET_FILE:tandem-sim> -DARGS=--help
             -DEXPECT_EXIT=0 -DSTDOUT_MATCHES=Usage: -P ${expect})

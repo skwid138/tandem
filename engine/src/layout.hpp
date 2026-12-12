@@ -30,6 +30,9 @@ inline constexpr int kScrollBarX = 238;
 inline constexpr int kScrollBarWidth = 2;
 // Columns taken by an entry number, "1. " or "12.".
 inline constexpr int kNumberColumns = 3;
+// A list of ten entries or more numbers them in four columns (" 9. ",
+// "10. "), so a two-digit number keeps its gap.
+inline constexpr int kWideNumberColumns = 4;
 
 enum class Style : std::uint8_t { Text, Dim, Heading, Input };
 
