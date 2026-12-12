@@ -466,6 +466,7 @@ SaveSlots::Restarted SaveSlots::restart(const PortableState& fresh) {
     keep = -1;
   }
   const std::uint64_t base = keep >= 0 ? there[keep].sequence : 0;
+  result.keptLatest = keep >= 0 && held[keep].data == newestRecord_;
   int order[2] = {0, 1};
   if (keep >= 0) {
     order[0] = 1 - keep;

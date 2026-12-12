@@ -757,7 +757,7 @@ MUTANTS = [
      "a role chosen on the title uses the adventure as first loaded"),
     ("Z7", "engine/src/game.cpp",
      "    const int index = adventure.findRole(roleId);\n    if (index < 0) {\n      showTitle();",
-     "    const int index = adventure.findRole(roleId);\n    if (index < 0 && pick < 0) {\n      showTitle();",
+     "    const int index = adventure.findRole(roleId) < 0 ? 0 : adventure.findRole(roleId);\n    if (index < 0) {\n      showTitle();",
      "a role chosen on the title after it left starts anyway"),
     # Closeout review N2: a restart that wasn't done reports saving as failed
     # unless the newest save is untouched and nothing can load in its place.
@@ -773,6 +773,15 @@ MUTANTS = [
      "        if (!restarted.kept || restarted.unknown) {",
      "        if (true) {",
      "a restart refused with the progress as it was still says saving failed"),
+    # Closeout review P-A: kept means the record this game last saved or loaded.
+    ("Z11", "engine/src/save.cpp",
+     "  result.keptLatest = keep >= 0 && held[keep].data == newestRecord_;",
+     "  result.keptLatest = keep >= 0;",
+     "an older record kept after a failed read counts as the progress played"),
+    ("Z12", "engine/src/game.cpp",
+     "        restarted.unknown = restarted.unknown || (restarted.kept && !restarted.keptLatest);\n",
+     "",
+     "a restart that kept an older record says the progress is as it was"),
 ]
 
 # Mutants shown to be equivalent (no input can tell them apart), with why.
