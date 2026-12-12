@@ -80,6 +80,8 @@ Don't set these, on the command line or in `platformio.ini`:
 
 Before linking, it checks that the one `tandem-engine` library actually compiled came from this checkout's `engine/`. It prints `engine_guard: tandem-engine compiled from <path>`. If it refuses a link, delete the file it names; the next build links the right engine.
 
+**It can't stop everything.** PlatformIO installs libraries and creates the build folder before any `pre:` script runs. So with a shared `PLATFORMIO_LIBDEPS_DIR`, `pio run` can still write a link into the other checkout's folder before the guard refuses. Then both checkouts refuse to build until you delete it, which fails safe. CI checks that the pre-link check actually ran in both environments.
+
 **Building a worktree:** the `.cache` of the main checkout serves every worktree. Set `MAIN` to the main checkout and `WT` to the worktree, as absolute paths:
 
 ```sh

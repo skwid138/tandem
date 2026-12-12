@@ -22,7 +22,10 @@ name: firmware
 
 on:
   workflow_dispatch:
+  # `edited` too: retargeting a pull request (a stacked one, say) changes
+  # what its classification compares against.
   pull_request:
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
@@ -138,6 +141,12 @@ jobs:
         working-directory: firmware/cardputer
         run: |
           ../../.cache/pio-venv/bin/pio run -e cardputer -e cardputer-diag 2>&1 | tee "$RUNNER_TEMP/build.log"
+          # The engine guard's check of what was compiled runs as a pre-link
+          # action; make sure it did, for both environments (closeout N3).
+          if [ "$(grep -c '^engine_guard: tandem-engine compiled from ' "$RUNNER_TEMP/build.log")" -ne 2 ]; then
+            echo "::error title=firmware::the engine guard's pre-link check didn't run for both environments"
+            exit 1
+          fi
           # A CI build must come from a clean tree, as the hardware plan requires.
           if grep -E '^tandem firmware version: ' "$RUNNER_TEMP/build.log" | grep -q '\.dirty'; then
             echo "::error title=firmware::the build reports a dirty tree"
