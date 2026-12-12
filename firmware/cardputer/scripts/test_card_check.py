@@ -15,7 +15,9 @@ hardware; see card_check.py.
 Run: python3 -I firmware/cardputer/scripts/test_card_check.py
 """
 
+import hashlib
 import json
+import os
 import plistlib
 import stat
 import subprocess
@@ -74,6 +76,8 @@ if args == ["list", "-plist", "external", "physical"]:
     path = os.environ["FAKE_LIST"]
 elif args == ["info", "-plist", "/"]:
     path = os.environ["FAKE_ROOT"]
+elif len(args) == 3 and args[:2] == ["info", "-plist"] and args[2].startswith(os.environ.get("FAKE_VOLUMES", "-") + "/"):
+    path = os.environ["FAKE_VOLUME"]
 elif len(args) == 3 and args[:2] == ["info", "-plist"]:
     path = os.environ["FAKE_INFO"]
 else:
@@ -402,6 +406,118 @@ class CheckTest(CardTest):
         self.set_plist("FAKE_LIST", {"nothing": True})
         code, _, _ = self.check()
         self.assertEqual(code, 5)
+
+
+# The volume check accepts only a volume mounted at /Volumes/<name>. A test
+# can't mount one, so this runner points VOLUMES at a scratch folder and
+# treats its subfolders as mounted, as test_card_manifest.py does.
+RUNNER = ("import os, sys; sys.path.insert(0, sys.argv[1]); import card_check as m; m.VOLUMES = sys.argv[2]; "
+          "real = os.path.ismount; os.path.ismount = lambda p: (os.path.dirname(p) == m.VOLUMES and os.path.isdir(p)) "
+          "or real(p); sys.exit(m.main(sys.argv[3:]))")
+
+
+class VolumeTest(CardTest):
+    """Closeout review N5: before the Mac writes to the card, the mounted
+    volume must be on the identified card."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.identify()[0], 0)
+        self.volumes = Path(os.path.realpath(self.dir)) / "Volumes"
+        self.card = self.volumes / "TANDEM"
+        self.card.mkdir(parents=True)
+        self.env["FAKE_VOLUMES"] = str(self.volumes)
+        self.volume_info = {"DeviceIdentifier": "disk4s1", "ParentWholeDisk": "disk4", "MountPoint": str(self.card),
+                            "FilesystemType": "msdos", "FilesystemPersonality": "MS-DOS FAT32"}
+        self.set_plist("FAKE_VOLUME", self.volume_info)
+        self.log.unlink(missing_ok=True)
+
+    def volume(self, *extra, card=None):
+        proc = subprocess.run([sys.executable, "-I", "-c", RUNNER, str(HERE), str(self.volumes), "volume", "--card",
+                               str(self.card if card is None else card), "--target", str(self.record), *extra],
+                              capture_output=True, text=True, env=self.env)
+        result = json.loads(proc.stdout) if proc.stdout.strip() else None
+        return proc.returncode, result, proc.stderr
+
+    def manifest(self, digest):
+        path = self.dir / "manifest.json"
+        path.write_text(json.dumps({"version": 1, "entries": [
+            {"path": "tandem", "type": "dir"}, {"path": "tandem-sentinel.txt", "type": "file", "sha256": digest}]}))
+        return str(path)
+
+    def test_the_identified_card_passes(self):
+        code, result, err = self.volume()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["disk"], "/dev/disk4")
+        self.assert_read_only()
+
+    def test_a_card_reinserted_under_another_identifier_passes(self):
+        # Re-insertion and erase change the identifier and partitions, not the device.
+        self.set_plist("FAKE_INFO", dict(USB_READER, DeviceIdentifier="disk6", DeviceNode="/dev/disk6"))
+        self.set_plist("FAKE_LIST", listing(dict(CARD_ENTRY, DeviceIdentifier="disk6", Partitions=[])))
+        self.set_plist("FAKE_VOLUME", dict(self.volume_info, ParentWholeDisk="disk6"))
+        code, result, err = self.volume()
+        self.assertEqual(code, 0, err)
+
+    def test_another_device_is_refused(self):
+        self.set_plist("FAKE_INFO", dict(USB_READER, MediaName="Flash Drive"))
+        code, result, _ = self.volume()
+        self.assert_refused(code, result, "info MediaName was")
+
+    def test_a_second_external_disk_is_refused(self):
+        self.set_plist("FAKE_LIST", listing(CARD_ENTRY, STICK_ENTRY))
+        code, result, _ = self.volume()
+        self.assert_refused(code, result, "only disk4 may be attached")
+
+    def test_a_volume_that_is_not_fat_is_refused(self):
+        self.set_plist("FAKE_VOLUME", dict(self.volume_info, FilesystemType="apfs", FilesystemPersonality="APFS"))
+        code, result, _ = self.volume()
+        self.assert_refused(code, result, "not a FAT file system")
+
+    def test_an_unknown_file_system_is_refused(self):
+        info = {k: v for k, v in self.volume_info.items() if not k.startswith("Filesystem")}
+        self.set_plist("FAKE_VOLUME", info)
+        code, result, _ = self.volume()
+        self.assert_refused(code, result, "not a FAT file system")
+
+    def test_a_volume_on_the_startup_disk_is_refused(self):
+        self.set_plist("FAKE_VOLUME", dict(self.volume_info, ParentWholeDisk="disk3"))
+        self.set_plist("FAKE_INFO", dict(USB_READER, DeviceIdentifier="disk3", DeviceNode="/dev/disk3"))
+        self.set_plist("FAKE_LIST", listing(dict(CARD_ENTRY, DeviceIdentifier="disk3")))
+        code, result, _ = self.volume()
+        self.assert_refused(code, result, "this is the startup disk")
+
+    def test_a_mount_point_diskutil_does_not_confirm_is_refused(self):
+        self.set_plist("FAKE_VOLUME", dict(self.volume_info, MountPoint="/Volumes/OTHER"))
+        code, result, _ = self.volume()
+        self.assert_refused(code, result, "mounted at")
+
+    def test_a_path_that_is_not_a_volume_is_a_usage_error(self):
+        sub = self.card / "tandem"
+        sub.mkdir()
+        for path in (sub, self.dir, ""):
+            code, _, err = self.volume(card=path)
+            self.assertEqual(code, 2, path)
+            self.assertIn("is not a volume mounted at", err)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_recorded_sentinel_passes_and_any_other_is_refused(self):
+        (self.card / "tandem-sentinel.txt").write_text("0123abcd\n")
+        good = hashlib.sha256(b"0123abcd\n").hexdigest()
+        self.assertEqual(self.volume("--manifest", self.manifest(good))[0], 0)
+        code, result, _ = self.volume("--manifest", self.manifest("0" * 64))
+        self.assert_refused(code, result, "not the recorded one")
+        (self.card / "tandem-sentinel.txt").unlink()
+        code, result, _ = self.volume("--manifest", self.manifest(good))
+        self.assert_refused(code, result, "is missing")
+
+    def test_a_manifest_without_a_sentinel_is_a_usage_error(self):
+        path = self.dir / "empty.json"
+        path.write_text(json.dumps({"version": 1, "entries": []}))
+        code, _, err = self.volume("--manifest", str(path))
+        self.assertEqual(code, 2)
+        self.assertIn("records no tandem-sentinel.txt", err)
 
 
 if __name__ == "__main__":

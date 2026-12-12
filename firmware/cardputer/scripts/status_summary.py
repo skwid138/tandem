@@ -42,7 +42,10 @@ reason is one anyway.
 Session 1 needs: at least 4 boots with a reset reason (the power-ups of
 stages 5, 6, 8 and 9, counted by distinct boot id over all lines); a boot
 line (the boot figures stage 5 records); a start line (stage 6); a slow line
-(stage 6's role load; the lines can't tell a load from a save); 12 play lines
+(stage 6's role load; the lines can't tell a load from a save; one is printed
+only for a key that took 20 ms or more, so a faster load leaves none: the
+runbook says how to report that, and the requirement is reviewed after the
+first measurements, closeout review N6); 12 play lines
 from one boot (stage 9's two minutes at one line per 10 s,
 StatusReporter::kPeriodMs) with frames in that boot's lines; and dropped = 0
 (otherwise lines are missing from the logs). Logs without any status line

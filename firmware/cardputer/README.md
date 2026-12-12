@@ -59,6 +59,41 @@ cd firmware/cardputer
 PLATFORMIO_CORE_DIR="$PWD/../../.cache/platformio" PLATFORMIO_SETTING_ENABLE_TELEMETRY=no ../../.cache/pio-venv/bin/pio run -e cardputer -e cardputer-diag
 ```
 
+This is the canonical invocation. It works from any directory if you give the project with `-d`, as in the worktree form below.
+
+### Worktrees: share the core, never the libraries
+
+**Share the core directory.** It holds about 5.4 GB of pinned packages that no build modifies, so one copy can serve every checkout and worktree on the machine.
+
+**Keep everything else per checkout.** The libraries and the build stay under each checkout's `firmware/cardputer/.pio`, which is PlatformIO's default.
+
+Don't set these, on the command line or in `platformio.ini`:
+- `PLATFORMIO_LIBDEPS_DIR`, `PLATFORMIO_BUILD_DIR` or `PLATFORMIO_WORKSPACE_DIR`;
+- the options `libdeps_dir`, `build_dir` or `workspace_dir`.
+
+**Why it matters:** the engine is linked as `symlink://../../engine`. PlatformIO records the directory it was installed from (`.pio/libdeps/<env>/tandem-engine.pio-link`), so shared libraries compile another checkout's engine. That happened once (closeout review N3).
+
+**The guard:** [`scripts/engine_guard.py`](scripts/engine_guard.py) runs first in every build and refuses, before compiling:
+- any of those directories outside the project;
+- an engine link that doesn't resolve to this checkout's `engine/`;
+- a PlatformIO Core other than the pinned 6.2.0.
+
+Before linking, it checks that the one `tandem-engine` library actually compiled came from this checkout's `engine/`. It prints `engine_guard: tandem-engine compiled from <path>`. If it refuses a link, delete the file it names; the next build links the right engine.
+
+**Building a worktree:** the `.cache` of the main checkout serves every worktree. Set `MAIN` to the main checkout and `WT` to the worktree, as absolute paths:
+
+```sh
+MAIN=/ABSOLUTE/PATH/TO/MAIN/CHECKOUT
+WT=/ABSOLUTE/PATH/TO/WORKTREE
+PLATFORMIO_CORE_DIR="$MAIN/.cache/platformio" PLATFORMIO_SETTING_ENABLE_TELEMETRY=no "$MAIN/.cache/pio-venv/bin/pio" run -d "$WT/firmware/cardputer" -e cardputer
+```
+
+A worktree's first build downloads its own libraries (about 600 MB).
+
+**Reproducibility:** two clean builds of one commit in two worktrees on one Mac gave byte-identical images (2026-12-11, `8627842`). That shows the build doesn't depend on the checkout's path. It is one machine and one toolchain install, so it doesn't establish cross-machine reproducibility; nothing here compares a Mac build with CI's Linux build.
+
+An incremental build over objects from another commit can differ. The commit time is passed to the compiler for `__DATE__`, and objects that weren't rebuilt keep the old one. Take digests from clean builds only (`rm -rf .pio/build/<env>` first), as CI does.
+
 | Environment | Purpose |
 |---|---|
 | `cardputer` (default) | the firmware |

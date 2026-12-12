@@ -8,7 +8,7 @@ How the project is built and checked, how to run each CI job on your own machine
 |---|---|---|
 | [`ci.yml`](../.github/workflows/ci.yml) (**CI**) | every pull request; pushes to `main` | engine, host storage, headless runner and desktop simulator (Linux and macOS), sanitizers, firmware host tests, the content validator on three Python versions, and the workflows themselves |
 | [`secret-scan.yml`](../.github/workflows/secret-scan.yml) | every pull request; pushes to `main` | gitleaks over the new commits, through the maintainer's shared reusable workflow |
-| [`firmware.yml`](../.github/workflows/firmware.yml) (**firmware**) | pull requests and pushes to `main` that touch `engine/`, `firmware/`, `third_party/` or the workflow; manual dispatch | the PlatformIO firmware build, its image and symbol gates, and a byte-identical rebuild (see [Firmware in CI](#firmware-in-ci)) |
+| [`firmware.yml`](../.github/workflows/firmware.yml) (**firmware**) | every pull request and push to `main`; manual dispatch | a change classification; when the change can affect the firmware, the PlatformIO firmware build, its image and symbol gates, a byte-identical rebuild and the engine guard's negative test; always, the `firmware gate` verdict (see [Firmware in CI](#firmware-in-ci)) |
 
 ### Check names
 
@@ -25,9 +25,17 @@ These are the exact names GitHub shows, for use as required status checks:
 | `content validator (Python 3.14)` | `ci.yml` `validator` | the same on 3.14 |
 | `CI tooling (actionlint, gate tests)` | `ci.yml` `tooling` | actionlint (with shellcheck) on every workflow, and the test gate's own tests |
 | `gitleaks / gitleaks` | `secret-scan.yml` | the secret scan |
-| `firmware build (PlatformIO, Linux)` | `firmware.yml` `build` | the firmware build; **not** for a required check, because it runs only on some paths |
+| `firmware changes` | `firmware.yml` `changes` | [`firmware_gate.py`](../.github/scripts/firmware_gate.py) `classify`: build or skip, with the reason and every changed path in the summary |
+| `firmware build (PlatformIO, Linux)` | `firmware.yml` `build` | the firmware build, only when `firmware changes` decided to build; **not** for a required check, because it is skipped otherwise |
+| `firmware gate` | `firmware.yml` `gate` | always: passes only if the classification succeeded and was honoured (a required build succeeded, or an unneeded one was skipped). **This is the firmware check to require**, once it has been seen on a pull request |
 
-A required check from a workflow that is filtered by path never reports on a pull request that doesn't touch those paths, so GitHub would wait for it forever. That is why the firmware build stays optional.
+**Why the gate job exists.** A required check from a workflow filtered by path never reports on a pull request that doesn't touch those paths, so GitHub would wait for it forever. So the firmware workflow has no path filter. It runs on every pull request, decides for itself, and reports one stable check, `firmware gate`, that is always there.
+
+**The classification is conservative** (`firmware_gate.py`, tested in `test_firmware_gate.py`):
+- **What it skips:** only a change whose every path is documentation (`docs/`, any `*.md`, `LICENSE`) or adventure content (`content/`), which the firmware build never reads. Anything else builds, including `.github/`, build scripts, `.gitignore` and engine tests.
+- **How it compares:** a pull request is compared from the merge base of its base and head (GitHub's "Files changed"); a push, from the commit before it. The checkout has the whole history, and renames count as a deletion plus an addition.
+- **It builds whenever in doubt:** an unusable base (a new branch, a force push, all zeros), an empty diff, or any other event.
+- **What fails the gate:** a git failure (an error, not a decision); a failed or cancelled classification; a required build that failed, was cancelled or was skipped.
 
 ### Nothing is reported as passed that didn't run
 
@@ -116,7 +124,13 @@ actionlint picks up `.github/actionlint.yaml`, which only silences its unknown-l
 
 ## Firmware in CI
 
-**Decision (2026-12-10):** build the firmware in CI on Linux, build only, in its own workflow that runs when the engine, the firmware or the vendored libraries change and on manual dispatch. It is not a required check. Nothing is uploaded.
+**Decision (2026-12-10):** build the firmware in CI on Linux, build only, in its own workflow. Nothing is uploaded.
+
+**Amended (2026-12-11, pre-hardware closeout):**
+- The workflow runs on every pull request and push to `main`, and builds when its own classification says the change can affect the firmware.
+- `firmware gate` always reports, so it can be required ([Check names](#check-names)).
+- Each build also proves the engine guard (closeout N3). With the libraries installed, it points the engine link at a copy of `engine/` outside the checkout, and the build must refuse it before compiling.
+- The build itself stays unrequired.
 
 Why build it at all:
 
