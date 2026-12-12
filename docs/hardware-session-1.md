@@ -143,6 +143,7 @@ FW="$REPO/firmware/cardputer"
 ESPTOOL="$REPO/.cache/platformio/packages/tool-esptool/esptool"
 PIO="$REPO/.cache/pio-venv/bin/pio"
 GATE="$FW/scripts/device_gate.py"
+card_ok() { python3 -I "$FW/scripts/card_check.py" volume --card "${CARD:?set CARD first}" --target "$EV/card-target.json" --manifest "$EV/card-manifest-before.json" > "$EV/card-volume-$(date -u +%Y%m%dT%H%M%SZ).json"; }
 export PLATFORMIO_CORE_DIR="$REPO/.cache/platformio"
 export PLATFORMIO_SETTING_ENABLE_TELEMETRY=no
 "$ESPTOOL" version
@@ -152,6 +153,7 @@ git -C "$REPO" log -1 --format='%H %cs %s'
 
 - **Expect:** `esptool v5.4.0` and `5.4.0`; no output from `git status` (a clean tree); the commit you mean to test. The PlatformIO toolchain must already be set up (firmware README, "Build").
 - **Stop if** the tree isn't clean: the build would be `.dirty` and its digest tied to no commit.
+- `card_ok` is for the later stages that change the card on the Mac: each of their write blocks starts with it, so nothing is written unless `CARD` is a FAT volume on the card identified in stage 4, alone on the Mac, still holding stage 4's sentinel (`card_check.py volume`, read-only).
 
 The first window creates the evidence folder, once:
 
@@ -367,12 +369,15 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
 
 5. Copy the neutral example adventure, write a sentinel file, and record the card. `-X` skips macOS extended attributes, and `dot_clean -m` removes any `._*` files [V macOS `cp(1)`, `dot_clean(1)`]. The sentinel, at the card's top level and outside `/tandem`, holds 32 random hex digits: it stands for files the game must never touch. Another card prepared the same way would have a different one, so stage 8's comparison also shows that the card still holds stage 4's sentinel [I]; a clone of this card would match too, so that isn't proof of the physical card. [`card_manifest.py`](../firmware/cardputer/scripts/card_manifest.py) then records every file and folder on the card with its size and SHA-256 (read-only). It accepts only a volume mounted at `/Volumes/<name>`, and every line names the card as `${CARD:?set CARD first}`, so an unset `CARD` stops each line instead of writing or recording somewhere else:
 
+   The first line is a read-only check of the destination: the writes after it run only if `CARD` is a FAT volume whose disk is the one stage 2 identified (same device properties; an erase changes only its partitions), with no other external disk attached ([`card_check.py`](../firmware/cardputer/scripts/card_check.py) `volume`).
+
    ```sh
-   mkdir -p "${CARD:?set CARD first}/tandem/adventures"
-   /bin/cp -R -X "$REPO/content/example" "${CARD:?set CARD first}/tandem/adventures/"
-   dot_clean -m "${CARD:?set CARD first}/tandem"
-   diff -r "$REPO/content/example" "${CARD:?set CARD first}/tandem/adventures/example" && echo CONTENT-OK
-   python3 -I -c 'import secrets; print(secrets.token_hex(16))' > "${CARD:?set CARD first}/tandem-sentinel.txt"
+   python3 -I "$FW/scripts/card_check.py" volume --card "${CARD:?set CARD first}" --target "$EV/card-target.json" > "$EV/card-volume-stage4.json" &&
+     mkdir -p "${CARD:?set CARD first}/tandem/adventures" &&
+     /bin/cp -R -X "$REPO/content/example" "${CARD:?set CARD first}/tandem/adventures/" &&
+     dot_clean -m "${CARD:?set CARD first}/tandem" &&
+     python3 -I -c 'import secrets; print(secrets.token_hex(16))' > "${CARD:?set CARD first}/tandem-sentinel.txt" &&
+     diff -r "$REPO/content/example" "${CARD:?set CARD first}/tandem/adventures/example" && echo CONTENT-OK
    python3 -I "$FW/scripts/card_manifest.py" create --card "${CARD:?set CARD first}" --out "$EV/card-manifest-before.json" > "$EV/card-manifest-create.json"
    echo "exit $?"
    find "${CARD:?set CARD first}/tandem" -print > "$EV/card-before.txt"
@@ -380,7 +385,7 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
    diskutil eject "${CARD:?set CARD first}"
    ```
 
-   **Expect:** `CONTENT-OK`; `card_manifest: create: 5 files, 3 folders, ...` (the four adventure files and the sentinel; more if the card wasn't erased and came with files of its own, which are then recorded too) and `exit 0`; `/tandem/adventures/example/` with `adventure.toml`, `archivist.toml`, `gardener.toml`, `walkthrough.toml`; no `saves` folder (the firmware creates it). Record the card's make, model and size (not its serial number). One sentinel is enough: the manifest already hashes every adventure file, so a second one inside the adventure folder would add nothing.
+   **Stop on** a `REFUSED:` line from the volume check: nothing was written. **Expect:** `card_check: volume: OK, /dev/diskN: ...` (the disk from step 2), `CONTENT-OK`; `card_manifest: create: 5 files, 3 folders, ...` (the four adventure files and the sentinel; more if the card wasn't erased and came with files of its own, which are then recorded too) and `exit 0`; `/tandem/adventures/example/` with `adventure.toml`, `archivist.toml`, `gardener.toml`, `walkthrough.toml`; no `saves` folder (the firmware creates it). Record the card's make, model and size (not its serial number). One sentinel is enough: the manifest already hashes every adventure file, so a second one inside the adventure folder would add nothing.
 
 ### Stage 5: first boot and display, no card — **Approval:** runs the new firmware, opens the serial port
 
@@ -570,7 +575,7 @@ Not one of session 1's stages above. Run it after stage 9, or in a later session
    CARD=/Volumes/TANDEM
    shasum -a 256 "$CARD"/tandem/saves/example/slot*/*.sav > "$EV/saves-before-break.sha256"
    cat "$EV/saves-before-break.sha256"
-   /usr/bin/sed -i '' 's/^format = 1$/format = 2/' "$CARD/tandem/adventures/example/adventure.toml"
+   card_ok && /usr/bin/sed -i '' 's/^format = 1$/format = 2/' "$CARD/tandem/adventures/example/adventure.toml"
    grep -n '^format' "$CARD/tandem/adventures/example/adventure.toml"
    diskutil eject "$CARD"
    ```
@@ -583,7 +588,7 @@ Not one of session 1's stages above. Run it after stage 9, or in a later session
 
    ```sh
    CARD=/Volumes/TANDEM
-   /bin/cp -X "$REPO/content/example/adventure.toml" "$CARD/tandem/adventures/example/adventure.toml"
+   card_ok && /bin/cp -X "$REPO/content/example/adventure.toml" "$CARD/tandem/adventures/example/adventure.toml"
    diff "$REPO/content/example/adventure.toml" "$CARD/tandem/adventures/example/adventure.toml" && echo FIXED
    diskutil eject "$CARD"
    ```
@@ -615,12 +620,13 @@ Also not one of session 1's stages. With a build that includes #2, the game open
    ```sh
    CARD=/Volumes/TANDEM
    A="$CARD/tandem/adventures"
-   /bin/cp -R -X "$REPO/content/example" "$A/second"
-   /usr/bin/sed -i '' -e 's/^id = "example"$/id = "second"/' -e 's/^title = "The Two Keys"$/title = "The Second Copy"/' "$A/second/adventure.toml"
-   /bin/cp -R -X "$REPO/content/example" "$A/third"
-   mkdir "$A/zbroken"
-   printf 'format = 1\nid =\n' > "$A/zbroken/adventure.toml"
-   dot_clean -m "$CARD/tandem"
+   card_ok &&
+     /bin/cp -R -X "$REPO/content/example" "$A/second" &&
+     /usr/bin/sed -i '' -e 's/^id = "example"$/id = "second"/' -e 's/^title = "The Two Keys"$/title = "The Second Copy"/' "$A/second/adventure.toml" &&
+     /bin/cp -R -X "$REPO/content/example" "$A/third" &&
+     mkdir "$A/zbroken" &&
+     printf 'format = 1\nid =\n' > "$A/zbroken/adventure.toml" &&
+     dot_clean -m "$CARD/tandem"
    grep -H -E '^(id|title) ' "$A"/*/adventure.toml
    diskutil eject "$CARD"
    ```
@@ -633,7 +639,7 @@ Also not one of session 1's stages. With a build that includes #2, the game open
 
    ```sh
    CARD=/Volumes/TANDEM
-   rm -rf "$CARD/tandem/adventures/third"
+   card_ok && rm -rf "$CARD/tandem/adventures/third"
    ls -A "$CARD/tandem/adventures"
    diskutil eject "$CARD"
    ```
