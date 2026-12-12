@@ -158,7 +158,7 @@ FW="$REPO/firmware/cardputer"
 ESPTOOL="$REPO/.cache/platformio/packages/tool-esptool/esptool"
 PIO="$REPO/.cache/pio-venv/bin/pio"
 GATE="$FW/scripts/device_gate.py"
-card_ok() { python3 -I "$FW/scripts/card_check.py" volume --card "${CARD:?set CARD first}" --target "$EV/card-target.json" --manifest "$EV/card-manifest-before.json" > "$EV/card-volume-$(date -u +%Y%m%dT%H%M%SZ).json"; }
+card_ok() { python3 -I "$FW/scripts/card_check.py" volume --card "${CARD:?set CARD first}" --target "$EV/${CARD_TARGET:-card-target.json}" --manifest "$EV/${CARD_MANIFEST:-card-manifest-before.json}" > "$EV/card-volume-$(date -u +%Y%m%dT%H%M%SZ).json"; }
 export PLATFORMIO_CORE_DIR="$REPO/.cache/platformio"
 export PLATFORMIO_SETTING_ENABLE_TELEMETRY=no
 "$ESPTOOL" version
@@ -168,7 +168,11 @@ git -C "$REPO" log -1 --format='%H %cs %s'
 
 - **Expect:** `esptool v5.4.0` and `5.4.0`; no output from `git status` (a clean tree); the commit you mean to test. The PlatformIO toolchain must already be set up (firmware README, "Build").
 - **Stop if** the tree isn't clean: the build would be `.dirty` and its digest tied to no commit.
-- `card_ok` is for the later stages that change the card on the Mac: each of their write blocks starts with it, so nothing is written unless `CARD` is a FAT volume on the card identified in stage 4, alone on the Mac, still holding stage 4's sentinel (`card_check.py volume`, read-only).
+- **`card_ok`** is for the later stages that change the card on the Mac. Each of their write blocks starts with it, so nothing is written unless `CARD` meets all of these (`card_check.py volume`, read-only):
+  - it is a FAT volume, on the only external disk;
+  - that disk has the reader-and-card device properties recorded in stage 4 (the media name, size, bus and the like). Another card of the same size in the same reader passes this;
+  - it still holds stage 4's sentinel. That is what ties it to this card's contents; a clone of the card would pass too.
+- **If stage 4 was started again under new record names,** set them before `card_ok`, for example `CARD_TARGET=card-target-2.json` and `CARD_MANIFEST=card-manifest-before-2.json`.
 
 The first window creates the evidence folder, once:
 
@@ -373,7 +377,7 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
 
    **Expect:** a `Device Node` on the identified disk (`/dev/diskNs1`), and `MS-DOS FAT32` (FAT16 also works). exFAT (most cards over 32 GB) and APFS don't mount on the device [V ESP-IDF `ffconf.h` `FF_FS_EXFAT 0`].
 
-4. **Only if it isn't FAT:** format it as FAT32 on MBR, which erases the whole disk. Set `DISK` to the disk from step 2. The check runs in the same line as the erase, so nothing is erased unless the disk is the recorded one, alone, and unchanged:
+4. **Format it unless it is a new, empty FAT card:** format it as FAT32 on MBR, which erases the whole disk. **The lab's former 16 GB card is always formatted** (after cardputer-lab has verified its migration and the owner has approved repurposing it), so none of its old files travel with the new device. So is any card that isn't FAT or has ever held anything else. Set `DISK` to the disk from step 2. The check runs in the same line as the erase, so nothing is erased unless the disk is the recorded one, alone, and unchanged:
 
    ```sh
    DISK=/dev/diskN
@@ -386,7 +390,12 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
 
 5. Copy the neutral example adventure, write a sentinel file, and record the card. `-X` skips macOS extended attributes, and `dot_clean -m` removes any `._*` files [V macOS `cp(1)`, `dot_clean(1)`]. The sentinel, at the card's top level and outside `/tandem`, holds 32 random hex digits: it stands for files the game must never touch. Another card prepared the same way would have a different one, so stage 8's comparison also shows that the card still holds stage 4's sentinel [I]; a clone of this card would match too, so that isn't proof of the physical card. [`card_manifest.py`](../firmware/cardputer/scripts/card_manifest.py) then records every file and folder on the card with its size and SHA-256 (read-only). It accepts only a volume mounted at `/Volumes/<name>`, and every line names the card as `${CARD:?set CARD first}`, so an unset `CARD` stops each line instead of writing or recording somewhere else:
 
-   The first line is a read-only check of the destination: the writes after it run only if `CARD` is a FAT volume whose disk is the one stage 2 identified (same device properties; an erase changes only its partitions), with no other external disk attached ([`card_check.py`](../firmware/cardputer/scripts/card_check.py) `volume`).
+   **The first line is a read-only check of the destination.** The writes after it run only if `CARD` meets all of these ([`card_check.py`](../firmware/cardputer/scripts/card_check.py) `volume`):
+   - it is a FAT volume;
+   - its disk has the device properties recorded in step 2 (the reader's media name, the size, the bus; an erase changes only the partitions);
+   - no other external disk is attached.
+
+   That binds the write to the reader and a card of that size, not to one physical card: your reading of step 2's fields against the card in hand does that. The manifest is made only if every step before it succeeded.
 
    ```sh
    python3 -I "$FW/scripts/card_check.py" volume --card "${CARD:?set CARD first}" --target "$EV/card-target.json" > "$EV/card-volume-stage4.json" &&
@@ -394,15 +403,15 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
      /bin/cp -R -X "$REPO/content/example" "${CARD:?set CARD first}/tandem/adventures/" &&
      dot_clean -m "${CARD:?set CARD first}/tandem" &&
      python3 -I -c 'import secrets; print(secrets.token_hex(16))' > "${CARD:?set CARD first}/tandem-sentinel.txt" &&
-     diff -r "$REPO/content/example" "${CARD:?set CARD first}/tandem/adventures/example" && echo CONTENT-OK
-   python3 -I "$FW/scripts/card_manifest.py" create --card "${CARD:?set CARD first}" --out "$EV/card-manifest-before.json" > "$EV/card-manifest-create.json"
+     diff -r "$REPO/content/example" "${CARD:?set CARD first}/tandem/adventures/example" && echo CONTENT-OK &&
+     python3 -I "$FW/scripts/card_manifest.py" create --card "${CARD:?set CARD first}" --out "$EV/card-manifest-before.json" > "$EV/card-manifest-create.json"
    echo "exit $?"
    find "${CARD:?set CARD first}/tandem" -print > "$EV/card-before.txt"
    cat "$EV/card-before.txt"
    diskutil eject "${CARD:?set CARD first}"
    ```
 
-   **Stop on** a `REFUSED:` line from the volume check: nothing was written. **Expect:** `card_check: volume: OK, /dev/diskN: ...` (the disk from step 2), `CONTENT-OK`; `card_manifest: create: 5 files, 3 folders, ...` (the four adventure files and the sentinel; more if the card wasn't erased and came with files of its own, which are then recorded too) and `exit 0`; `/tandem/adventures/example/` with `adventure.toml`, `archivist.toml`, `gardener.toml`, `walkthrough.toml`; no `saves` folder (the firmware creates it). Record the card's make, model and size (not its serial number). One sentinel is enough: the manifest already hashes every adventure file, so a second one inside the adventure folder would add nothing.
+   **Stop on** a `REFUSED:` line from the volume check, or `exit` other than 0: nothing after the failure ran, so nothing was written to the card and no manifest was made. **Expect:** `card_check: volume: OK, /dev/diskN: ...` (the disk from step 2), `CONTENT-OK`; `card_manifest: create: 5 files, 3 folders, ...` (the four adventure files and the sentinel; more if the card wasn't erased and came with files of its own, which are then recorded too) and `exit 0`; `/tandem/adventures/example/` with `adventure.toml`, `archivist.toml`, `gardener.toml`, `walkthrough.toml`; no `saves` folder (the firmware creates it). Record the card's make, model and size (not its serial number). One sentinel is enough: the manifest already hashes every adventure file, so a second one inside the adventure folder would add nothing.
 
 ### Stage 5: first boot and display, no card — **Approval:** runs the new firmware, opens the serial port
 
@@ -429,7 +438,7 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
 1. Unplug USB. Insert the card. Connect USB. Keep the monitor running: it reconnects. Press Enter in it once the screen shows.
 2. **Expect:** within a couple of seconds, the library with one entry, "The Two Keys" (the firmware lists every adventure on the card, #2). Choose it (`1` or Enter): the title screen. On serial, `ev=boot` (a new `boot=` id, `reset=poweron`) then `ev=start` (the library scanned). Record `heap_free` and `heap_largest` of `start`.
 3. Choose a role (`1`, or `;` `.` and Enter). **Expect:** the role's first scene; on serial `ev=slow` with `key_us` (the role load time) and the heap right after it.
-- **Failure:** "No SD card" with the card in (mount or bus problem; try once more after reinserting, then stop); "The content folder is missing." or "No adventures: …" (the path on the card); the engine's error screen (record its text); a reboot.
+- **Failure:** "No SD card" with the card in (mount or bus problem: unplug USB, reseat the card, connect again, once; then stop. Don't use the screen's Enter retry with the card being moved: that is a powered insertion); "The content folder is missing." or "No adventures: …" (the path on the card); the engine's error screen (record its text); a reboot.
 - **Not in session 1: the retry path with a powered insertion.** Inserting the card while the device runs is excluded by the owner's decision (2026-12-11). The slot has no card-detect line, and whether a powered insertion is electrically safe is [HW]. It moves to a separately approved later stage, with the other card-while-running steps.
 
 ### Stage 7: keyboard
@@ -592,7 +601,7 @@ The ROM's own data area near the top of SRAM1 is handed back to the heap once th
 
 ## Later stage: error recovery with Enter (#1)
 
-Not one of session 1's stages above. Run it after stage 9, or in a later session, with a build that includes #1: Enter on the engine's error screen then tries again. With the library (#2), the footer is `Enter: try again  Esc: menu  ;/.`. Expectations, failure signs and recovery are in [plan stage 5c](hardware-validation-plan.md#stage-5c-error-recovery-with-enter-cardputer-1).
+Not one of session 1's stages above. Run it in a later, separately approved session (it handles the card while the device runs), with a build that includes #1: Enter on the engine's error screen then tries again. With the library (#2), the footer is `Enter: try again  Esc: menu  ;/.`. Expectations, failure signs and recovery are in [plan stage 5c](hardware-validation-plan.md#stage-5c-error-recovery-with-enter-cardputer-1).
 
 **Approval:** this stage writes the card on the Mac (it breaks a content file and restores it) and runs the device. It also pulls and reinserts the card **while the device runs, on purpose**: the one exception to "cables and card only with USB unplugged". That makes it a powered-card experiment, which needs its own explicit approval (owner decision, 2026-12-11).
 
