@@ -1471,3 +1471,37 @@ TEST_CASE("a Restart refused with the saves untouched: progress as it was, and l
   g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another role"))));
   CHECK(g.snapshot().screen == "title");
 }
+
+TEST_CASE("a Restart that keeps an older save than the one played says saving failed, and leaving asks") {
+  // Closeout review, P-A: one failed read made the restart keep slot 0
+  // (sequence 5) while slot 1 held the lamp (sequence 6); its write to slot 1
+  // then tore. "Your progress is as it was" was false: the next start loads
+  // sequence 5, without the lamp. "Kept" must mean the record this game last
+  // saved or loaded.
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  detail::PortableState hall;
+  hall.scene = "hall";
+  card.files[kSlot0] = detail::encodeSaveRecord(5, "mini", "solo", hall);
+  card.files[kSlot1] = detail::encodeSaveRecord(4, "mini", "solo", hall);
+  FaultyStorage saves(card);
+  Game g(content, saves, Game::Options{"mini", ""});
+  type(g, "1");
+  REQUIRE(chooseAction(g, "Take the lamp"));  // slot 1, sequence 6
+  REQUIRE(sequenceIn(card.files[kSlot1]) == 6);
+  int slot1Reads = 0;
+  saves.readFilter = [&](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 && slot1Reads++ == 0 ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  saves.fault.onWrite = saves.writes + 1;
+  saves.fault.keepBytes = 10;  // the write to slot 1 tears
+  CHECK_FALSE(g.resetProgress());
+  g.tick(1000000);
+  CHECK_FALSE(shows(g, "Your progress is as it was."));
+  press(g, Key::Enter);
+  CHECK(g.snapshot().items == kLamp);
+  CHECK(g.screenText().find("Saving failed") != std::string::npos);
+  press(g, Key::Escape);
+  g.handleKey(characterKey(static_cast<char>('0' + menuNumber(g, "Choose another role"))));
+  CHECK(shows(g, "Leave without it?"));
+}

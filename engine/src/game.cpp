@@ -606,9 +606,12 @@ struct Game::Impl {
         showMessage(notice, scene().title, ScreenId::Scene, false);
         return false;
       }
-      const SaveSlots::Restarted restarted = slots.restart(toPortable(role, fresh));
+      SaveSlots::Restarted restarted = slots.restart(toPortable(role, fresh));
       if (!restarted.done) {
         savesStale = true;  // a write failed: refresh before the next one
+        // A record kept that isn't the one this game last saved or loaded
+        // leaves the progress being played in doubt (closeout review, P-A).
+        restarted.unknown = restarted.unknown || (restarted.kept && !restarted.keptLatest);
         // Unless the newest save is untouched and nothing can load in its
         // place, the card may no longer hold the progress being played: say
         // saving failed, so leaving asks first (closeout review N2).

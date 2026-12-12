@@ -115,9 +115,11 @@ class SaveSlots {
   // slots were opened or a save verified (the last kRememberedWrites
   // distinct records; forgetting older ones only makes the check stricter). So a
   // different card, a
-  // restored backup or another copy of the game saving to the same folder
-  // never loses its progress to this game's, and this game's verified save
-  // is never outranked behind its back. A slot that can't be read is
+  // restored backup or another copy of the game that saved to the same
+  // folder is detected before this game writes, and this game's verified
+  // save isn't outranked behind its back. A check, not a lock: a write that
+  // lands between the check and this game's write isn't seen (ADR-0004,
+  // closeout N4). A slot that can't be read is
   // written only if the player agreed to replace it (open() with a
   // Consent); otherwise nothing is written (Failure::Storage).
   bool save(const PortableState& state);
@@ -154,6 +156,10 @@ class SaveSlots {
     // Not done, and with no readable record to keep, the other slot now
     // holds the fresh state.
     bool freshLeft = false;
+    // Kept, and the record kept is the one this game last loaded or verified
+    // (closeout review, P-A): a read that failed during the restart can
+    // make it keep an older record, while the newer one is written over.
+    bool keptLatest = false;
   };
   Restarted restart(const PortableState& fresh);
 
