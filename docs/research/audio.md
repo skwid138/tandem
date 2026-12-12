@@ -314,5 +314,5 @@ Accessed 2026-12-10.
 - The schematic's switch polarity and the PJ-342 pinout are inferred. The documented behaviour agrees with the inference.
 - The probes measure size and gates only. Probe B's I²S configuration differs from the recommendation (16 kHz, not 48 kHz), which doesn't change its code size.
 - The heap, CPU and latency figures are computed from source, not measured.
-- No sound was produced or heard. The cue recipes were designed on paper and checked by tests (lengths, peaks, fades, pitch, noise) and `afinfo`; nobody has listened to them yet.
+- No sound was produced or heard. The cue recipes were designed on paper and checked by tests (lengths, peaks, fades, pitch, noise) and `afinfo`; nobody has listened to them yet. (Update 2026-12-11: the owner has since listened to the cues in the simulator on a Mac, and they worked. That is a smoke test of the desktop audio, not an audition of every cue, and still says nothing about the device.)
 - The golden hashes were computed with Apple clang only.
