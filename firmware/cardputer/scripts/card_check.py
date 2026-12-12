@@ -320,25 +320,29 @@ def cmd_check(args):
 
 
 def is_fat(volume):
-    """Whether `diskutil info -plist` describes a FAT volume. The plist key
-    names are [?] for a card reader: FilesystemType "msdos", or a
-    personality or name with FAT in it. None present refuses."""
+    """Whether `diskutil info -plist` describes a FAT volume (FAT12/16/32, not
+    exFAT, which the device's FatFs can't mount: FF_FS_EXFAT 0). The plist key
+    names are [?] for a card reader: FilesystemType "msdos", or a personality
+    or name with FAT in it and not exFAT. None present refuses."""
     if volume.get("FilesystemType") == "msdos":
         return True
-    names = (volume.get(k) for k in ("FilesystemPersonality", "FilesystemName", "FilesystemUserVisibleName"))
-    return any(isinstance(n, str) and "FAT" in n.upper() for n in names)
+    names = [volume.get(k) for k in ("FilesystemPersonality", "FilesystemName", "FilesystemUserVisibleName")]
+    names = [n.upper() for n in names if isinstance(n, str)]
+    return any("FAT" in n for n in names) and not any("EXFAT" in n for n in names)
 
 
 def sentinel_digest(manifest_path):
+    """The sentinel's SHA-256 in a card_manifest.py manifest (entries keyed by path)."""
     try:
         manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-        entries = manifest["entries"]
-        found = [e for e in entries if isinstance(e, dict) and e.get("path") == SENTINEL]
-    except (OSError, ValueError, KeyError, TypeError) as e:
+        if manifest.get("kind") != "tandem-card-manifest" or not isinstance(manifest.get("entries"), dict):
+            raise ValueError("not a manifest written by card_manifest.py create")
+        entry = manifest["entries"].get(SENTINEL)
+    except (OSError, ValueError, AttributeError) as e:
         raise UsageError(f"cannot read the card manifest {manifest_path}: {e}") from e
-    if len(found) != 1 or not isinstance(found[0].get("sha256"), str):
+    if not isinstance(entry, dict) or not isinstance(entry.get("sha256"), str):  # only files have one
         raise UsageError(f"{manifest_path} records no {SENTINEL}")
-    return found[0]["sha256"]
+    return entry["sha256"]
 
 
 def cmd_volume(args):

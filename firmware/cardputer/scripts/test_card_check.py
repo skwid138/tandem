@@ -440,10 +440,39 @@ class VolumeTest(CardTest):
         return proc.returncode, result, proc.stderr
 
     def manifest(self, digest):
-        path = self.dir / "manifest.json"
-        path.write_text(json.dumps({"version": 1, "entries": [
-            {"path": "tandem", "type": "dir"}, {"path": "tandem-sentinel.txt", "type": "file", "sha256": digest}]}))
+        # card_manifest.py's own format: entries keyed by path.
+        path = self.dir / f"manifest-{digest[:8]}.json"
+        path.write_text(json.dumps({"version": 1, "kind": "tandem-card-manifest", "entries": {
+            "tandem": {"type": "dir"}, "tandem-sentinel.txt": {"type": "file", "size": 9, "sha256": digest}}}))
         return str(path)
+
+    def test_a_manifest_made_by_card_manifest_is_read(self):
+        # The review of f6db740 found card_ok refusing every real card: the
+        # test's manifest wasn't card_manifest.py's. This one is made by it.
+        (self.card / "tandem").mkdir()
+        (self.card / "tandem-sentinel.txt").write_text("0123abcd\n")
+        out = self.dir / "real-manifest.json"
+        runner = ("import os, sys; sys.path.insert(0, sys.argv[1]); import card_manifest as m; m.VOLUMES = sys.argv[2]; "
+                  "real = os.path.ismount; os.path.ismount = lambda p: (os.path.dirname(p) == m.VOLUMES and "
+                  "os.path.isdir(p)) or real(p); sys.exit(m.main(sys.argv[3:]))")
+        made = subprocess.run([sys.executable, "-I", "-c", runner, str(HERE), str(self.volumes), "create", "--card",
+                               str(self.card), "--out", str(out)], capture_output=True, text=True)
+        self.assertEqual(made.returncode, 0, made.stderr)
+        code, result, err = self.volume("--manifest", str(out))
+        self.assertEqual(code, 0, err)
+        (self.card / "tandem-sentinel.txt").write_text("another\n")
+        code, result, _ = self.volume("--manifest", str(out))
+        self.assert_refused(code, result, "not the recorded one")
+
+    def test_exfat_is_not_fat(self):
+        # The device's FatFs has no exFAT (FF_FS_EXFAT 0). Either way diskutil
+        # may say so: by type alone, or by name alone.
+        base = {k: v for k, v in self.volume_info.items() if not k.startswith("Filesystem")}
+        for described in ({"FilesystemType": "exfat"}, {"FilesystemPersonality": "ExFAT"},
+                          {"FilesystemName": "ExFAT", "FilesystemUserVisibleName": "ExFAT"}):
+            self.set_plist("FAKE_VOLUME", dict(base, **described))
+            code, result, _ = self.volume()
+            self.assert_refused(code, result, "not a FAT file system")
 
     def test_the_identified_card_passes(self):
         code, result, err = self.volume()
@@ -514,10 +543,11 @@ class VolumeTest(CardTest):
 
     def test_a_manifest_without_a_sentinel_is_a_usage_error(self):
         path = self.dir / "empty.json"
-        path.write_text(json.dumps({"version": 1, "entries": []}))
-        code, _, err = self.volume("--manifest", str(path))
-        self.assertEqual(code, 2)
-        self.assertIn("records no tandem-sentinel.txt", err)
+        for entries in ({}, {"tandem-sentinel.txt": {"type": "dir"}}):
+            path.write_text(json.dumps({"version": 1, "kind": "tandem-card-manifest", "entries": entries}))
+            code, _, err = self.volume("--manifest", str(path))
+            self.assertEqual(code, 2, entries)
+            self.assertIn("records no tandem-sentinel.txt", err)
 
 
 if __name__ == "__main__":
