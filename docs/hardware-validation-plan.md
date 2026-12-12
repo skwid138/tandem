@@ -110,6 +110,11 @@ Edit files **on the test card only**, never in the repository:
 
 The engine's error screen tries again on Enter, after the firmware remounts the card (firmware README, "SD card"). Needs a build that includes #1. The exact commands are in [docs/hardware-session-1.md](hardware-session-1.md#later-stage-error-recovery-with-enter-1).
 
+**Two parts (2026-12-12).** The owner ruled out powered card handling for the first session (2026-12-11), and it stays a separately approved experiment. Most of this stage doesn't need it:
+
+- **Powered off, card moved only with USB unplugged and the switch off:** the broken-file steps 1 to 6, then switch off instead of pulling the card; fix the file on the computer; card in, switch on, choose the adventure and the role. **Expect** the role to resume at its saved scene, and the save files' SHA-256 values unchanged (step 9). That covers the error screen, Enter on content that still fails, a failed load writing no save, and resuming after the fix. It can run with the first stages after the baseline, with its own approval.
+- **Deferred, needs powered card handling and its own approval:** step 7 (the card pulled, then Enter), step 8 (the fix picked up by Enter without a restart: the remount), and everything under "a card pulled mid-game" below.
+
 - **Do, a broken file:**
   1. Play a few actions in a role, then switch off.
   2. On a computer, record the SHA-256 of `/tandem/saves/example/slot*/<role>.sav`.
@@ -159,6 +164,27 @@ The game opens on a library of every adventure in `/tandem/adventures`; each kee
   - saves under the wrong `id`, or a save folder for `third` or `zbroken`;
   - a dimmed entry that can't be left without a power cycle.
 - **Recovery:** switch off and on. Restore the card from `content/example/` and the saves copied on a computer.
+
+### Stage 5e: both reference adventures, both roles (`cardputer`, after session 1's baseline)
+
+Added 2026-12-12 (owner decision D6). Session 1 plays The Two Keys alone. This stage, run after that baseline in a later session with its own approval, puts both neutral reference adventures on the card and exercises what the game is for: both roles of each, literal and derived answers, independent saves, returning to the library, and restarting one role without touching the others. Card changes happen on the computer with the device off (USB unplugged, switch off). The exact commands are in [docs/hardware-session-1.md](hardware-session-1.md#later-stage-both-reference-adventures-d6).
+
+- **Card:** `/tandem/adventures/example` ("The Two Keys", roles `archivist` and `gardener`) and `/tandem/adventures/lighthouse` ("The Dark Lighthouse", roles `keeper` and `pilot`), copied from `content/`. The saves from session 1 may stay.
+- **Do and expect:**
+  1. Switch on. **Expect** the library in folder-name order: "The Two Keys", "The Dark Lighthouse". Neither dimmed.
+  2. **The Two Keys, both roles to an ending,** one after the other (Menu → Choose another role), following `content/example/walkthrough.toml`. Its answers are literal: what one role's scene shows is typed by the other role. **Expect** each correct answer to open the way, a wrong one to say so and change nothing, and each role's ending.
+  3. **The Dark Lighthouse, both roles,** following `content/lighthouse/walkthrough.toml`. Its answers are derived: each is worked out from what both roles see (`derived_from`). **Expect** the derived answers to be accepted as the walkthrough gives them, a wrong one refused, and both endings. Record the role load time (`ev=slow`) and the heap after each load.
+  4. **Library return and resume:** mid-role in one adventure, Menu → Choose another adventure, play a role of the other, then come back. **Expect** each role to resume where it was. Switch off and on: **expect** the same again.
+  5. **Restart isolates one role:** switch off; on the computer, record the SHA-256 of every file under `/tandem/saves`. Switch on, Menu → Restart this role in one role of The Dark Lighthouse, confirm, take one action, switch off. On the computer, **expect** only that role's two slot files to differ; every other save file, the other role's and The Two Keys', keeps its hash. On the device, the restarted role starts over and the others resume.
+  6. On the computer, the whole card compared with this stage's manifest: nothing changed outside `/tandem/saves`, and `/tandem/saves` holds `example/` and `lighthouse/` (and `_diag/` if the diagnostics build ran).
+- **What it shows:** a person played both adventures on the device. That is interactive testing and, for these steps, hardware validation of one device and card; it is not proof that the puzzles are fair or fun, and the scripted walkthroughs (headless, CI) remain the evidence that every ending is reachable.
+- **Failure:**
+  - an answer the walkthrough gives refused, or a wrong one accepted;
+  - a role that doesn't resume after Choose another adventure or a power cycle;
+  - a restart that changes another role's or adventure's save files;
+  - a save folder under any other name, or a change outside `/tandem/saves`;
+  - a reboot, or "Saving failed!" with the card in.
+- **Recovery:** switch off and on. Restore the card's content from `content/`, and the saves from the copies taken on the computer.
 
 ### Stage 6: with the Cap fitted (repeat stages 1–3 and 5)
 
