@@ -67,7 +67,20 @@ import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_ESPTOOL = REPO_ROOT / ".cache" / "platformio" / "packages" / "tool-esptool" / "esptool"
+
+
+def default_esptool():
+    """The pinned esptool in the PlatformIO core directory the build uses.
+
+    PLATFORMIO_CORE_DIR, when set, names that directory: the session setup
+    exports it, and one core directory may serve several checkouts (firmware
+    README), so this checkout may have no .cache of its own. Without it, the
+    README's default layout: .cache/platformio in this checkout.
+    """
+    core = os.environ.get("PLATFORMIO_CORE_DIR")
+    base = Path(core) if core else REPO_ROOT / ".cache" / "platformio"
+    return base / "packages" / "tool-esptool" / "esptool"
+
 
 EXPECTED_CHIP = "ESP32-S3"
 EXPECTED_FLASH_SIZE = "8MB"
@@ -472,8 +485,9 @@ def main(argv=None):
                            ("check", "confirm the device is the recorded target (before every write)")):
         p = sub.add_parser(name, help=helptext)
         p.add_argument("--port", required=True, help="serial port of the device in download mode")
-        p.add_argument("--esptool", default=str(DEFAULT_ESPTOOL),
-                       help="esptool executable (default: the pinned PlatformIO package)")
+        p.add_argument("--esptool", default=str(default_esptool()),
+                       help="esptool executable (default: the pinned package in $PLATFORMIO_CORE_DIR, "
+                            "else in this checkout's .cache/platformio)")
         p.add_argument("--deny-mac-file", action="append", default=[],
                        help="file of MACs that must never be written to, one per line (repeatable)")
         if name == "identify":
