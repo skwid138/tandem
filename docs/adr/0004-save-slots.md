@@ -138,6 +138,8 @@ The model test (`engine/tests/test_save_model.cpp`) plays random sequences of sa
 
 ### Nothing is written over slots that changed (R2)
 
+(Narrowed in the pre-hardware closeout, [N4](#what-the-change-check-is-and-isnt-n4): this is a check made just before each write, not a lock.)
+
 - **Before:** after a failed write the game refreshes the storage, but `SaveSlots` kept the slot and sequence it had learned before. With a different card holding the same adventure and role, a desktop save folder replaced by a restored backup, or a second copy of the game saving to the same folder, the next save could overwrite that card's newest record, or land below its higher sequence and be lost at the next load. Either the player's progress or the other card's was destroyed. The desktop needed no refresh for this: `HostStorage` reads fresh every time.
 - **Now:** `SaveSlots` remembers the bytes of the record it last loaded or verified, and a CRC-32 of each record it has written to storage since the slots were opened or a save verified (the last eight distinct records). (Amended in review round 5, P2: at first only the last unverified write was remembered, so a write that never reached the card made an earlier one that had landed look like someone else's.) Before every write (a save, or each write of a reset) it reads both slots again (superseded 2026-12-11, review round 5, P3: `reset()` is gone, and the confirmed restart that replaced it deliberately skips this check, since the player has agreed to lose what the slots hold; only `save()` makes it now); this is no refresh, and the game's one-refresh-per-attempt policy is unchanged. It writes only if:
   - the newest slot still holds exactly the remembered record (that is what tells this card from another), or, when no record is known, neither slot holds one of this role;
@@ -197,3 +199,32 @@ With the fixes below, 30,000 seeds of 150 steps ran clean on 2026-12-11 (about 9
 - **Seed 127:** with no record known, a restart wrote slot 0 (sequence 1), and its write to slot 1 (sequence 2) landed but couldn't be read back. The next save went to slot 0, numbered 1, and verified, while slot 1's fresh start outranked it. The game's own unverified writes are now accepted only in the slot a save is about to replace. Regression test: "a fresh start a failed restart left in the other slot is never left to outrank a later save".
 - **Seed 1347 (L1):** two restarts that each failed part-way left a fresh state numbered 1 in each slot. `open()` loads slot 0 on a tie, but every save was then refused, because slot 1's record wasn't older. A record in the other slot now counts as behind the newest when `open()` would rank it so: an older sequence, or the same one in slot 1 when the newest is in slot 0. Regression test: "equal sequences in both slots don't block saving".
 
+
+## Amendments (2026-12-11, pre-hardware closeout)
+
+### What the change check is, and isn't (N4)
+
+The check before every save (R2) is a consistency check, not a lock or an atomic protocol. It narrows "Nothing is written over slots that changed" above to what it can deliver.
+
+- **The operating model:**
+  - one active writer per adventure and role save namespace (`saves/<adventure id>/…/<role id>.sav`);
+  - independently simulated players use independent save roots (`--saves`).
+- **What the check does:** it detects changes that are visible when the slots are read just before a write, conservatively, and then refuses to write.
+- **What it doesn't promise:**
+  - protection from a second writer saving between that read and the write;
+  - protection from a card replaced or a folder restored during a save;
+  - safety against FAT metadata damage (see "Shared FAT sector" above);
+  - safety against an SD controller's write cache (see "Card internals").
+- **No locking is planned.** The operating model makes a second writer a misuse, not a case to coordinate.
+
+### Recovery acts only on the adventure it was confirmed for (N1)
+
+- **Before:** "Use the save that can still be read" and Restart this role, confirmed on a saves error, remounted only the saves. They went on with the `adventure.toml` loaded when the error was shown. If, in between, the card's adventure changed id, a second folder took the id, or the role left, the old id's saves were played from or written over. A role chosen on the title screen likewise opened the saves of the id loaded earlier.
+- **Now, recovery:** both confirmations remount the card and load the adventure again first. They act only if the id and the role are still those the confirmation was shown for, and no other folder shares the id. Otherwise nothing is written, and the error says "The adventure changed on the card, so nothing was done." Enter then loads the adventure as it is now, like any retry.
+- **Now, the title screen:** a role chosen there loads the adventure again and finds the role by its id.
+- **Unchanged:** Restart in play writes to the slots of the progress in memory, as every ordinary save does.
+- **Residual [I]:** the engine can't tell one physical card from another. A card swapped for one with the same adventure id and role is acted on as the same card, within the consent's byte binding (R1, P1).
+
+### A restart that wasn't done says saving failed (N2)
+
+A restart in play that wasn't done now sets the failed-save state, so the footer says saving failed and leaving asks first. The exception is when the newest save is untouched and nothing can load in its place: then the screen's "Your progress is as it was" is true, and nothing more is said.
