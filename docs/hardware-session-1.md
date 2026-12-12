@@ -8,11 +8,26 @@ Labels: **[V]** verified against a cited primary source (or measured here) · **
 
 ## The target and its exception
 
-- **Device:** one new Cardputer ADV (ESP32-S3FN8, 8 MB flash, no PSRAM). Never powered on, no MeshCore identity, no personal data. A new microSD card.
-- **No factory flash backup is required for this device.** This is the owner's explicit exception for this one unprovisioned device. It never applies to a provisioned device, such as the lab's, whose backups follow cardputer-lab's procedure. An optional 30-second read is offered in stage 1 anyway.
+- **Device:** one new Cardputer ADV (ESP32-S3FN8, 8 MB flash, no PSRAM). Never powered on, no MeshCore identity, no personal data.
+- **The card** (owner decision, 2026-12-11) is one of these:
+  - **The lab's former 16 GB card.** It is used only once cardputer-lab has migrated its contents to the new 32 GB card, verified them, and the owner has approved repurposing it. This session doesn't own that migration, and stage 4 erases the card. A verified, owner-approved one-time file-level migration is enough; completing cardputer-lab #87 is not a prerequisite.
+  - **Any other suitable card,** if the migration is delayed.
+- **The factory flash is read and kept** (owner decision, 2026-12-11). It is the full 8 MiB, verified, in stage 1. The owner had waived a factory backup for this unprovisioned device, then chose to take one anyway.
+  - The read is private (`private/`, never committed). It is bound to this device: it is read only after the wrong-device gate confirms the target recorded in stage 1, and its SHA-256 is kept beside that record.
+  - The waiver never applied to a provisioned device, such as the lab's, whose backups follow cardputer-lab's procedure.
 - **Never restore another device's identity or device-specific flash data onto this device.** This session writes only images built from this repository or M5Stack's published factory images, never a flash image read from another device.
-- **Power: the side switch stays off for the whole session, and USB powers the device.** That is how download mode is entered, so the chip runs on USB alone [V M5Stack docs]; that the game boots the same way is [I][HW]. If the screen stays dark on USB alone, switch on and note it. Battery-only play is a later stage. Connect and disconnect the card and cables only with USB unplugged (the plan's precondition 4).
-- **The Cap LoRa-1262 stays off for session 1.** M5Stack's Mesh Kit guide says to remove the Cap before flashing, without a reason [S: cardputer-lab hardware reference]. The game never uses the radio. The Cap stages come later (plan stage 6), with the antenna attached before power-on.
+- **Power: the side switch stays off for the whole session, and USB powers the device.** That is how download mode is entered, so the chip runs on USB alone [V M5Stack docs].
+  - **Owner-observed, 2026-12-11:** the owner's existing ADV runs normally this way, including lab MeshCore with the LoRa Cap fitted and two-way messages with the T114. That is evidence for that device and configuration only, not for this device or this firmware.
+  - That the game boots the same way on the new device is [I][HW]. Stage 5 confirms the actual power state (switch position, screen, normal behaviour) and records it.
+  - If the screen stays dark on USB alone, stop and report: don't switch on to work around it within this session.
+  - Battery-only play is a later stage.
+- **Physical setup** (owner decision, 2026-12-11):
+  - Only one Cardputer is connected to the Mac at a time.
+  - The lab device is disconnected for the whole session, its identity protected by being absent; its MAC is also on the deny list.
+  - The new device runs with its LoRa Cap removed.
+  - **Power fully off before a card goes in or comes out:** USB unplugged and the side switch off. This applies to cables too (the plan's precondition 4).
+  - **No powered card insertion or removal in session 1.** Stage 6's former retry option is not part of it.
+- **The Cap LoRa-1262 stays off (removed) for session 1.** M5Stack's Mesh Kit guide says to remove the Cap before flashing, without a reason [S: cardputer-lab hardware reference]. The game never uses the radio. The Cap stages come later (plan stage 6), with the antenna attached before power-on.
 
 ## Recovery path
 
@@ -84,7 +99,7 @@ The merged image covers 0x0 up to the end of the game app (about 0x0BD000). `esp
 | Flash status register: Quad Enable (QE) bit | inside the flash chip, non-volatile, invisible to flash reads | The game's QIO bootloader sets QE once if it is clear; nothing ever clears it | Harmless and normal for QIO firmware. Recorded before and after (stages 1, 3, 10 and 11) [HW]. See the [plan's flash-mode note](hardware-validation-plan.md#flash-mode-note) |
 | SD card | the card | Untouched by flashing | — |
 
-**Conclusion [I]:** the only bytes that can't come back are this unit's exact factory NVS contents and, if its factory build isn't one of the published versions, that build. Neither holds anything the game, MeshCore or Launcher needs. The owner waived the backup for this device. Stage 1's optional read would preserve both anyway.
+**Conclusion [I]:** the only bytes that can't come back are this unit's exact factory NVS contents and, if its factory build isn't one of the published versions, that build. Neither holds anything the game, MeshCore or Launcher needs. The owner waived the backup for this device, then decided (2026-12-11) to take it anyway: stage 1's read preserves both.
 
 ## Wrong-device protection
 
@@ -249,15 +264,17 @@ python3 -I -c 'import sys; print(sum(1 for l in open(sys.argv[1]) if l.strip() a
        **Expect:** `exit 0` and `unexpected layout accepted by the owner (recorded)`. The record carries `"unexpected_layout_accepted": true` and the differences; the stage 11 report mentions them. Any other refusal still stops the session.
      - `erased` alone: only for a device known to be blank, the same block with `--accept-erased-table` in place of `--accept-unexpected-layout` (recorded as `erased_table_accepted`). An erased table proves nothing about the rest of the flash.
 
-5. **Optional (the owner waived it):** keep the factory flash. 8 MiB, about 30 s, read-only. It holds no personal data, but keep it in `private/` only:
+5. **Keep the factory flash** (owner decision, 2026-12-11). It is 8 MiB, about 30 s, read-only, and runs in the same line as the wrong-device gate, so it reads only the device recorded above. It holds no personal data, but keep it in `private/` only, and never write it to any other device:
 
    ```sh
    python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-read.json" && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset read-flash 0 ALL "$EV/factory-flash.bin" && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset verify-flash 0x0 "$EV/factory-flash.bin"
    echo "exit $?"
    chmod 400 "$EV/factory-flash.bin"
+   shasum -a 256 "$EV/factory-flash.bin" "$EV/target.json" > "$EV/factory-flash.sha256"
+   cat "$EV/factory-flash.sha256"
    ```
 
-   **Expect:** `exit 0` and a `verify-flash` match. Never add `--no-stub` (the ROM read path has no digest check) or `--diff` [S: cardputer-lab backup guide, esptool 5.7.0].
+   **Expect:** `exit 0`, a `verify-flash` match, and two digests: the image's, and that of the target record that binds it to this device. **Record** the image's SHA-256 in the session report. Keep `factory-flash.bin`, `target.json` and `factory-flash.sha256` together. Never add `--no-stub` (the ROM read path has no digest check) or `--diff` [S: cardputer-lab backup guide, esptool 5.7.0].
 
 The device can stay connected in download mode through stage 2.
 
@@ -413,7 +430,7 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
 2. **Expect:** within a couple of seconds, the library with one entry, "The Two Keys" (the firmware lists every adventure on the card, #2). Choose it (`1` or Enter): the title screen. On serial, `ev=boot` (a new `boot=` id, `reset=poweron`) then `ev=start` (the library scanned). Record `heap_free` and `heap_largest` of `start`.
 3. Choose a role (`1`, or `;` `.` and Enter). **Expect:** the role's first scene; on serial `ev=slow` with `key_us` (the role load time) and the heap right after it.
 - **Failure:** "No SD card" with the card in (mount or bus problem; try once more after reinserting, then stop); "The content folder is missing." or "No adventures: …" (the path on the card); the engine's error screen (record its text); a reboot.
-- **Optional, the retry path.** It inserts the card while the device runs, on purpose: the one exception here to "card and cables only with USB unplugged". The card slot has no card-detect line, and whether inserting a card into a powered ADV is electrically safe is [HW]; skip this if unsure. Unplug USB, card out, connect USB: "No SD card". Insert the card, press Enter: the library, without restarting.
+- **Not in session 1: the retry path with a powered insertion.** Inserting the card while the device runs is excluded by the owner's decision (2026-12-11). The slot has no card-detect line, and whether a powered insertion is electrically safe is [HW]. It moves to a separately approved later stage, with the other card-while-running steps.
 
 ### Stage 7: keyboard
 
@@ -561,14 +578,23 @@ The ROM's own data area near the top of SRAM1 is handed back to the heap once th
 - Keyboard soak, power (battery only, USB unplugged during play, low battery, a key held at start): [plan stages 3 and 5b](hardware-validation-plan.md#stages).
 - With the Cap fitted, antenna first (plan stage 6), and as a Launcher guest beside MeshCore (plan stage 7, cardputer-lab's procedure and gates).
 - **SD preservation beside Launcher and other guests** needs a wider baseline than session 1's. Before any Launcher or guest step, record the whole card with `card_manifest.py create` (Launcher's files, every guest's files and data, Tandem's), and compare after each step. Then `/tandem/saves` is no longer the only expected change: Launcher and the other guests write their own files, so every `CHANGED:`, `ADDED:` and `REMOVED:` line needs a decision about which guest made it and whether it may. That stage defines its own expected changes; the script knows only session 1's. A file manifest also sees one mounted volume: if Launcher or a guest uses another partition on the card, or raw sectors, that needs its own evidence.
-- Save durability under power loss, many runs (plan stage 8).
+- **Order** (owner decision, 2026-12-11):
+  - Session 1 runs the game first, for a baseline.
+  - The diagnostics build (stage 10) is evaluated and approved only after that baseline.
+  - Physical measurements come before more theoretical resource analysis: heap, the largest free block, minimum heap, stack high-water marks, keyboard responsiveness, display timing, and save and load observations.
+- **Separately approved follow-ups, never part of session 1:**
+  - deliberate power interruption;
+  - storage fault injection;
+  - powered card insertion or removal, including the retry path and the later #1 stage below;
+  - save durability under power loss over many runs (plan stage 8);
+  - any other consequential durability experiment.
 - **Audio** (placeholder, if audio lands): its validation steps go here. At least the heap and stack cost (I²S DMA buffers, any audio task's stack), CPU time against frame timing, behaviour at boot (no pop, nothing loud), volume and mute, and that the ES8311 codec at I²C 0x18 doesn't disturb the keyboard on the same bus.
 
 ## Later stage: error recovery with Enter (#1)
 
 Not one of session 1's stages above. Run it after stage 9, or in a later session, with a build that includes #1: Enter on the engine's error screen then tries again. With the library (#2), the footer is `Enter: try again  Esc: menu  ;/.`. Expectations, failure signs and recovery are in [plan stage 5c](hardware-validation-plan.md#stage-5c-error-recovery-with-enter-cardputer-1).
 
-**Approval:** this stage writes the card on the Mac (it breaks a content file and restores it) and runs the device. It also pulls and reinserts the card **while the device runs, on purpose**: the one exception to "cables and card only with USB unplugged".
+**Approval:** this stage writes the card on the Mac (it breaks a content file and restores it) and runs the device. It also pulls and reinserts the card **while the device runs, on purpose**: the one exception to "cables and card only with USB unplugged". That makes it a powered-card experiment, which needs its own explicit approval (owner decision, 2026-12-11).
 
 1. Play a few actions in one role. Unplug USB and put the card into the Mac. Record the saves, then break the content:
 
