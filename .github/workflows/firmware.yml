@@ -1,34 +1,30 @@
 # Firmware build, build only: the Cardputer firmware with its pinned PlatformIO
 # toolchain, on Linux, with the commands from firmware/cardputer/README.md.
 #
-# Runs when the engine, the firmware or the vendored libraries change, and by
-# hand. Every build runs the firmware's own gates (scripts/post_build.py): the
+# Runs on every pull request, every push to main, and by hand. The `changes`
+# job decides whether the change can affect the firmware
+# (.github/scripts/firmware_gate.py classify: anything but documentation and
+# adventure content builds; when in doubt, it builds). The build runs only
+# then. The `firmware gate` job always runs and passes only if the decision
+# was made and honoured: a required build succeeded, or an unneeded one was
+# skipped. That job is the stable check to require (docs/development.md,
+# "Firmware in CI"). Every build runs the firmware's own gates (scripts/post_build.py): the
 # app-only image check, the Launcher slot budget and the flash-write symbol
 # audit; a failed gate fails the build. The cardputer image is then built a
 # second time from clean on the same runner and the two must be byte-identical.
 #
 # Nothing is uploaded: no firmware, ELF or map leaves the runner (public
 # repository; firmware binaries never go into Git). Digests, sizes and the
-# version go to the job summary. No secrets. Not a required check: it depends
-# on the PlatformIO registry, PyPI and GitHub being reachable. Rationale and
+# version go to the job summary. No secrets. A required build depends on the
+# PlatformIO registry, PyPI and GitHub being reachable. Rationale and
 # limits: docs/development.md, "Firmware in CI".
 name: firmware
 
 on:
   workflow_dispatch:
   pull_request:
-    paths:
-      - engine/**
-      - firmware/**
-      - third_party/**
-      - .github/workflows/firmware.yml
   push:
     branches: [main]
-    paths:
-      - engine/**
-      - firmware/**
-      - third_party/**
-      - .github/workflows/firmware.yml
 
 permissions:
   contents: read
@@ -54,8 +50,37 @@ env:
   PLATFORMIO_DISABLE_PROGRESSBAR: "true"
 
 jobs:
+  changes:
+    name: firmware changes
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    outputs:
+      decision: ${{ steps.classify.outputs.decision }}
+    steps:
+      # The whole history, so both ends of the comparison are in the clone.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Classify the change
+        id: classify
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          python3 -I .github/scripts/firmware_gate.py classify --event "$EVENT" --base "$BASE" --head "$HEAD_SHA" >"$RUNNER_TEMP/decision.txt"
+          cat "$RUNNER_TEMP/decision.txt" >>"$GITHUB_OUTPUT"
+          {
+            echo "### Firmware changes"
+            echo
+            sed 's/^/- /' "$RUNNER_TEMP/decision.txt"
+          } >>"$GITHUB_STEP_SUMMARY"
+
   build:
     name: firmware build (PlatformIO, Linux)
+    needs: changes
+    if: needs.changes.outputs.decision == 'build'
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     env:
@@ -137,6 +162,37 @@ jobs:
           fi
           echo "REBUILD_SHA256=$second" >>"$GITHUB_ENV"
 
+      # Closeout review N3: the build must refuse another checkout's engine.
+      # A copy of engine/ outside this checkout stands in for another
+      # worktree's; the link is pointed at it, as a shared libdeps folder
+      # once did, and the build must stop before compiling. The link is put
+      # back afterwards.
+      - name: Engine guard refuses a link to another checkout's engine
+        working-directory: firmware/cardputer
+        run: |
+          link=.pio/libdeps/cardputer/tandem-engine.pio-link
+          test -f "$link"
+          other="$RUNNER_TEMP/other-checkout"
+          mkdir -p "$other/firmware/cardputer"
+          cp -R ../../engine "$other/engine"
+          cp "$link" "$RUNNER_TEMP/link.bak"
+          python3 -I -c 'import json, sys; d = json.load(open(sys.argv[1])); d["cwd"] = sys.argv[2]; json.dump(d, open(sys.argv[1], "w"))' "$link" "$other/firmware/cardputer"
+          set +e
+          ../../.cache/pio-venv/bin/pio run -e cardputer >"$RUNNER_TEMP/guard.log" 2>&1
+          rc=$?
+          set -e
+          cp "$RUNNER_TEMP/link.bak" "$link"
+          cat "$RUNNER_TEMP/guard.log"
+          if [ "$rc" -eq 0 ] || ! grep -q "engine_guard: error: .*resolves to .*/other-checkout/engine" "$RUNNER_TEMP/guard.log"; then
+            echo "::error title=firmware::the engine guard didn't refuse another checkout's engine (exit $rc)"
+            exit 1
+          fi
+          if grep -q "Compiling" "$RUNNER_TEMP/guard.log"; then
+            echo "::error title=firmware::the build compiled before the engine guard refused"
+            exit 1
+          fi
+          echo "The engine guard refused the foreign link before compiling (exit $rc)."
+
       - name: Report
         if: ${{ !cancelled() }}
         working-directory: firmware/cardputer
@@ -175,3 +231,26 @@ jobs:
             echo
             echo "Digests differ from the development Mac's: the version string holds the commit (a pull request builds its merge commit), and host toolchain packages embed their own paths."
           } >>"$GITHUB_STEP_SUMMARY"
+
+  # The stable check to require. Always runs, and passes only when the change
+  # detection decided and its decision held (firmware_gate.py verdict): a
+  # failed or cancelled detection, a required build that failed, was
+  # cancelled or was skipped, all fail it.
+  gate:
+    name: firmware gate
+    needs: [changes, build]
+    if: ${{ always() }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - name: Verdict
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          DECISION: ${{ needs.changes.outputs.decision }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          python3 -I .github/scripts/firmware_gate.py verdict --changes "$CHANGES" --decision "$DECISION" --build "$BUILD" | tee -a "$GITHUB_STEP_SUMMARY"
