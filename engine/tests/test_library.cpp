@@ -718,6 +718,7 @@ TEST_CASE("a reset writes nothing from a duplicate's error or from the library s
   const auto before = saves.files;
   CHECK_FALSE(g.resetProgress());  // F6 on the library screen: no adventure chosen
   CHECK(saves.files == before);
+  CHECK(g.snapshot().screen == "library");  // and nothing else happens
   type(g, "1");  // A: its id is duplicated
   REQUIRE(g.snapshot().screen == "error");
   CHECK_FALSE(g.resetProgress());
