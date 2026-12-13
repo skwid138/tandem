@@ -118,9 +118,9 @@ An external review of PR #16 at `5c5a315` found four items. The owner approved a
 | H3 | "Refuses forged records" overstated the check | **Confirmed:** a consistent hand-made record passes | Wording in the PR, the runbook and the script; the trusted-operator assumption in `SECURITY.md`; a characterization test (`d229f4c`) |
 | H4 | The runbook recommended a second copy of the evidence and also said never to copy the backup | **Confirmed** | One policy: the original stays where it is, for every later session (`BK` names it); a verified second copy on other storage is encouraged; a block makes and verifies it (`41dc043`) |
 
-Also from the documentation audit: the owner's approval to repurpose the lab's former 16 GB card after its verified migration, and `firmware gate` as a required check (`91fdd8e`).
-
 **Before review (`1e6e70e`):** 64 backup tests; a mutation check of the location predicates (14 mutants, 13 killed, one equivalent); the copy block dry-run in an interactive `zsh -f` (it found that `${EV:?}` inside `$(...)` didn't stop the line; fixed); 43 blocks parse.
+
+Committed after that snapshot, so not in it: the documentation audit's corrections (the owner's approval to repurpose the lab's former 16 GB card after its verified migration; `firmware gate` as a required check; `91fdd8e`).
 
 ### Independent review of `1e6e70e`
 
@@ -147,6 +147,16 @@ Two reviewers, one lens each, on the same frozen snapshot, without shared findin
 | B10 | "Layers, each enough alone to stop a write" contradicted layer 6 | nit | **Accepted** | reworded |
 | B11 | "Then make the second copy" read as a required step | nit | **Accepted** | "if you can" |
 | B12 | `zsh -n` exits 1 without a message on any line with `!`, so "parses" must be judged by messages | nit | **Accepted** | stated in the dry-run note |
+
+**Targeted re-check of the fixes (`06956d3`, reviewer B):** B1–B12 resolved, no blocker; five more, all accepted and fixed in the next commit:
+
+| ID | Finding | Severity | Fix |
+|---|---|---|---|
+| B13 | An unset `BACKUP` gave `exit 1` (`python3 -I ""` runs the current folder's `__main__`, or fails), not the documented `exit 2`; an unset `EVROOT` passed `outside` as `/hardware-session-1` and stopped only at `mkdir` | minor (failed closed) | `${BACKUP:?…}` and `${EVROOT:?…}` in both blocks, as for `PORT` |
+| B15 | `stat -f %d` reads a symbolic link's own volume, not its target's: a link to an external folder was refused, and a link on another volume back to the original would pass | minor | `stat -L` |
+| B16 | "Another volume" isn't "another disk": a second APFS volume of the same disk, or a disk image on it, passes | minor (docs) | the runbook says to use an external disk and what the check can't tell |
+| B17 | "before creating anything": Git's check runs after `mkdir -p` | nit | "before creating the session folder" |
+| B18 | `91fdd8e` was listed in the reviewed snapshot; it came after | nit | moved |
 
 Not verified by either reviewer (no disk operations allowed): `cp -p` and `diff -r` on an exFAT or FAT disk (the runbook marks it [?]; APFS is the tested case), and whether macOS ignores ownership on the copy's disk [I].
 
