@@ -142,9 +142,10 @@ The [open issues](https://github.com/skwid138/tandem/issues) are the roadmap. Un
 
 - [#1](https://github.com/skwid138/tandem/issues/1) Content error recovery: retry from the error screen
 - [#2](https://github.com/skwid138/tandem/issues/2) Multiple adventures: library selection and independent saves
-- [#3](https://github.com/skwid138/tandem/issues/3) Derived and multi-source clue references
 - [#4](https://github.com/skwid138/tandem/issues/4) Optional audio cues: research and a minimal prototype
 - [#5](https://github.com/skwid138/tandem/issues/5) Initial hardware validation, and [#7](https://github.com/skwid138/tandem/issues/7) deployment as a Launcher guest beside MeshCore
+
+Planned after the first release: [#15](https://github.com/skwid138/tandem/issues/15) a clearer, stronger confirmation for Restart when the card's saves changed. Done: [#3](https://github.com/skwid138/tandem/issues/3) derived answers (closed 2026-12-12).
 
 ## Contributing
 
