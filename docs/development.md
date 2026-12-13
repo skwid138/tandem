@@ -12,7 +12,7 @@ How the project is built and checked, how to run each CI job on your own machine
 
 ### Check names
 
-These are the exact names GitHub shows, for use as required status checks. On 2026-12-12 the "Protect Main" ruleset requires the nine checks from `build and test (Linux, GCC)` to `gitleaks / gitleaks`; `firmware gate` has passed on pull requests and on `main` but is not required yet (an owner setting):
+These are the exact names GitHub shows, for use as required status checks. Since 2026-12-12 (22:58Z) the "Protect Main" ruleset requires ten: the nine from `build and test (Linux, GCC)` to `gitleaks / gitleaks`, and `firmware gate`, which the owner added after it had passed on pull requests and on `main`. `firmware changes` and `firmware build (PlatformIO, Linux)` stay unrequired:
 
 | Check | Job | Runs |
 |---|---|---|
@@ -160,10 +160,10 @@ Reproducibility:
 - `scripts/reproducible.py` sets `SOURCE_DATE_EPOCH` to the commit time and maps build paths, and the version string `X.Y.Z+g<commit>` is part of the image. The workflow builds the `cardputer` image twice from clean on the same runner and fails unless the two are byte-identical. It also fails on a `.dirty` version.
 - A CI digest is **not** expected to match the digests recorded on the development Mac: a pull request builds GitHub's merge commit, so the version string differs, and toolchain packages for other hosts embed their own paths [S: the maintainer's cardputer-lab `research/meshcore-builds/README.md`]. CI therefore checks rebuild stability on Linux, not equality with the Mac.
 
-Why not a required check, and not more:
+Why the build itself is not a required check, and not more:
 
-- It depends on the PlatformIO registry, PyPI and GitHub being reachable; an outage there says nothing about the change, and should not block a merge.
-- A path-filtered workflow can't be a required check (see [Check names](#check-names)).
+- *(Written when no firmware check was required. Since 2026-12-12 `firmware gate` is required, and it fails when a needed build fails, so the outage below now blocks the merge of a firmware-affecting pull request until the workflow is re-run. Documentation and content changes still skip the build.)* It depends on the PlatformIO registry, PyPI and GitHub being reachable; an outage there says nothing about the change, and should not block a merge.
+- A path-filtered workflow can't be a required check (see [Check names](#check-names)): hence the always-reporting `firmware gate`.
 - No macOS firmware build: the digests already differ by host, macOS runners are slower to start, and the development Mac builds the firmware anyway.
 - No artifacts: a downloadable `firmware.bin` from CI would look like a release. Writing firmware to a device stays an owner action ([hardware validation plan](hardware-validation-plan.md)).
 
