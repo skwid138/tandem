@@ -51,6 +51,8 @@ that into a gate:
            as verify and require. Reads nothing but the folders' names and
            links; the folders need not exist yet. It doesn't run git, so a
            checkout git won't open (another owner's, say) still counts.
+           Absolute paths only (a usage error otherwise), and no options:
+           an argument that looks like one is a usage error too.
 
 What the checks protect against: mistakes and failures. A read or a
 verification that failed, the wrong device, a missing, truncated, modified or
@@ -396,7 +398,9 @@ def main(argv=None):
     r.add_argument("--target", required=True, help="target record written by device_gate.py identify")
     r.add_argument("--image", required=True, help="the full flash read (8 MiB)")
     r.add_argument("--record", required=True, help="backup record written by verify")
-    o = sub.add_parser("outside", help="refuse unless every path is outside any git work tree (before writing there)")
+    # No -h here: argparse would print help and exit 0 for a path starting with -h, checking nothing.
+    o = sub.add_parser("outside", add_help=False,
+                       help="refuse unless every path is outside any git work tree (before writing there)")
     o.add_argument("paths", nargs="+", metavar="PATH", help="a folder evidence will be written to")
     args = parser.parse_args(argv)
 
@@ -414,6 +418,10 @@ def main(argv=None):
                 deny |= device_gate.load_mac_list(path)
             result = cmd_verify(args, deny)
         elif args.command == "outside":
+            # A relative path would be judged from wherever the shell happens to be.
+            for path in args.paths:
+                if not os.path.isabs(path):
+                    raise UsageError(f"outside takes absolute paths only, not {path!r}")
             result = cmd_outside(args)
         else:
             result = cmd_require(args)

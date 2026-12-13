@@ -713,6 +713,19 @@ class RequireTest(BackupTest):
         self.assert_located(bk / "target.json", bk / "factory-flash.bin", bk / "factory-backup.json",
                             target=bk / "target.json", image=bk / "factory-flash.bin", record=bk / "factory-backup.json")
 
+    def test_a_folder_that_cant_be_searched_is_refused_the_same_way_on_every_python(self):
+        # Before Python 3.13, Path.exists raised on EACCES (exit 4); os.path.exists answers False, and the
+        # unreadable record is then refused (exit 1). Meaningful on /usr/bin/python3 (3.9) and CI's Python.
+        locked = self.dir / "locked"
+        locked.mkdir()
+        locked.chmod(0)
+        try:
+            code, result, err = self.require(record=locked / "factory-backup.json")
+        finally:
+            locked.chmod(0o700)
+        self.assertEqual(code, 1, err)
+        self.assertTrue(any("no readable backup record" in r for r in result["refusals"]), result)
+
     def test_the_location_is_checked_before_the_contents(self):
         record = self.checkout() / "factory-backup.json"
         record.write_text("not json")
@@ -826,6 +839,37 @@ class OutsideTest(unittest.TestCase):
     def test_only_the_paths_inside_are_named(self):
         code, result, err = self.outside(self.out, self.tree / "spare", self.out / "copies")
         self.assert_refused(code, result, err, self.tree / "spare")
+
+    def test_a_checkout_itself_and_a_link_to_it_are_refused(self):
+        (self.out / "to-checkout").symlink_to(self.tree, target_is_directory=True)
+        for path in (self.tree, self.out / "to-checkout"):
+            with self.subTest(path=path):
+                code, result, err = self.outside(path)
+                self.assert_refused(code, result, err, path)
+
+    def test_dotdot_is_taken_where_the_links_lead(self):
+        # `hop` leads into the checkout, so hop/../.. passes through it: refused, though abspath would
+        # collapse the path to one outside. And `side` leads elsewhere, so side/../checkout is not the checkout
+        # beside it: allowed, though abspath would make it the checkout.
+        (self.dir / "ext").mkdir()
+        (self.tree / "sub").mkdir()
+        (self.dir / "ext" / "hop").symlink_to(self.tree / "sub", target_is_directory=True)
+        through = self.dir / "ext" / "hop" / ".." / ".." / "Backups"
+        code, result, err = self.outside(through)
+        self.assert_refused(code, result, err, through)
+        (self.dir / "elsewhere" / "y").mkdir(parents=True)
+        (self.dir / "side").symlink_to(self.dir / "elsewhere" / "y", target_is_directory=True)
+        code, result, err = self.outside(self.dir / "side" / ".." / "checkout" / "evidence")
+        self.assertEqual(code, 0, err)
+
+    def test_relative_and_option_like_paths_are_usage_errors(self):
+        # Only absolute paths: a relative one would be judged from wherever the shell happens to be, and
+        # argparse would take one that starts with -h as a request for help (exit 0, nothing checked).
+        for path in ("", "evidence", "-h/x", "-hfoo", "--help"):
+            with self.subTest(path=path):
+                code, result, _ = self.outside(path)
+                self.assertEqual(code, 2)
+                self.assertIsNone(result)
 
     def test_a_dangling_git_link_is_not_a_work_tree(self):
         # As git sees it ("not a git repository"): nothing there that git worktree remove or git clean acts on.
