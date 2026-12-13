@@ -9,7 +9,7 @@ Status: firmware built and checked automatically (see [docs/research/embedded-pl
 ## Which device
 
 - **Do not use the lab's existing Cardputer ADV for game testing** while it holds the MeshCore identity, unless the lab's backup procedure has been followed first: a verified full-flash backup and identity check as described in cardputer-lab's [`docs/guides/meshcore-identity-backup.md`](https://github.com/skwid138/cardputer-lab/blob/main/docs/guides/meshcore-identity-backup.md) (L1 full flash image, L2 verification), stored where the lab keeps private backups. A lost identity cannot be recreated.
-- **Preferred:** a second, disposable Cardputer ADV for stages 1–5 (standalone). The game firmware is built to write nothing to the flash, but installing any firmware is itself a flash write. Session 1 uses a new, unprovisioned ADV (no identity, no personal data). For that device only, the owner waived a factory flash backup ([runbook](hardware-session-1.md#the-target-and-its-exception)).
+- **Preferred:** a second, disposable Cardputer ADV for stages 1–5 (standalone). The game firmware is built to write nothing to the flash, but installing any firmware is itself a flash write. Session 1 uses a new, unprovisioned ADV (no identity, no personal data). Before its first flash write, a verified full 8 MiB factory backup is a prerequisite (owner decision, 2026-12-12; it superseded the earlier waiver for this device), and every write checks it ([runbook](hardware-session-1.md#the-target-and-its-exception)).
 - **Under Launcher** (stage 7) the install is done by Launcher on the lab's device, following the lab's own slot plan and gates. This repository supplies the image, its SHA-256 and its check report; deploying it is cardputer-lab's work.
 
 ## Preconditions (every stage)
@@ -17,7 +17,7 @@ Status: firmware built and checked automatically (see [docs/research/embedded-pl
 1. A build at a recorded commit, from a clean tree (version without `.dirty`), whose `image-check.json` lists no failures. Record the commit, the environment and `firmware.bin`'s SHA-256.
 2. A test microSD card, FAT32, holding no personal data. Copy `content/example/` to `/tandem/adventures/example/` on it. (exFAT cards will not mount; that is expected.)
 3. The Cap LoRa-1262: stages 1–5 **without** the Cap. For stage 6 with the Cap fitted, follow the lab's rules: **antenna attached before power-on**, no hot-swapping the Cap. The game never uses the radio; the antenna rule protects the hardware anyway.
-4. The device's side switch off before connecting or disconnecting anything.
+4. **Power fully off before connecting or disconnecting anything, a card included:** USB unplugged and the side switch off (owner decision, 2026-12-11). With USB power the side switch alone doesn't switch the device off. No powered card insertion or removal unless a stage is approved as a powered-card experiment.
 5. Evidence to keep: the serial log (if the owner opens one), photos of the screen with only the example content visible, timings, and any failure messages. No personal material.
 
 ## How the firmware would be written (owner only, with approval)
@@ -37,7 +37,7 @@ The image header says DIO (PlatformIO writes `dio` for a `qio` board), and the p
 
 ## Stages
 
-Each stage lists what to do, what should happen, what counts as a failure, and how to recover.
+Each stage lists what to do, what should happen, what counts as a failure, and how to recover. **"Switch off" and "switch on" below mean power fully off and on** (precondition 4): with USB power, as in session 1, that is unplugging and connecting USB with the side switch off.
 
 ### Stage 0: legends (no power needed)
 
@@ -54,7 +54,7 @@ Each stage lists what to do, what should happen, what counts as a failure, and h
 
 ### Stage 2: SD, content load and frame (`cardputer-diag`, SD card in)
 
-- **Do:** insert the card (with only `content/example/` copied to `/tandem/adventures/example/`; no `saves` folder), press Enter (retries the mount).
+- **Do:** switch off, insert the card (with only `content/example/` copied to `/tandem/adventures/example/`; no `saves` folder), switch on. (Inserting it while the device runs and pressing Enter, which retries the mount, is a powered insertion: a separately approved experiment.)
 - **Expect:** a test pattern: dark blue with a 1-pixel white border exactly on all four screen edges. Serial:
   - `SD self-test 6/6 ok` with write and read times (files under `/tandem/saves/_diag/`, which the firmware creates);
   - a `library ...` line: the library scan's time, heap kept and heap peak, then `screen library`;

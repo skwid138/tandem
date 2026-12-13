@@ -16,7 +16,7 @@ Labels: **[V]** verified against a cited primary source (or measured here) · **
   - **History:** the owner waived a factory backup for this unprovisioned device (2026-12-10), then chose to take one anyway (2026-12-11), and finally made it a prerequisite (2026-12-12). The waiver never applied to a provisioned device, such as the lab's, whose backups follow cardputer-lab's procedure.
   - **What counts as the backup:** `factory-flash.bin`, exactly 8,388,608 bytes, and `factory-backup.json`, the record [`factory_backup.py verify`](../firmware/cardputer/scripts/factory_backup.py) creates only after esptool's `verify-flash` matched the image against the device the wrong-device gate confirmed as the target. The record binds the target record (its MAC and exact bytes) to the image (its length and SHA-256). Before every write, `factory_backup.py require` (the `backup_ok` step) checks that the record, the target record and the image still agree. Incomplete, failed, malformed, stale or mismatched evidence stops the write.
   - **What it holds:** the flash only. Not the eFuses (base MAC, chip and flash configuration, security settings, calibration), which live in the chip; not the flash chip's status register (the Quad Enable bit); not the SD card.
-  - **It stays private** (`private/`, never committed, never attached or uploaded) and is never written to another device. Writing it back onto this device would be an **exact original-device restoration**: a separate operation that session 1 does not authorize and this runbook doesn't describe. Going back to M5Stack's **public factory demo** is a different thing: the [recovery path](#recovery-path).
+  - **It stays private,** in the session's evidence folder outside any Git checkout (see [Evidence](#how-to-run-the-command-blocks)), never committed, attached or uploaded, and is never written to another device. Writing it back onto this device would be an **exact original-device restoration**: a separate operation that session 1 does not authorize and this runbook doesn't describe. Going back to M5Stack's **public factory demo** is a different thing: the [recovery path](#recovery-path).
 - **Never restore another device's identity or device-specific flash data onto this device.** This session writes only images built from this repository or M5Stack's published factory images, never a flash image read from a device, this one included.
 - **Power: the side switch stays off for the whole session, and USB powers the device.** That is how download mode is entered, so the chip runs on USB alone [V M5Stack docs].
   - **Owner-observed, 2026-12-11:** the owner's existing ADV runs normally this way, including lab MeshCore with the LoRa Cap fitted and two-way messages with the T114. That is evidence for that device and configuration only, not for this device or this firmware.
@@ -46,9 +46,22 @@ Labels: **[V]** verified against a cited primary source (or measured here) · **
 
 **Recover a device that won't boot, crash-loops or has no port:**
 
-1. Quit any serial monitor (Ctrl+C in its window). Switch off, unplug USB. Take out the SD card (removes the content as a cause).
+1. Quit any serial monitor (Ctrl+C in its window). Switch off, unplug USB. Take out the SD card (removes the content as a cause). List the ports, into a recovery folder of its own so stage 1's lists stay as they were:
+
+   ```sh
+   R="$EV/recovery-$(date -u +%Y%m%dT%H%M%SZ)"
+   mkdir "$R" && ls /dev | grep cu.usbmodem > "$R/ports-before.txt"
+   cat "$R/ports-before.txt"
+   ```
+
 2. Hold G0, connect USB-C (a data cable, directly, no hub), release G0. The screen stays dark.
-3. Find the port (stage 1, steps 1 and 3), and check that nothing holds it ([before download mode](#before-every-download-mode-step)). No new port: try another cable or Mac port, and repeat.
+3. Find the new port, and set `PORT` to it (replace `XXXX`); then check that nothing holds it ([before download mode](#before-every-download-mode-step)). No new port: try another cable or Mac port, and repeat.
+
+   ```sh
+   ls /dev | grep cu.usbmodem > "$R/ports-after.txt"
+   diff "$R/ports-before.txt" "$R/ports-after.txt"
+   PORT=/dev/cu.usbmodemXXXX
+   ```
 4. Run the gate's `check` (stage 3) to confirm it's this device, then write a known-good image with its own approval: this session's game image (`tandem-game-merged.bin`, stage 3's block), or M5Stack's public factory demo (below). Both blocks check the factory backup first (`backup_ok`), as every write does. Never write `factory-flash.bin`: that is the exact-device restoration session 1 doesn't authorize.
 5. If the gate refuses or esptool can't connect, stop and report. Don't improvise writes.
 
@@ -78,7 +91,7 @@ To put `ADV-V0.3` back (**Approval:** a flash write; the download itself writes 
 2. Quit the monitor, enter download mode ([before download mode](#before-every-download-mode-step)), then write it behind the gate and the backup check, checking the digest again:
 
    ```sh
-   W="$EV/write-factory-$(date -u +%Y%m%dT%H%M%SZ).log"
+   W="$(mktemp "$EV/write-factory-$(date -u +%Y%m%dT%H%M%SZ)-XXXX")"
    python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-write-factory.json" && backup_ok && (cd "$EV/factory" && echo '7bb1532427c875445b16186b6139afa371f67ddbdc83ae5bfe4a9089c7883b74  K132-Adv-Cardputer-Adv-UserDemo-V0.3_0x0.bin' | shasum -a 256 -c) && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$EV/factory/K132-Adv-Cardputer-Adv-UserDemo-V0.3_0x0.bin" > "$W" 2>&1
    echo "exit $?"
    tail -n 4 "$W"
@@ -88,7 +101,7 @@ To put `ADV-V0.3` back (**Approval:** a flash write; the download itself writes 
 
 ## Factory-only data: what a full write makes irrecoverable
 
-The merged image covers 0x0 up to the end of the game app (about 0x0BD000). `esptool merge-bin` fills every gap with 0xFF [V esptool v5.4.0 `cmds.py` `merge_bin`], so writing it at 0x0 replaces everything in that range. Flash beyond it is left as it was.
+The merged image covers 0x0 up to the end of the game app (about 0x0C1000; 0x0C0C20 at `e3cae1a`). `esptool merge-bin` fills every gap with 0xFF [V esptool v5.4.0 `cmds.py` `merge_bin`], so writing it at 0x0 replaces everything in that range. Flash beyond it is left as it was.
 
 | Data | Where | After the write | Matters? |
 |---|---|---|---|
@@ -119,23 +132,23 @@ The owner's lab Cardputer, which holds a real MeshCore identity, may be on the s
 
    The record is never overwritten. What `identify` can't establish: that a device with the factory layout is new (any unit still running the factory demo has it), or anything about the flash beyond the table.
 5. **`check` before every write,** chained with `&&`: the same reads, and the MAC must equal the recorded target's. A refusal or an esptool failure stops the chain, so nothing is written.
-6. **`backup_ok` before every write** (since 2026-12-12), in the same chain: [`factory_backup.py require`](../firmware/cardputer/scripts/factory_backup.py) reads only files. It refuses unless stage 1's backup record exists and is complete, names the target in `target.json` (its MAC and the record file's exact bytes), says `verify-flash` matched, and `factory-flash.bin` still has the recorded 8,388,608 bytes, SHA-256 and partition-table sector. It ties every write to a verified backup of this device; it says nothing about the device on the port, which is `check`'s job.
+6. **`backup_ok` before every write** (since 2026-12-12), in the same chain: [`factory_backup.py require`](../firmware/cardputer/scripts/factory_backup.py) reads only files. It refuses unless stage 1's backup record exists and is complete, names the target in `target.json` (its MAC and the record file's exact bytes), says `verify-flash` matched on that same device, and `factory-flash.bin` still has the recorded 8,388,608 bytes, SHA-256 and partition-table sector, outside any Git work tree. The partition-table comparison is not what binds the backup to the device (every new ADV has the same factory table): the MAC, `verify-flash` against that device, and the digests are. It ties every write to a verified backup of this device; it says nothing about the device on the port, which is `check`'s job.
 
 **Why not the lab's gates:** cardputer-lab's `rgate`, `fgate`, `pgate` and `egate` bind each write to a verified backup image and a recovery session of a provisioned device (`tools/recovery/recovery.sh`, `docs/guides/meshcore-identity-backup.md`). A new device has no lab recovery session to bind to. The part that applies is mirrored here without depending on the lab: `macrec` (exactly one MAC), `security_ok`, and the `gate && write` pattern. Additions: the partition-table test and `--before no-reset`. (Until 2026-12-12 this said "a new device with no backup has nothing to bind"; since then each write is bound to this device's own verified factory backup, layer 6, with Tandem's own small check rather than the lab's recovery tooling.)
 
-**Limits:** checks run at fixed points. Each esptool call is its own connection, so a device swapped between `check` and the write is not excluded; physical separation covers that. The gate is tested against a fake esptool that prints esptool v5.4.0's output, and its table checks against the published factory table sector and synthetic tables (67 tests; mutation checks: review 3, 24 of 25 mutants killed, the other equivalent; review 4's table checks, see [docs/research/embedded-platform.md](research/embedded-platform.md#verification-performed)) [V], not against hardware [HW]. The backup check (`factory_backup.py`) is tested the same way, against a fake esptool and a synthetic 8 MiB flash, with the target record made by the real `identify` (41 tests: missing, truncated, resized, symlinked, modified and replaced images; a failed or silent `verify-flash`; an image changed during it; a wrong or deny-listed device; missing, malformed, incomplete, failed, forged and other-target records; a replaced target record). Its mutation check (2026-12-12) killed 23 of 24 mutants; the other is equivalent (a record whose MAC is malformed can never equal the target's validated MAC, so the MAC comparison refuses it anyway) [V]. Whether esptool v5.4.0 on a real device prints exactly what the fake prints is [HW].
+**Limits:** checks run at fixed points. Each esptool call is its own connection, so a device swapped between `check` and the write is not excluded; physical separation covers that. The gate is tested against a fake esptool that prints esptool v5.4.0's output, and its table checks against the published factory table sector and synthetic tables (67 tests; mutation checks: review 3, 24 of 25 mutants killed, the other equivalent; review 4's table checks, see [docs/research/embedded-platform.md](research/embedded-platform.md#verification-performed)) [V], not against hardware [HW]. The backup check (`factory_backup.py`) is tested the same way, against a fake esptool and a synthetic 8 MiB flash, with the target record made by the real `identify` (53 tests: missing, truncated, resized, symlinked, modified and replaced images; a failed or silent `verify-flash`; an image changed during it; a wrong or deny-listed device; a port that doesn't exist; another esptool version; evidence inside a Git work tree; an unwritable folder; missing, malformed, incomplete, failed, forged, hand-made and other-target records, and records of another version or verified on another device; a replaced target record). Its mutation check (2026-12-12, after the independent review) killed 35 of 36 mutants; the other is equivalent (a record whose MAC is malformed can never equal the target's validated MAC, so the MAC comparison refuses it anyway). The reviewer's own 32 probe mutants found three untested predicates, now tested; the rest were equivalent [V] ([review record](reviews/2026-12-12-hardware-readiness.md)). Whether esptool v5.4.0 on a real device prints exactly what the fake prints is [HW].
 
 ## How to run the command blocks
 
 - Use Terminal with zsh (or bash). **Blocks contain no comments.** Interactive zsh doesn't treat `#` as a comment by default, so a pasted comment becomes arguments. Every explanation is in the text around the blocks.
 - Paste one block, then compare its output with **Expect** before going on.
-- Placeholders are UPPERCASE: `/ABSOLUTE/PATH/TO/TANDEM`, `/dev/cu.usbmodemXXXX`, `/Volumes/TANDEM`, `/dev/diskN`. Replace them before pressing Enter.
+- Placeholders are UPPERCASE: `/ABSOLUTE/PATH/TO/TANDEM`, `/ABSOLUTE/PATH/TO/TOOLS`, `/ABSOLUTE/PATH/TO/PRIVATE/EVIDENCE`, `/ABSOLUTE/PATH/TO/LAB/BACKUP/mac.txt`, `/dev/cu.usbmodemXXXX`, `/Volumes/TANDEM`, `/dev/diskN`. Replace them before pressing Enter.
 - Every command that talks to the device names its port as `"${PORT:?set PORT first}"`: if `PORT` isn't set in this window, the shell stops the whole line before anything runs.
-- Output paths are absolute (`$EV/...`). Each flash write logs to a new file named with the time (`W=...`), so a chain that stopped before the write has no log of its own: `tail` then says it can't open the file, and never shows an earlier attempt's `Hash of data verified.`
+- Output paths are absolute (`$EV/...`). Each flash write logs to a new, empty file that `mktemp` creates with the time and a unique suffix in its name (`W=...`), so a chain that stopped before the write leaves its log empty: `tail` then prints nothing, and never an earlier attempt's `Hash of data verified.` (A name from the time alone isn't enough: two attempts in the same second would share it, as the dry run showed.)
 - **Before every download-mode step** (stages 1, 3, 10, 11, and the recovery path): see [below](#before-every-download-mode-step). GNU coreutils first on `PATH` don't matter here: copies use `/bin/cp`; `shasum`, `diskutil` and `dot_clean` are macOS tools.
-- **Evidence** goes to `private/hardware-session-1/<UTC time>/` in your clone: logs, JSON records, images, photos. `private/` and `*.log` are git-ignored. Never put a MAC, serial number or port name into an issue, PR or tracked file. Photos show only the example adventure.
+- **Evidence** goes to `$EVROOT/hardware-session-1/<UTC time>/`: logs, JSON records, images, photos, and the factory backup. `EVROOT` is a private folder **outside any Git checkout or worktree**, chosen by the owner. Not `private/` in a clone: removing a worktree (`git worktree remove`, which needs no `--force` when only ignored files are in it) or `git clean -x` deletes ignored files without asking, and ignoring a folder doesn't back it up. `factory_backup.py` refuses a backup inside a Git work tree. After stage 1, copying the evidence folder to a second private place is recommended. Never put a MAC, serial number or port name into an issue, PR or tracked file. Photos show only the example adventure.
 - **Approvals:** each stage marked **Approval** is a separate go/no-go by the owner. An approval covers one stage only: never its retry, a rollback, or the next stage.
-- **Dry run (2026-12-10, no device):** every block was pasted, in order, into an interactive `zsh -f` in a fresh clone at another path. A fake device stood behind the esptool commands, `diskutil` was a stub, and a scratch folder stood in for the card. The monitor block was replaced by a synthetic log. The build, digests, merged images, gate, writes and summary ran as written. That checks the commands' syntax and paths, not the device's behaviour [HW]. The blocks changed after review 3 were dry-run again the same way. After review 4, all 34 blocks parse in zsh and bash (`zsh -n`, `bash -n`); stage 4's copy-and-manifest block, stage 8's comparison and stage 9's summary ran in a `zsh -f` against a scratch card folder and synthetic logs, with only a stub `diskutil` on `PATH`. Since the follow-up review, `card_manifest.py` accepts only a mounted volume, so on a scratch folder it now refuses, as intended; stage 4's block was pasted into an interactive `zsh -f` with `CARD` unset, and every line naming the card stopped without writing. The other new stage 4 blocks run `diskutil list` and `card_check.py`, which were not run against any disk this round: `card_check.py` is tested against a fake `diskutil` only, and its key names for a card reader are [?][HW]. **2026-12-12 (factory backup round):** all 39 blocks parse in zsh and bash. In an interactive `zsh -f`, from a scratch clone of the branch, with `TOOLS` pointing at a stand-in folder (the real esptool for `version` and `merge-bin`, a fake device for everything else, a stub `pio` that copied a real build of `e3cae1a`), the blocks were run as written from session setup through stage 3: setup, evidence folder, deny list, identify, the backup and `backup_ok`, stage 2 and the stage 3 write. Then the negative paths: the backup block run again stops before any device contact; a modified backup image and a missing record each stop the stage 3 chain before `write-flash`, and the timestamped log shows no earlier success; a `verify-flash` mismatch leaves no record and every write refuses; the retry block moves a failed attempt's files, and refuses once a verified record exists (that guard was added because this dry run moved a verified image); a failed read exits 2 with no image. That checks the commands, paths and exit handling, not esptool's real output or the device [HW].
+- **Dry run (2026-12-10, no device):** every block was pasted, in order, into an interactive `zsh -f` in a fresh clone at another path. A fake device stood behind the esptool commands, `diskutil` was a stub, and a scratch folder stood in for the card. The monitor block was replaced by a synthetic log. The build, digests, merged images, gate, writes and summary ran as written. That checks the commands' syntax and paths, not the device's behaviour [HW]. The blocks changed after review 3 were dry-run again the same way. After review 4, all 34 blocks parse in zsh and bash (`zsh -n`, `bash -n`); stage 4's copy-and-manifest block, stage 8's comparison and stage 9's summary ran in a `zsh -f` against a scratch card folder and synthetic logs, with only a stub `diskutil` on `PATH`. Since the follow-up review, `card_manifest.py` accepts only a mounted volume, so on a scratch folder it now refuses, as intended; stage 4's block was pasted into an interactive `zsh -f` with `CARD` unset, and every line naming the card stopped without writing. The other new stage 4 blocks run `diskutil list` and `card_check.py`, which were not run against any disk this round: `card_check.py` is tested against a fake `diskutil` only, and its key names for a card reader are [?][HW]. **2026-12-12 (factory backup round):** all 39 blocks parse in zsh and bash. In an interactive `zsh -f`, from a scratch clone of the branch, with `TOOLS` pointing at a stand-in folder (the real esptool for `version` and `merge-bin`, a fake device for everything else, a stub `pio` that copied a real build of `e3cae1a`), the blocks were run as written from session setup through stage 3: setup, evidence folder, deny list, identify, the backup and `backup_ok`, stage 2 and the stage 3 write. Then the negative paths: the backup block run again stops before any device contact; a modified backup image and a missing record each stop the stage 3 chain before `write-flash`, and the timestamped log shows no earlier success; a `verify-flash` mismatch leaves no record and every write refuses; the retry block moves a failed attempt's files, and refuses once a verified record exists (that guard was added because this dry run moved a verified image); a failed read exits 2 with no image. That checks the commands, paths and exit handling, not esptool's real output or the device [HW]. **After the independent review (2026-12-12):** all 42 blocks parse in zsh and bash, and the dry run was repeated with the new blocks: an `EVROOT` inside a checkout stops with no session folder; stage 2's build and failed-build blocks refuse after a success; the recovery port blocks write to their own folder; and, after the switch to `mktemp` log names, a refused write in the same second as a successful one shows an empty log, not the earlier `Hash of data verified.` (with time-only names it showed the earlier one).
 
 ### Before every download-mode step
 
@@ -162,12 +175,13 @@ cd /ABSOLUTE/PATH/TO/TANDEM
 REPO="$(git rev-parse --show-toplevel)"
 FW="$REPO/firmware/cardputer"
 TOOLS=/ABSOLUTE/PATH/TO/TOOLS
+EVROOT=/ABSOLUTE/PATH/TO/PRIVATE/EVIDENCE
 ESPTOOL="$TOOLS/platformio/packages/tool-esptool/esptool"
 PIO="$TOOLS/pio-venv/bin/pio"
 GATE="$FW/scripts/device_gate.py"
 BACKUP="$FW/scripts/factory_backup.py"
 card_ok() { python3 -I "$FW/scripts/card_check.py" volume --card "${CARD:?set CARD first}" --target "$EV/${CARD_TARGET:-card-target.json}" --manifest "$EV/${CARD_MANIFEST:-card-manifest-before.json}" > "$EV/card-volume-$(date -u +%Y%m%dT%H%M%SZ).json"; }
-backup_ok() { python3 -I "$BACKUP" require --target "$EV/target.json" --image "$EV/factory-flash.bin" --record "$EV/factory-backup.json" > "$EV/backup-require-$(date -u +%Y%m%dT%H%M%SZ).json"; }
+backup_ok() { python3 -I "$BACKUP" require --target "$EV/target.json" --image "${BK:-$EV}/factory-flash.bin" --record "${BK:-$EV}/factory-backup.json" > "$EV/backup-require-$(date -u +%Y%m%dT%H%M%SZ).json"; }
 export PLATFORMIO_CORE_DIR="$TOOLS/platformio"
 export PLATFORMIO_SETTING_ENABLE_TELEMETRY=no
 "$ESPTOOL" version
@@ -179,26 +193,26 @@ git -C "$REPO" log -1 --format='%H %cs %s'
 - **Expect:** `esptool v5.4.0` and `5.4.0`; `PlatformIO Core, version 6.2.0`; no output from `git status` (a clean tree); the commit you mean to test.
 - **Stop if** the tree isn't clean: the build would be `.dirty` and its digest tied to no commit. **Stop if** either tool is missing or another version: `TOOLS` is wrong, or the README's setup hasn't run.
 - The gate and the backup check run the esptool in `$PLATFORMIO_CORE_DIR`, the same one as `$ESPTOOL`.
-- **`backup_ok`** starts every flash-write chain (stages 3 and 10, and the recovery path). It reads only files: the factory backup record, `target.json` and `factory-flash.bin` from stage 1. Nothing is written unless they agree ([layer 6](#wrong-device-protection)). It logs its verdict to `$EV/backup-require-<time>.json`.
+- **`backup_ok`** starts every flash-write chain (stages 3 and 10, and the recovery path). It reads only files: `$EV/target.json`, and stage 1's `factory-flash.bin` and `factory-backup.json` in `BK`, which is `$EV` unless set. Nothing is written unless they agree ([layer 6](#wrong-device-protection)). It logs its verdict to `$EV/backup-require-<time>.json`. **A later session** works in a new evidence folder: it copies session 1's `target.json` into it byte for byte (`/bin/cp`) and sets `BK` to session 1's evidence folder, so the one backup is checked where it is. Never copy, move or edit the backup itself.
 - **`card_ok`** is for the later stages that change the card on the Mac. Each of their write blocks starts with it, so nothing is written unless `CARD` meets all of these (`card_check.py volume`, read-only):
   - it is a FAT volume, on the only external disk;
   - that disk has the reader-and-card device properties recorded in stage 4 (the media name, size, bus and the like). Another card of the same size in the same reader passes this;
   - it still holds stage 4's sentinel. That is what ties it to this card's contents; a clone of the card would pass too.
 - **If stage 4 was started again under new record names,** set them before `card_ok`, for example `CARD_TARGET=card-target-2.json` and `CARD_MANIFEST=card-manifest-before-2.json`.
 
-The first window creates the evidence folder, once:
+The first window creates the evidence folder, once. If `EVROOT` is inside a Git work tree it stops before the session's folder exists (an empty `hardware-session-1` folder may be left there):
 
 ```sh
-mkdir -p "$REPO/private/hardware-session-1"
-EV="$REPO/private/hardware-session-1/$(date -u +%Y%m%dT%H%M%SZ)"
-mkdir -m 700 "$EV"
-echo "$EV"
+mkdir -p "$EVROOT/hardware-session-1" && ! git -C "$EVROOT/hardware-session-1" rev-parse --is-inside-work-tree > /dev/null 2>&1 && EV="$EVROOT/hardware-session-1/$(date -u +%Y%m%dT%H%M%SZ)" && mkdir -m 700 "$EV" && echo "$EV"
+echo "exit $?"
 ```
+
+**Expect:** the new folder's path and `exit 0`. `exit 1` with no path: `EVROOT` is inside a checkout; choose another.
 
 Every other window, or after a restart, picks up the newest folder. Check that the printed path is the session's:
 
 ```sh
-EV="$(ls -d "$REPO"/private/hardware-session-1/2* | tail -n 1)"
+EV="$(ls -d "$EVROOT"/hardware-session-1/2* | tail -n 1)"
 echo "$EV"
 ```
 
@@ -239,7 +253,7 @@ Nothing here touches a device or a disk.
 4. Remove the Cap LoRa-1262 from the new device if it is fitted (switch off first).
 5. Have a data-capable USB-C cable (no hub), a USB card reader, the microSD card for stage 4 (see [the card](#the-target-and-its-exception)), and a phone for photos.
 
-**Ready for stage 1** when: the setup printed esptool 5.4.0 and PlatformIO 6.2.0 and a clean tree; `echo "$EV"` names a new, empty folder under `private/hardware-session-1/`; the deny list holds the lab device's MAC (or the comment line, with the lab device unplugged); only the new device will be connected. Stage 1 needs the owner's approval: it opens the serial port.
+**Ready for stage 1** when: the setup printed esptool 5.4.0 and PlatformIO 6.2.0 and a clean tree; `echo "$EV"` names this session's new folder under `$EVROOT/hardware-session-1/`, outside any checkout, holding only `deny-macs.txt`; the deny list holds the lab device's MAC (or the comment line, with the lab device unplugged); only the new device will be connected. Stage 1 needs the owner's approval: it opens the serial port.
 
 ### Stage 1: identify the device (read-only) — **Approval:** opens the serial port
 
@@ -290,7 +304,7 @@ Nothing here touches a device or a disk.
    - it refuses to start if an earlier attempt left `factory-flash.bin` or `factory-backup.json` in `$EV` (an `exit 1` with no other output): a backup is never overwritten;
    - the wrong-device gate confirms the target recorded above;
    - esptool reads all 8 MiB into `factory-flash.bin` (about 30 s to a few minutes, no output on screen; esptool's goes to `read-factory.log`);
-   - [`factory_backup.py verify`](../firmware/cardputer/scripts/factory_backup.py) checks that the image is exactly 8,388,608 bytes and that its partition-table sector is the one `identify` read, confirms the device is still the target, runs esptool's `verify-flash` (the chip hashes its own flash and esptool compares the digest with the file's), checks that the image didn't change meanwhile, makes it read-only, and only then creates the record `factory-backup.json`.
+   - [`factory_backup.py verify`](../firmware/cardputer/scripts/factory_backup.py) checks that the image is exactly 8,388,608 bytes, that its partition-table sector is the one `identify` read, that the evidence folder is outside any Git work tree and that esptool is 5.4.0; it confirms the device is still the target, runs esptool's `verify-flash` (the chip hashes its own flash and esptool compares the digest with the file's), checks that the image didn't change meanwhile, makes it read-only, and only then creates the record `factory-backup.json`.
 
    No step after a failure runs, and only a complete success creates the record. The second block only reads files: it shows whether the evidence is complete, as every later write will check it.
 
@@ -307,10 +321,11 @@ Nothing here touches a device or a disk.
    - **Expect:** `device_gate: check: OK, ...`; then `factory_backup: verify: OK, 8388608 bytes, sha256 <64 hex digits>, target <MAC>` and `exit 0`; then `factory_backup: require: OK, ...` and `backup_ok exit 0`.
    - **Record** the image's SHA-256 (it is also `"sha256"` in `factory-backup.json`) in the private session notes only, not in an issue. Keep `target.json`, `factory-flash.bin` and `factory-backup.json` together, in `$EV`.
    - **Stop on** any other `exit`. Nothing was written to the device, and no backup record exists, so stage 3 can't start. What the exit means:
-     - `exit 1` alone: files from an earlier attempt are in `$EV` (see the retry below);
-     - `REFUSED:` lines from `device_gate` (wrong device, deny list) or from `factory_backup` (an image of the wrong length, another partition table, `verify-flash` didn't match, the image changed): read them and report;
+     - `exit 1` with no other output: either files from an earlier attempt are in `$EV` (`ls "$EV"`; see the retry below), or esptool's read hit a serial error, such as USB dropping mid-read (`tail -n 5 "$EV/read-factory.log"`; the read leaves no image then);
+     - `REFUSED:` lines from `device_gate` (wrong device, deny list) or from `factory_backup` (an image of the wrong length, another partition table, inside a Git work tree, an esptool other than 5.4.0, `verify-flash` didn't match, the image changed): read them and report;
      - `exit 2` with no `REFUSED:` line: the read failed (`tail -n 5 "$EV/read-factory.log"` says why), or a script printed a usage error above it;
      - `exit 3`: esptool isn't where `PLATFORMIO_CORE_DIR` says (`TOOLS`);
+     - `exit 4`: a file in `$EV` couldn't be read or written; no record was made;
      - `exit 5`: no device in download mode on that port.
    - **Retry:** a new read is a new approval. First move the failed attempt's files into their own folder, keeping them as evidence, then run the block again:
 
@@ -330,13 +345,12 @@ The device can stay connected in download mode through stage 2.
 ### Stage 2: build and record digests (host only)
 
 ```sh
-rm -rf "$FW/.pio/build"
-"$PIO" run -d "$FW" -e cardputer -e cardputer-diag > "$EV/build.log" 2>&1
+[ ! -e "$EV/build.log" ] && rm -rf "$FW/.pio/build" && "$PIO" run -d "$FW" -e cardputer -e cardputer-diag > "$EV/build.log" 2>&1
 echo "exit $?"
-grep -E 'firmware version|Image check' "$EV/build.log"
+grep -E 'firmware version|engine_guard: tandem-engine compiled|Image check' "$EV/build.log"
 ```
 
-- **Expect:** `exit 0`; twice `tandem firmware version: 0.1.0+g<commit>` with **no** `.dirty`; twice `Image check: ... sha256 ...`; no `Image check FAILED`. A few minutes with a warm cache.
+- **Expect:** `exit 0`; twice `tandem firmware version: 0.1.0+g<commit>` with **no** `.dirty`; twice `engine_guard: tandem-engine compiled from <this checkout>/engine`; twice `Image check: ... sha256 ...`; no `Image check FAILED`. A few minutes with a warm cache. (`exit 1`: a `build.log` from an earlier run is already there, and the lines shown are that run's, not a new build; see below.)
 - **Stop on** `.dirty`, a failed check, or a build error.
 
 Make both merged images from the build, with the image headers kept exactly as built. `keep` gives the same bytes PlatformIO's own upload writes. PlatformIO builds the bootloader from the framework's `bootloader_qio_80m.elf` with a DIO header, and its upload passes `--flash-mode dio --flash-freq 80m --flash-size 8MB`, which are the build's own header values [V `platform-espressif32` 8.0.0 `builder/main.py`, the framework's `platformio-build.py`, headers read from the build]. Passing `--flash-mode qio` instead, as the firmware README did before this session, would rewrite the bootloader's header.
@@ -360,9 +374,17 @@ cat "$EV/SHA256SUMS"
 grep -c '"failures": \[\]' "$EV/image-check-game.json" "$EV/image-check-diag.json"
 ```
 
-- **Expect:** each `merge-bin` ends `Wrote 0x... bytes ... ready to flash to offset 0x0` (about 0xBD000, 775 KB); `exit 0`; four lines in `SHA256SUMS`. `tandem-game-app.bin` and `tandem-diag-app.bin` have the SHA-256 values of the `Image check:` lines in `build.log`. Both image-check files report `1` (no failures).
-- **Stop on** any other `exit`: read the error above it. A file that is in `$EV` without a `SHA256SUMS` came from the failed run; start stage 2 again in a new evidence folder rather than mixing runs. (`exit 1` alone: a `SHA256SUMS` from an earlier run is already there.)
-- **Record:** the commit, the four digests, and that the tree was clean. Every commit has its own digests (the version string is in the image), and a Mac build differs from CI's Linux build. If the commit is one recorded in [embedded-platform.md, Sizes](research/embedded-platform.md#sizes), the app digests must equal the Mac digests recorded there (reproducible builds) [V for those commits on one Mac]. A digest recorded for another commit, a PR head for example, says nothing about this one.
+- **Expect:** each `merge-bin` ends `Wrote 0x... bytes ... ready to flash to offset 0x0` (about 0xC1000, 790 KB: 0xC0C20 and 0xC2710 at `e3cae1a`); `exit 0`; four lines in `SHA256SUMS`. `tandem-game-app.bin` and `tandem-diag-app.bin` have the SHA-256 values of the `Image check:` lines in `build.log`. Both image-check files report `1` (no failures).
+- **Stop on** any other `exit`: read the error above it. (`exit 1` alone: a `SHA256SUMS` from an earlier run is already there.)
+- **Running stage 2 again** in the same evidence folder (after a failed build or artifact block; stage 1's records stay where they are): move the failed run's files into their own folder, then run both blocks again. It refuses once `SHA256SUMS` exists, because then stage 2 succeeded:
+
+  ```sh
+  F="$EV/failed-build-$(date -u +%Y%m%dT%H%M%SZ)"
+  [ ! -e "$EV/SHA256SUMS" ] && mkdir "$F" && for f in build.log tandem-game-merged.bin tandem-diag-merged.bin tandem-game-app.bin tandem-diag-app.bin image-check-game.json image-check-diag.json; do [ ! -e "$EV/$f" ] || /bin/mv "$EV/$f" "$F/"; done
+  echo "exit $?"
+  ls -l "$F"
+  ```
+- **Record:** the commit, the four digests, and that the tree was clean. Every commit has its own digests (the version string is in the image), and a Mac build differs from CI's Linux build. If the commit is one recorded in [embedded-platform.md, Sizes](research/embedded-platform.md#sizes), the app digests must equal the Mac digests recorded there (reproducible builds) [V for those commits on one Mac; for `e3cae1a`, two clean builds at two paths, 2026-12-12]. A digest recorded for another commit, a PR head for example, says nothing about this one.
 - The writes below use these copies in `$EV`, never the build folder, so a rebuild can't change what is written.
 
 ### Stage 3: write the game — **Approval:** a flash write
@@ -370,7 +392,7 @@ grep -c '"failures": \[\]' "$EV/image-check-game.json" "$EV/image-check-diag.jso
 The device must still be in download mode from stage 1. If it was unplugged since, enter download mode again (stage 1, step 2); `check` confirms it's the same device.
 
 ```sh
-W="$EV/write-game-$(date -u +%Y%m%dT%H%M%SZ).log"
+W="$(mktemp "$EV/write-game-$(date -u +%Y%m%dT%H%M%SZ)-XXXX")"
 python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-write-game.json" && backup_ok && (cd "$EV" && shasum -a 256 -c SHA256SUMS) && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$EV/tandem-game-merged.bin" > "$W" 2>&1
 echo "exit $?"
 tail -n 4 "$W"
@@ -382,12 +404,12 @@ tail -n 4 "$W"
 Record the status register right after the write (read-only, same approval):
 
 ```sh
-python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-after-write-game.json"
+grep -q 'Hash of data verified.' "$W" && python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-after-write-game.json"
 echo "exit $?"
 grep -E '"flash_status"|"quad_enable"' "$EV/check-after-write-game.json"
 ```
 
-**Expect:** `exit 0` and the same `flash_status` as in stage 1: esptool doesn't change QE [I].
+**Expect:** `exit 0` and the same `flash_status` as in stage 1: esptool doesn't change QE [I]. It runs only in the window of stage 3's write, after a verified write (`$W` is that write's log); otherwise it records nothing.
 
 Leave download mode: unplug USB.
 
@@ -455,9 +477,9 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
      dot_clean -m "${CARD:?set CARD first}/tandem" &&
      python3 -I -c 'import secrets; print(secrets.token_hex(16))' > "${CARD:?set CARD first}/tandem-sentinel.txt" &&
      diff -r "$REPO/content/example" "${CARD:?set CARD first}/tandem/adventures/example" && echo CONTENT-OK &&
-     python3 -I "$FW/scripts/card_manifest.py" create --card "${CARD:?set CARD first}" --out "$EV/card-manifest-before.json" > "$EV/card-manifest-create.json"
+     python3 -I "$FW/scripts/card_manifest.py" create --card "${CARD:?set CARD first}" --out "$EV/card-manifest-before.json" > "$EV/card-manifest-create.json" &&
+     find "${CARD:?set CARD first}/tandem" -print > "$EV/card-before.txt"
    echo "exit $?"
-   find "${CARD:?set CARD first}/tandem" -print > "$EV/card-before.txt"
    cat "$EV/card-before.txt"
    diskutil eject "${CARD:?set CARD first}"
    ```
@@ -553,7 +575,7 @@ The diagnostics build checks every key's mapping, the SD card with a write/read-
 1. The monitor is already quit (stage 9). Download mode and the `lsof` check ([before download mode](#before-every-download-mode-step)), then:
 
    ```sh
-   W="$EV/write-diag-$(date -u +%Y%m%dT%H%M%SZ).log"
+   W="$(mktemp "$EV/write-diag-$(date -u +%Y%m%dT%H%M%SZ)-XXXX")"
    python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-write-diag.json" && backup_ok && (cd "$EV" && shasum -a 256 -c SHA256SUMS) && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$EV/tandem-diag-merged.bin" > "$W" 2>&1
    echo "exit $?"
    tail -n 4 "$W"
@@ -573,7 +595,7 @@ The diagnostics build checks every key's mapping, the SD card with a write/read-
 4. To leave the device with the game (a new approval): quit the monitor, download mode and the `lsof` check ([before download mode](#before-every-download-mode-step)), then:
 
    ```sh
-   W="$EV/write-game-again-$(date -u +%Y%m%dT%H%M%SZ).log"
+   W="$(mktemp "$EV/write-game-again-$(date -u +%Y%m%dT%H%M%SZ)-XXXX")"
    python3 -I "$GATE" check --port "${PORT:?set PORT first}" --target "$EV/target.json" --deny-mac-file "$EV/deny-macs.txt" > "$EV/check-before-write-game-again.json" && backup_ok && (cd "$EV" && shasum -a 256 -c SHA256SUMS) && "$ESPTOOL" --chip esp32s3 --port "${PORT:?set PORT first}" --before no-reset --after no-reset write-flash --flash-mode keep --flash-freq keep --flash-size keep 0x0 "$EV/tandem-game-merged.bin" > "$W" 2>&1
    echo "exit $?"
    tail -n 4 "$W"
@@ -635,7 +657,7 @@ The ROM's own data area near the top of SRAM1 is handed back to the heap once th
 
 ## Later stages (not session 1)
 
-- **Later sessions on this device** copy this session's `target.json` into their own evidence folder and use `check` only. `identify` refuses this device from now on, because the game's layout has a SPIFFS partition. That is by design: `identify` is for first contact.
+- **Later sessions on this device** copy this session's `target.json` into their own evidence folder (`/bin/cp`, byte for byte), set `BK` to this session's evidence folder for `backup_ok`, and use `check` only. `identify` refuses this device from now on, because the game's layout has a SPIFFS partition. That is by design: `identify` is for first contact.
 
 - Keyboard soak, power (battery only, USB unplugged during play, low battery, a key held at start): [plan stages 3 and 5b](hardware-validation-plan.md#stages).
 - With the Cap fitted, antenna first (plan stage 6), and as a Launcher guest beside MeshCore (plan stage 7, cardputer-lab's procedure and gates).
@@ -759,7 +781,7 @@ Not one of session 1's stages: run it after session 1's baseline, in a later ses
 
 **Approval:** this stage writes the card on the Mac (it adds The Dark Lighthouse) and runs the device.
 
-In a new session's evidence folder, first copy session 1's `target.json`, `card-target.json` and `card-manifest-before.json` into it: `card_ok` reads the last two.
+In a new session's evidence folder, first copy session 1's `target.json`, `card-target.json` and `card-manifest-before.json` into it with `/bin/cp` (`card_ok` reads the last two; if stage 4 was redone under other names, copy those and set `CARD_TARGET` and `CARD_MANIFEST`), and set `BK` to session 1's evidence folder (no flash write is planned here, but the recovery path's writes check the backup).
 
 1. Card into the Mac. Add the second adventure and record the card:
 
