@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Targeted mutation check of factory_backup.py's evidence-location rule (not run by CI: it takes minutes).
 
-Each mutant is one or more exact text replacements in a scratch copy of this folder; the copy's
-test_factory_backup.py then runs, and the mutant is killed if a test fails. Mutants marked equivalent
+First the unmodified copy must pass, or nothing is reported (a failing suite would make every
+mutant look killed: say, a TMPDIR inside a checkout). Each mutant is then one or more exact text
+replacements in a scratch copy of this folder; the copy's test_factory_backup.py runs, and the
+mutant is killed if a test fails. Mutants marked equivalent
 change only a diagnostic or a case no caller can reach, with the reason given. Exit 0 when every other
 mutant is killed.
 
@@ -32,6 +34,10 @@ PREFIXES = "for i in range(1, len(parts) + 1):"
 FOLDERS = "for folder in (place, *place.parents):"
 RELATIVE = "os.path.join(os.getcwd(), path)"
 GIT = 'if os.path.exists(folder / ".git"):'
+LOOP_PARTS = "parts = Path(path if os.path.isabs(path) else os.path.join(os.getcwd(), path)).parts"
+# Path.exists and os.path.exists agree from Python 3.13; before, Path.exists raised on EACCES.
+PATH_EXISTS_WHY = ("Path.exists answers as os.path.exists from Python 3.13; run with /usr/bin/python3 (3.9) to kill it"
+                   if sys.version_info >= (3, 13) else None)
 
 # name: ([(old, new), ...], why it is equivalent or None)
 MUTANTS = {
@@ -43,6 +49,10 @@ MUTANTS = {
     "G6 the folder itself never searched": ([(FOLDERS, "for folder in place.parents:")], None),
     "G7 a .git file not recognised": ([(GIT, 'if os.path.isdir(folder / ".git"):')], None),
     "G8 a dangling .git link counted": ([(GIT, 'if os.path.lexists(folder / ".git"):')], None),
+    "G10 .. collapsed before the links": ([(LOOP_PARTS, "parts = Path(os.path.abspath(path)).parts")], None),
+    "G11 the last folder's own .git never checked": (
+        [(FOLDERS, "for folder in ((place, *place.parents) if i < len(parts) else place.parents):")], None),
+    "G12 Path.exists": ([(GIT, 'if (folder / ".git").exists():')], PATH_EXISTS_WHY),
     "G9 the verdict inverted": ([("        tree = git_work_tree(path)\n        if tree:",
                                   "        tree = git_work_tree(path)\n        if not tree:")], None),
     "V1 verify: target record not checked": ([(VERIFY_LIST, VERIFY_LIST.replace('("target record", args.target), ', ''))], None),
@@ -65,6 +75,9 @@ MUTANTS = {
                                "        result[\"refusals\"] = problems\n        return result\n    result.update(ok=True")],
         None),
     "O1 outside: always ok": ([('result["ok"] = not result["refusals"]', 'result["ok"] = True')], None),
+    "O3 outside: relative paths accepted": ([("if not os.path.isabs(path):", "if False:")], None),
+    "O4 outside: -h prints help": ([('add_parser("outside", add_help=False,', 'add_parser("outside", add_help=True,')],
+                                   None),
     "O2 outside: only the first path": ([('("folder", path) for path in args.paths)',
                                          '("folder", path) for path in args.paths[:1])')], None),
 }
@@ -90,6 +103,10 @@ def run(name, replacements, work):
 
 def main():
     with tempfile.TemporaryDirectory() as tmp, concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        _, failed, lines = run("baseline (unmodified)", [], Path(tmp))
+        if failed is not False:
+            print(f"BASELINE FAILING: the unmodified tests don't pass here ({lines[:3]}); nothing reported")
+            return 2
         results = list(pool.map(lambda item: run(item[0], item[1][0], Path(tmp)), MUTANTS.items()))
     killed = survived = equivalent = broken = 0
     for name, was_killed, lines in results:

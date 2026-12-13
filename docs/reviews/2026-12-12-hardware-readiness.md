@@ -158,12 +158,22 @@ Two reviewers, one lens each, on the same frozen snapshot, without shared findin
 | B17 | "before creating anything": Git's check runs after `mkdir -p` | nit | "before creating the session folder" |
 | B18 | `91fdd8e` was listed in the reviewed snapshot; it came after | nit | moved |
 
+**Targeted re-check of the fixes (`06956d3`, reviewer A):** A1–A6 closed in code and tests, no new false refusals (75 tests on 3.9.6, 3.14.10 and 3.15.2; edge cases: missing final parts, a deleted current folder, a current folder deeper than `PATH_MAX`, `/`, loops and dangling links). Five more, all verified and accepted:
+
+| ID | Finding | Severity | Fix |
+|---|---|---|---|
+| A8 | The harness never ran the unmodified copy: with a failing suite (a TMPDIR inside a checkout) every mutant, even a no-op, showed "killed" and it exited 0 | important | it runs the unmodified copy first and stops with `BASELINE FAILING` (exit 2) unless it passes; shown with a TMPDIR inside a fake checkout |
+| A9 | Nothing pinned "`..` taken after the links": a mutant collapsing `..` first survived | minor (tests) | a test: through a link into a checkout and back out by `..` is refused; `..` after a link elsewhere, landing beside a checkout, passes; mutant G10 |
+| A10 | Nothing pinned that a checkout's own root is refused by `outside`: a mutant skipping the last folder's own `.git` survived | minor (tests) | a test (the checkout itself, a link to it); mutant G11 |
+| A11 | `outside -h/x`, `-hfoo` or `--help` printed help and exited 0, checking nothing; `outside ""` judged the current folder | minor (the runbook passes absolute paths) | `outside` takes absolute paths only and has no options (usage error, exit 2); mutants O3, O4 |
+| A12 | Nothing pinned `os.path.exists` over `Path.exists` | nit | a test with a folder that can't be searched (exit 1, not 4); it kills that mutant on Python before 3.13, and the harness marks it equivalent from 3.13 |
+
 Not verified by either reviewer (no disk operations allowed): `cp -p` and `diff -r` on an exFAT or FAT disk (the runbook marks it [?]; APFS is the tested case), and whether macOS ignores ownership on the copy's disk [I].
 
 ### After the fixes
 
-- **The backup check:** 75 tests, all passing on Python 3.15.2 and on the macOS system Python 3.9.6. The reviewer's four probes (both records as links, relative paths, the path through a checkout by way of links, a fabrication from nothing) are among them.
-- **Mutation check of the location rule**, reproducible with `python3 -I firmware/cardputer/scripts/mutate_factory_backup.py` (about two minutes; not in CI): 22 mutants of `git_work_tree`, `location_problems` and the location checks of `verify`, `require` and `outside`; 21 killed, one equivalent (V5: `verify` skipping the location reasons when the image already has a problem refuses either way, with fewer reasons). A mutant whose tests can't run counts as broken, not killed; the harness's first run had one such (its own replacement left a stray indent), fixed before the result above.
+- **The backup check:** 79 tests, all passing on Python 3.15.2 and on the macOS system Python 3.9.6. The reviewer's four probes (both records as links, relative paths, the path through a checkout by way of links, a fabrication from nothing) are among them.
+- **Mutation check of the location rule**, reproducible with `python3 -I firmware/cardputer/scripts/mutate_factory_backup.py` (about two and a half minutes; not in CI). It first requires the unmodified tests to pass. 27 mutants of `git_work_tree`, `location_problems` and the location checks of `verify`, `require` and `outside`: on Python 3.15.2, 25 killed and two equivalent (V5: `verify` skipping the location reasons when the image already has a problem refuses either way, with fewer reasons; G12: `Path.exists` answers as `os.path.exists` from Python 3.13). On the macOS system Python 3.9.6: 26 killed, one equivalent (V5); G12 is killed there by the test with a folder that can't be searched. A mutant whose tests can't run counts as broken, not killed; the harness's first run had one such (its own replacement left a stray indent), fixed before these results.
 - **The runbook:** 43 blocks parse in zsh and bash (judged by messages). The evidence-folder and copy blocks ran as written in interactive `zsh -f` and bash: refusals for an `EVROOT` through a link into a checkout and one in a checkout Git won't open, before anything was created; a `COPY` on the original's volume, `COPY=$EV` and the placeholder stopped with nothing copied. The volume comparison ran only where it refuses (one volume in the scratch area); with it substituted, a copy, a folder with a space, an unopenable checkout and a link through a checkout (refused before copying) and `EV` unset behaved as written.
 - **Other script tests:** unchanged and passing (67, 37, 21, 35, 18, 15).
 
