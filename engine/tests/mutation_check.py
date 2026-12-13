@@ -731,7 +731,8 @@ MUTANTS = [
     # of 2026-12-13).
     ("F1", "engine/src/save.cpp",
      "  if (kept > 0) {\n    newestSlot_ = -1;",
-     "  if (false) {\n    newestSlot_ = -1;",
+     # Never true (two slots at most); `false` would leave `kept` unread, which -Werror refuses.
+     "  if (kept > 2) {\n    newestSlot_ = -1;",
      "a newer version's file is ignored at open: the older record beside it loads"),
     ("F2", "engine/src/save.cpp",
      "    } else if (data.status == ReadResult::Status::TooLarge) {\n      // This engine never writes",
