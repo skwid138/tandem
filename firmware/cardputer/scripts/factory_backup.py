@@ -11,8 +11,14 @@ that into a gate:
            - the image is a regular file of exactly 8,388,608 bytes;
            - its partition-table sector (0x8000-0x8FFF) is byte for byte the
              one identify read from the target (the target record's
-             partition_table_sha256): a read of another device, or of this one
-             after a write, doesn't match;
+             partition_table_sha256). That catches a read of a device with
+             another table (a provisioned one, or this one after a write that
+             changed its table). It is not the device binding: every new ADV
+             has the same factory table. verify-flash is;
+           - neither the image nor the record is inside a git work tree, where
+             `git worktree remove` or `git clean -x` would delete them
+             silently with the rest of the ignored files;
+           - esptool is v5.4.0, whose output this parses;
            - the device on the port is still the recorded target (the device
              gate's check: one MAC equal to the record's, on no deny list);
            - `esptool verify-flash 0x0 <image>` reports "Verification
@@ -29,10 +35,12 @@ that into a gate:
   require  Before every flash write, chained as `require ... && esptool
            write-flash ...`. Reads files only; never the device. Refuses
            unless the record exists, is complete and well formed, says the
-           verification succeeded, names the target in the target record
+           verification succeeded on the device it names, names the target
+           in the target record
            (MAC, and the record's exact bytes: a target record replaced or
            edited since doesn't match), and the image still has the recorded
-           length, SHA-256 and partition-table sector.
+           length, SHA-256 and partition-table sector, outside any git work
+           tree.
 
 What the backup holds: the 8 MiB of flash at 0x0, as this device's flash read
 back on the day. It does not hold the eFuses (base MAC, chip and flash
@@ -45,8 +53,9 @@ different thing (the runbook's recovery path).
 
 Output: JSON on stdout ("version": 1), messages on stderr. Exit codes:
 0 verified and recorded (verify) or evidence complete (require), 1 refused,
-2 usage error, 3 esptool not found, 5 esptool failed (no device in download
-mode on that port, a read error).
+2 usage error, 3 esptool not found, 4 a file couldn't be read or written
+(nothing recorded), 5 esptool failed (no device in download mode on that
+port, a read error).
 
 Stdlib only. Run with python3 -I.
 """
@@ -58,6 +67,7 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 from pathlib import Path
 
@@ -75,6 +85,8 @@ VERIFY_OK = "Verification successful (digest matched)."
 VERIFY_FAILED = "Verification failed"
 RECORD_COMMAND = "factory-backup"
 VERIFY_METHOD = "esptool verify-flash 0x0: the chip's MD5 of its flash compared with the image's"
+ESPTOOL_VERSION = "5.4.0"  # the pinned tool-esptool 2.50400.0; its output is what this parses
+IMAGE_HOLDS = "the 8 MiB of flash from 0x0; not the eFuses, not the flash status register, not the SD card"
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 HASH_CHUNK = 1 << 20
 
@@ -120,14 +132,39 @@ def image_facts(path):
 
 
 def load_target(path):
-    """(mac, partition_table_sha256, sha256 of the record's bytes) of a target record written by identify."""
-    mac = device_gate.load_target(path)  # raises device_gate.UsageError unless it is one
-    raw = Path(path).read_bytes()
-    record = json.loads(raw)
+    """(mac, partition_table_sha256, sha256 of the record's bytes) of a target record written by identify.
+
+    The file is read once, so the MAC, the table digest and the record's digest all come from the same bytes.
+    """
+    try:
+        raw = Path(path).read_bytes()
+        record = json.loads(raw)
+    except (OSError, ValueError) as e:
+        raise device_gate.UsageError(f"cannot read the target record {path}: {e}") from e
+    mac = device_gate.target_mac(record, path)  # raises device_gate.UsageError unless identify wrote it
     table = record.get("device", {}).get("partition_table_sha256") if isinstance(record.get("device"), dict) else None
     if not isinstance(table, str) or not SHA256_RE.match(table):
         raise device_gate.UsageError(f"{path} has no partition_table_sha256: not a target record identify wrote")
     return mac, table, sha256_bytes(raw)
+
+
+def git_work_tree(path):
+    """The git work tree that holds `path` (a `.git` file or folder in it or above it), or None."""
+    p = Path(os.path.abspath(path))
+    for folder in (p, *p.parents) if p.is_dir() else p.parents:
+        if (folder / ".git").exists():
+            return folder
+    return None
+
+
+def esptool_version(esptool):
+    """The version `esptool version` prints (offline: it opens no port), or None."""
+    try:
+        out = subprocess.run([str(esptool), "version"], capture_output=True, text=True, timeout=60, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    m = re.search(r"^esptool v(\S+)$", out.stdout, re.M)
+    return m.group(1) if out.returncode == 0 and m else None
 
 
 def write_once(out, record):
@@ -160,9 +197,19 @@ def cmd_verify(args, deny):
     image, problems = image_facts(args.image)
     if not problems and image["partition_table_sha256"] != target_table:
         problems.append("the image's partition table (0x8000) is not the one identify read from the target: "
-                        "a read of another device, or of this one after a write")
+                        "a read of a device with another table, or of this one after a write that changed it")
+    for path in (args.image, out):
+        tree = git_work_tree(path)
+        if tree:
+            problems.append(f"{path} is inside the git work tree {tree}: git worktree remove or git clean -x would "
+                            "delete it with the other ignored files. Keep the evidence folder outside any checkout")
     if problems:
         result["refusals"] = problems
+        return result
+    version = esptool_version(args.esptool)
+    if version != ESPTOOL_VERSION:
+        result["refusals"] = [f"{args.esptool} reports esptool {version or 'no version'}, not {ESPTOOL_VERSION}, "
+                              "whose output this check parses"]
         return result
     facts, reasons = device_gate.check_target(args.esptool, args.port, mac, deny)
     result["device"] = facts
@@ -193,7 +240,14 @@ def cmd_verify(args, deny):
         "mac": mac,
         "target_record_sha256": target_sha,
         "image": image,
-        "verification": {"method": VERIFY_METHOD, "result": VERIFY_OK, "device": facts},
+        "image_holds": IMAGE_HOLDS,
+        "verification": {
+            "method": VERIFY_METHOD,
+            "result": VERIFY_OK,
+            "esptool": {"path": os.path.realpath(args.esptool), "version": version},
+            # What the device reported when the backup was verified: not part of the image.
+            "device_at_verification": facts,
+        },
         "created_utc": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     write_once(out, record)
@@ -205,7 +259,7 @@ def record_problems(record):
     if not isinstance(record, dict):
         return ["the backup record is not a JSON object"]
     problems = []
-    if record.get("version") != 1 or record.get("command") != RECORD_COMMAND:
+    if type(record.get("version")) is not int or record["version"] != 1 or record.get("command") != RECORD_COMMAND:
         problems.append("not a backup record written by factory_backup.py verify")
     if record.get("ok") is not True:
         problems.append("the record doesn't say the backup was verified")
@@ -223,8 +277,13 @@ def record_problems(record):
             if not isinstance(image.get(key), str) or not SHA256_RE.match(image[key]):
                 problems.append(f"the record has no image {key}")
     verification = record.get("verification")
-    if not isinstance(verification, dict) or verification.get("result") != VERIFY_OK:
+    if (not isinstance(verification, dict) or verification.get("result") != VERIFY_OK
+            or verification.get("method") != VERIFY_METHOD):
         problems.append("the record has no successful verification")
+    else:
+        device = verification.get("device_at_verification")
+        if not isinstance(device, dict) or device.get("macs") != [record.get("mac")]:
+            problems.append("the record's verification was not of the device it names")
     return problems
 
 
@@ -252,6 +311,10 @@ def cmd_require(args):
         problems.append("the record's partition table is not the target's")
     image, image_problems = image_facts(args.image)
     problems += image_problems
+    tree = git_work_tree(args.image)
+    if tree:
+        problems.append(f"the backup image is inside the git work tree {tree}, where git worktree remove or git clean "
+                        "-x would delete it: keep the evidence outside any checkout")
     if image and image["sha256"] != record["image"]["sha256"]:
         problems.append("the backup image's SHA-256 is not the recorded one: modified or replaced")
     if image and image["partition_table_sha256"] != record["image"]["partition_table_sha256"]:
@@ -305,6 +368,9 @@ def main(argv=None):
         log(str(e))
         log("is the device in download mode on that port? Nothing was recorded.")
         return 5
+    except OSError as e:
+        log(f"a file couldn't be read or written: {e}. Nothing was recorded.")
+        return 4
     json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")
     if result["ok"]:

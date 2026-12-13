@@ -454,16 +454,21 @@ def cmd_identify(args, deny):
     return result
 
 
-def load_target(path):
-    try:
-        record = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        raise UsageError(f"cannot read the target record {path}: {e}") from e
+def target_mac(record, path):
+    """The MAC of a parsed target record written by identify; UsageError if it is not one."""
     mac = record.get("mac") if isinstance(record, dict) else None
     if (not isinstance(record, dict) or record.get("version") != 1 or record.get("command") != "identify"
             or record.get("ok") is not True or not isinstance(mac, str) or not MAC_RE.match(mac)):
         raise UsageError(f"{path} is not a target record written by identify")
     return mac
+
+
+def load_target(path):
+    try:
+        record = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise UsageError(f"cannot read the target record {path}: {e}") from e
+    return target_mac(record, path)
 
 
 def check_target(esptool, port, target, deny):

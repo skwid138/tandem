@@ -41,6 +41,9 @@ import hashlib, json, os, shutil, sys
 args = sys.argv[1:]
 with open(os.environ["FAKE_LOG"], "a") as f:
     f.write(json.dumps(args) + "\n")
+if args == ["version"]:
+    v = os.environ.get("FAKE_VERSION", "5.4.0")
+    print(f"esptool v{v}\n{v}"); sys.exit(0)
 sub = next(a for a in args if not a.startswith("-") and a not in (
     "esp32s3", os.environ["FAKE_PORT"], "no-reset", "keep"))
 if os.environ.get("FAKE_FAIL_ON") == sub:
@@ -179,6 +182,8 @@ class BackupTest(unittest.TestCase):
 
     def assert_read_only_calls(self):
         for call in self.calls():
+            if call == ["version"]:  # opens no port
+                continue
             self.assertEqual(call[:8], ["--chip", "esp32s3", "--port", self.port, "--before", "no-reset", "--after",
                                         "no-reset"], call)
             self.assertIn(call[8], READ_ONLY, call)
@@ -212,18 +217,22 @@ class VerifyTest(BackupTest):
         self.assertEqual(record["image"]["sha256"], hashlib.sha256(self.flash.read_bytes()).hexdigest())
         self.assertEqual(record["image"]["partition_table_sha256"], hashlib.sha256(factory_table()).hexdigest())
         self.assertEqual(record["verification"]["result"], "Verification successful (digest matched).")
+        self.assertEqual(record["verification"]["esptool"],
+                         {"path": os.path.realpath(self.esptool), "version": "5.4.0"})
+        self.assertEqual(record["verification"]["device_at_verification"]["macs"], [TARGET_MAC])
+        self.assertIn("not the eFuses, not the flash status register", record["image_holds"])
         self.assertEqual(factory_backup.VERIFY_OK, "Verification successful (digest matched).")  # esptool v5.4.0
         self.assertEqual(stat.S_IMODE(self.record.stat().st_mode), 0o400)
         self.assertEqual(stat.S_IMODE(self.image.stat().st_mode), 0o400)
         self.assert_read_only_calls()
-        verify_calls = [c for c in self.calls() if c[8] == "verify-flash"]
+        verify_calls = [c for c in self.calls() if c != ["version"] and c[8] == "verify-flash"]
         self.assertEqual(verify_calls, [["--chip", "esp32s3", "--port", self.port, "--before", "no-reset", "--after",
                                          "no-reset", "verify-flash", "--flash-mode", "keep", "--flash-freq", "keep",
                                          "--flash-size", "keep", "0x0", str(self.image)]])
 
     def test_the_device_is_checked_before_the_verification(self):
         self.verified()
-        subs = [c[8] for c in self.calls()]
+        subs = [c[8] if c != ["version"] else "version" for c in self.calls()]
         last_verify = len(subs) - 1 - subs[::-1].index("verify-flash")
         self.assertEqual(subs[last_verify - 3:last_verify], ["flash-id", "get-security-info", "read-flash-status"])
 
@@ -263,7 +272,7 @@ class VerifyTest(BackupTest):
             f.write(b"\x5a")
         code, result, _ = self.verify()
         self.assert_refused(code, result, "doesn't match the image")
-        self.assertIn("verify-flash", [c[8] for c in self.calls()])
+        self.assertIn("verify-flash", [c[8] for c in self.calls() if c != ["version"]])
 
     def test_verification_without_the_success_line_is_refused(self):
         self.read_flash()
@@ -282,14 +291,14 @@ class VerifyTest(BackupTest):
         self.env["FAKE_MAC"] = OTHER_MAC
         code, result, _ = self.verify()
         self.assert_refused(code, result, "not the target's")
-        self.assertNotIn("verify-flash", [c[8] for c in self.calls()])
+        self.assertNotIn("verify-flash", [c[8] for c in self.calls() if c != ["version"]])
 
     def test_deny_listed_device_is_refused(self):
         self.read_flash()
         self.deny.write_text(TARGET_MAC + "\n")
         code, result, _ = self.verify()
         self.assert_refused(code, result, "deny list")
-        self.assertNotIn("verify-flash", [c[8] for c in self.calls()])
+        self.assertNotIn("verify-flash", [c[8] for c in self.calls() if c != ["version"]])
 
     def test_no_device_on_the_port_records_nothing(self):
         self.read_flash()
@@ -331,8 +340,62 @@ class VerifyTest(BackupTest):
 
     def test_unset_port_is_a_usage_error(self):
         self.read_flash()
+        calls = len(self.calls())
         code, _, err = self.verify(port="")
         self.assertEqual(code, 2)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(len(self.calls()), calls)
+
+    def test_a_port_that_does_not_exist_is_a_usage_error(self):
+        self.read_flash()
+        calls = len(self.calls())
+        code, _, err = self.verify(port=str(self.dir / "cu.usbmodem-gone"))
+        self.assertEqual(code, 2)
+        self.assertIn("does not exist", err)
+        self.assertFalse(self.record.exists())
+        self.assertEqual(len(self.calls()), calls, "esptool must never look for a device on its own")
+
+    def test_a_device_check_failure_records_nothing(self):
+        self.read_flash()
+        self.env["FAKE_FAIL_ON"] = "flash-id"
+        code, result, err = self.verify()
+        self.assertEqual(code, 5)
+        self.assertIsNone(result)
+        self.assertFalse(self.record.exists())
+        self.assertNotIn("verify-flash", [c[8] for c in self.calls() if c != ["version"]])
+
+    def test_another_esptool_version_is_refused_before_device_contact(self):
+        self.read_flash()
+        self.env["FAKE_VERSION"] = "4.8.1"
+        calls = len(self.calls())
+        code, result, _ = self.verify()
+        self.assert_refused(code, result, "not 5.4.0")
+        self.assertEqual(self.calls()[calls:], [["version"]])
+
+    def test_evidence_inside_a_git_work_tree_is_refused(self):
+        for marker in ("dir", "file"):  # a checkout's .git folder, or a worktree's .git file
+            with self.subTest(marker=marker):
+                git = self.ev / ".git"
+                git.mkdir() if marker == "dir" else git.write_text("gitdir: /elsewhere\n")
+                self.read_flash()
+                calls = len(self.calls())
+                code, result, _ = self.verify()
+                self.assert_refused(code, result, "git work tree")
+                self.assertEqual(len(self.calls()), calls)
+                git.rmdir() if marker == "dir" else git.unlink()
+                self.image.chmod(0o600)
+                self.image.unlink()
+
+    def test_an_unwritable_evidence_folder_gives_exit_4_and_no_record(self):
+        self.read_flash()
+        self.ev.chmod(0o500)
+        try:
+            code, result, err = self.verify()
+        finally:
+            self.ev.chmod(0o700)
+        self.assertEqual(code, 4, err)
+        self.assertIsNone(result)
+        self.assertIn("Nothing was recorded", err)
         self.assertFalse(self.record.exists())
 
 
@@ -393,7 +456,10 @@ class RequireTest(BackupTest):
         self.assert_require_refused("not the recorded one")
 
     def test_record_for_another_target_is_refused(self):
-        self.edit_record(lambda r: r.update(mac=OTHER_MAC))
+        def other_device(r):  # a consistent record, but of another device
+            r["mac"] = OTHER_MAC
+            r["verification"]["device_at_verification"]["macs"] = [OTHER_MAC]
+        self.edit_record(other_device)
         self.assert_require_refused("another device")
 
     def test_replaced_target_record_is_refused(self):
@@ -435,6 +501,7 @@ class RequireTest(BackupTest):
             "image": "has no image",
             "verification": "no successful verification",
             "command": "not a backup record",
+            "version": "not a backup record",
             "ok": "doesn't say the backup was verified",
         }
         original = self.record.read_text()
@@ -461,6 +528,41 @@ class RequireTest(BackupTest):
     def test_record_with_a_boolean_length_is_refused(self):
         self.edit_record(lambda r: r["image"].update(bytes=True))
         self.assert_require_refused("image length")
+
+    def test_record_with_a_float_length_is_refused(self):
+        self.edit_record(lambda r: r["image"].update(bytes=float(FLASH_BYTES)))
+        self.assert_require_refused("image length")
+
+    def test_record_with_another_version_is_refused(self):
+        for version in (True, 2, "1", 1.0):
+            with self.subTest(version=version):
+                original = self.record.read_text()
+                self.edit_record(lambda r, v=version: r.update(version=v))
+                self.assert_require_refused("not a backup record")
+                self.rewrite(self.record, original)
+
+    def test_record_verified_on_another_device_is_refused(self):
+        self.edit_record(lambda r: r["verification"]["device_at_verification"].update(macs=[OTHER_MAC]))
+        self.assert_require_refused("not of the device it names")
+
+    def test_record_without_the_verified_device_is_refused(self):
+        self.edit_record(lambda r: r["verification"].pop("device_at_verification"))
+        self.assert_require_refused("not of the device it names")
+
+    def test_record_with_another_method_is_refused(self):
+        self.edit_record(lambda r: r["verification"].update(method="shasum of the file"))
+        self.assert_require_refused("no successful verification")
+
+    def test_backup_inside_a_git_work_tree_is_refused(self):
+        (self.ev / ".git").write_text("gitdir: /elsewhere\n")
+        self.assert_require_refused("inside the git work tree")
+
+    def test_minimal_hand_made_record_is_refused(self):
+        record = json.loads(self.record.read_text())
+        self.rewrite(self.record, json.dumps({k: record[k] for k in (
+            "version", "command", "ok", "mac", "target_record_sha256", "image")} | {
+            "verification": {"result": record["verification"]["result"]}}))
+        self.assert_require_refused("no successful verification")
 
     def test_record_with_another_image_digest_is_refused(self):
         self.edit_record(lambda r: r["image"].update(sha256="0" * 64))
