@@ -168,10 +168,29 @@ class BackupTest(unittest.TestCase):
         result = json.loads(proc.stdout) if proc.stdout.strip() else None
         return proc.returncode, result, proc.stderr
 
-    def verify(self, port=None, extra=()):
+    def verify(self, port=None, extra=(), target=None, image=None, out=None):
         return self.run_backup("verify", "--port", self.port if port is None else port, "--esptool",
-                               str(self.esptool), "--deny-mac-file", str(self.deny), "--target", str(self.target),
-                               "--image", str(self.image), "--out", str(self.record), *extra)
+                               str(self.esptool), "--deny-mac-file", str(self.deny), "--target",
+                               str(target or self.target), "--image", str(image or self.image), "--out",
+                               str(out or self.record), *extra)
+
+    def checkout(self, name="checkout"):
+        """A folder git treats as a work tree: a worktree's `.git` file is enough for the check."""
+        tree = self.dir / name
+        tree.mkdir()
+        (tree / ".git").write_text("gitdir: /elsewhere\n")
+        return tree
+
+    def evidence_folder_through_a_symlink_into(self, tree):
+        """An evidence root that looks external, `<tmp>/Backups/Tandem/session`, whose `Tandem` is a
+        symbolic link to the checkout's ignored `private/`: the files physically live in the checkout."""
+        private = tree / "private"
+        private.mkdir()
+        (self.dir / "Backups").mkdir()
+        (self.dir / "Backups" / "Tandem").symlink_to(private, target_is_directory=True)
+        ev = self.dir / "Backups" / "Tandem" / "session"
+        ev.mkdir()
+        return ev
 
     def require(self, image=None, record=None, target=None):
         return self.run_backup("require", "--target", str(target or self.target), "--image", str(image or self.image),
@@ -386,6 +405,44 @@ class VerifyTest(BackupTest):
                 self.image.chmod(0o600)
                 self.image.unlink()
 
+    def assert_located_refusal(self, code, result, *paths):
+        """Refused before any device contact, each of `paths` named as inside a work tree, nothing recorded."""
+        self.assertEqual(code, 1, result)
+        for path in paths:
+            self.assertTrue(any(str(path) in r and "git work tree" in r for r in result["refusals"]),
+                            (path, result["refusals"]))
+        self.assertEqual(self.calls()[-1][8], "read-flash", "only identify's table read: no device contact")
+
+    def test_evidence_reached_through_a_symlink_into_a_git_work_tree_is_refused(self):
+        ev = self.evidence_folder_through_a_symlink_into(self.checkout())
+        shutil.copyfile(self.target, ev / "target.json")
+        shutil.copyfile(self.flash, ev / "factory-flash.bin")
+        code, result, _ = self.verify(target=ev / "target.json", image=ev / "factory-flash.bin",
+                                      out=ev / "factory-backup.json")
+        self.assert_located_refusal(code, result, ev / "target.json", ev / "factory-flash.bin",
+                                    ev / "factory-backup.json")
+        self.assertFalse((ev / "factory-backup.json").exists())
+
+    def test_evidence_reached_through_a_checkout_is_refused(self):
+        # The files are outside, but the path through the checkout goes when the checkout does.
+        link = self.checkout() / "evidence"
+        link.symlink_to(self.ev, target_is_directory=True)
+        self.read_flash()
+        code, result, _ = self.verify(target=link / "target.json", image=link / "factory-flash.bin",
+                                      out=link / "factory-backup.json")
+        self.assert_located_refusal(code, result, link / "target.json", link / "factory-flash.bin",
+                                    link / "factory-backup.json")
+        self.assertFalse(self.record.exists())
+
+    def test_a_target_record_inside_a_git_work_tree_is_refused(self):
+        target = self.checkout() / "target.json"
+        shutil.copyfile(self.target, target)
+        self.read_flash()
+        code, result, _ = self.verify(target=target)
+        self.assert_located_refusal(code, result, target)
+        self.assertEqual(len(result["refusals"]), 1, "the image and the record are outside")
+        self.assertFalse(self.record.exists())
+
     def test_an_unwritable_evidence_folder_gives_exit_4_and_no_record(self):
         self.read_flash()
         self.ev.chmod(0o500)
@@ -556,6 +613,68 @@ class RequireTest(BackupTest):
     def test_backup_inside_a_git_work_tree_is_refused(self):
         (self.ev / ".git").write_text("gitdir: /elsewhere\n")
         self.assert_require_refused("inside the git work tree")
+
+    def later_session(self, root=None):
+        """A later session's folder: session 1's target record copied in byte for byte (`BK` names self.ev)."""
+        ev2 = (root or self.dir) / "session-2"
+        ev2.mkdir()
+        shutil.copyfile(self.target, ev2 / "target.json")
+        return ev2
+
+    def assert_located(self, *paths, **kwargs):
+        code, result, err = self.require(**kwargs)
+        self.assertEqual(code, 1, err)
+        for path in paths:
+            self.assertTrue(any(str(path) in r and "git work tree" in r for r in result["refusals"]),
+                            (path, result["refusals"]))
+        return result
+
+    def test_a_later_session_checks_the_original_backup_in_place(self):
+        code, result, err = self.require(target=self.later_session() / "target.json")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(result["ok"])
+
+    def test_a_later_session_folder_inside_a_git_work_tree_is_refused(self):
+        target = self.later_session(self.checkout()) / "target.json"
+        result = self.assert_located(target, target=target)
+        self.assertEqual(len(result["refusals"]), 1, "the image and the record are outside")
+
+    def test_a_backup_record_inside_a_git_work_tree_is_refused(self):
+        record = self.checkout() / "factory-backup.json"
+        shutil.copyfile(self.record, record)
+        result = self.assert_located(record, record=record)
+        self.assertEqual(len(result["refusals"]), 1, "the image and the target record are outside")
+
+    def test_a_backup_image_inside_a_git_work_tree_is_refused(self):
+        image = self.checkout() / "factory-flash.bin"
+        shutil.copyfile(self.image, image)
+        result = self.assert_located(image, image=image)
+        self.assertEqual(len(result["refusals"]), 1, "the records are outside")
+
+    def test_a_backup_reached_through_a_symlink_into_a_git_work_tree_is_refused(self):
+        # BK looks external, but a symlinked folder in its path leads into a checkout.
+        ev = self.evidence_folder_through_a_symlink_into(self.checkout())
+        for name in ("factory-flash.bin", "factory-backup.json"):
+            shutil.copy2(self.ev / name, ev / name)
+        target = self.later_session() / "target.json"
+        result = self.assert_located(ev / "factory-flash.bin", ev / "factory-backup.json", target=target,
+                                     image=ev / "factory-flash.bin", record=ev / "factory-backup.json")
+        self.assertEqual(len(result["refusals"]), 2, "the target record is outside")
+
+    def test_a_backup_reached_through_a_checkout_is_refused(self):
+        link = self.checkout() / "evidence"
+        link.symlink_to(self.ev, target_is_directory=True)
+        self.assert_located(link / "factory-flash.bin", link / "factory-backup.json", link / "target.json",
+                            target=link / "target.json", image=link / "factory-flash.bin",
+                            record=link / "factory-backup.json")
+
+    def test_a_backup_reached_through_a_symlink_outside_any_checkout_passes(self):
+        alias = self.dir / "alias"
+        alias.symlink_to(self.ev, target_is_directory=True)
+        code, result, err = self.require(target=alias / "target.json", image=alias / "factory-flash.bin",
+                                         record=alias / "factory-backup.json")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(result["ok"])
 
     def test_minimal_hand_made_record_is_refused(self):
         record = json.loads(self.record.read_text())

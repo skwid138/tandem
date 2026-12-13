@@ -15,9 +15,11 @@ that into a gate:
              another table (a provisioned one, or this one after a write that
              changed its table). It is not the device binding: every new ADV
              has the same factory table. verify-flash is;
-           - neither the image nor the record is inside a git work tree, where
-             `git worktree remove` or `git clean -x` would delete them
-             silently with the rest of the ignored files;
+           - none of the target record, the image and the record is inside
+             a git work tree, where `git worktree remove` or `git clean -x`
+             would delete them silently with the rest of the ignored files.
+             Each path is checked as given and with its symbolic links
+             resolved, so a linked folder can't lead into a checkout;
            - esptool is v5.4.0, whose output this parses;
            - the device on the port is still the recorded target (the device
              gate's check: one MAC equal to the record's, on no deny list);
@@ -34,13 +36,14 @@ that into a gate:
 
   require  Before every flash write, chained as `require ... && esptool
            write-flash ...`. Reads files only; never the device. Refuses
-           unless the record exists, is complete and well formed, says the
-           verification succeeded on the device it names, names the target
-           in the target record
-           (MAC, and the record's exact bytes: a target record replaced or
-           edited since doesn't match), and the image still has the recorded
-           length, SHA-256 and partition-table sector, outside any git work
-           tree.
+           unless none of the three files is inside a git work tree (checked
+           as verify does, for each file wherever it is: a later session's
+           copy of the target record, session 1's image and record), and the
+           record exists, is complete and well formed, says the verification
+           succeeded on the device it names, names the target in the target
+           record (MAC, and the record's exact bytes: a target record replaced
+           or edited since doesn't match), and the image still has the
+           recorded length, SHA-256 and partition-table sector.
 
 What the backup holds: the 8 MiB of flash at 0x0, as this device's flash read
 back on the day. It does not hold the eFuses (base MAC, chip and flash
@@ -149,12 +152,30 @@ def load_target(path):
 
 
 def git_work_tree(path):
-    """The git work tree that holds `path` (a `.git` file or folder in it or above it), or None."""
-    p = Path(os.path.abspath(path))
-    for folder in (p, *p.parents) if p.is_dir() else p.parents:
-        if (folder / ".git").exists():
-            return folder
+    """The git work tree that holds `path` (a `.git` file or folder in it or above it), or None.
+
+    Both the path as given and where it physically is, with every symbolic link resolved: a link
+    anywhere in it (the evidence root, any parent folder) can lead from a path that looks external
+    into a checkout, where `git worktree remove` or `git clean -x` deletes the files; and a path that
+    runs through a checkout to files elsewhere stops working when that checkout goes.
+    """
+    for p in (Path(os.path.abspath(path)), Path(os.path.realpath(path))):
+        for folder in (p, *p.parents):  # p itself matters only for a folder: a file has no .git in it
+            if (folder / ".git").exists():
+                return folder
     return None
+
+
+def location_problems(evidence):
+    """Why the files in `evidence` ((what, path) pairs) can't be trusted to stay: inside a git work tree."""
+    problems = []
+    for what, path in evidence:
+        tree = git_work_tree(path)
+        if tree:
+            problems.append(f"the {what} {path} is inside the git work tree {tree}: git worktree remove or git "
+                            "clean -x would delete it with the other ignored files. Keep the evidence outside "
+                            "any checkout")
+    return problems
 
 
 def esptool_version(esptool):
@@ -198,11 +219,8 @@ def cmd_verify(args, deny):
     if not problems and image["partition_table_sha256"] != target_table:
         problems.append("the image's partition table (0x8000) is not the one identify read from the target: "
                         "a read of a device with another table, or of this one after a write that changed it")
-    for path in (args.image, out):
-        tree = git_work_tree(path)
-        if tree:
-            problems.append(f"{path} is inside the git work tree {tree}: git worktree remove or git clean -x would "
-                            "delete it with the other ignored files. Keep the evidence folder outside any checkout")
+    problems += location_problems((("target record", args.target), ("backup image", args.image),
+                                   ("backup record", out)))
     if problems:
         result["refusals"] = problems
         return result
@@ -289,6 +307,13 @@ def record_problems(record):
 
 def cmd_require(args):
     result = {"version": 1, "command": "require", "ok": False, "refusals": []}
+    # All three files, wherever they are: a later session's target record is a copy in its own folder,
+    # while BK points the image and the record at session 1's. Checked first, before their contents.
+    problems = location_problems((("target record", args.target), ("backup image", args.image),
+                                  ("backup record", args.record)))
+    if problems:
+        result["refusals"] = problems
+        return result
     try:
         record = json.loads(Path(args.record).read_text(encoding="utf-8"))
     except (OSError, ValueError) as e:
@@ -311,10 +336,6 @@ def cmd_require(args):
         problems.append("the record's partition table is not the target's")
     image, image_problems = image_facts(args.image)
     problems += image_problems
-    tree = git_work_tree(args.image)
-    if tree:
-        problems.append(f"the backup image is inside the git work tree {tree}, where git worktree remove or git clean "
-                        "-x would delete it: keep the evidence outside any checkout")
     if image and image["sha256"] != record["image"]["sha256"]:
         problems.append("the backup image's SHA-256 is not the recorded one: modified or replaced")
     if image and image["partition_table_sha256"] != record["image"]["partition_table_sha256"]:
