@@ -45,6 +45,14 @@ that into a gate:
            or edited since doesn't match), and the image still has the
            recorded length, SHA-256 and partition-table sector.
 
+What the checks protect against: mistakes and failures. A read or a
+verification that failed, the wrong device, a missing, truncated, modified or
+replaced file, a stale or mismatched record, evidence that git could delete.
+Not against deliberate fabrication: nothing is signed, and anyone who can write
+the evidence folder can make an image, a target record and a backup record
+that agree, without a device. The operator and the Mac are trusted; the
+records show consistency and what verify saw, not authenticity.
+
 What the backup holds: the 8 MiB of flash at 0x0, as this device's flash read
 back on the day. It does not hold the eFuses (base MAC, chip and flash
 configuration, security settings, calibration), which live in the chip, nor

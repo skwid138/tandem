@@ -21,6 +21,8 @@ Tandem reads files that someone else may have written, so these matter most:
 
 Out of scope: puzzle difficulty or spoilers, and the behavior of third-party libraries that is not reachable through Tandem (report those upstream).
 
+The hardware-session scripts (`firmware/cardputer/scripts/`) assume a trusted operator on a trusted Mac. Their records (the target record, the factory backup record, card records and manifests) are checked for consistency with each other and with the files they describe, not for authenticity: nothing is signed, so evidence made up by someone who can already write the evidence folder is out of scope. A way past a check through files the operator didn't deliberately fabricate (a malformed record, an unusual path, esptool output) is in scope.
+
 ## Supported versions
 
 Tandem has no releases yet. Fixes go to `main`.

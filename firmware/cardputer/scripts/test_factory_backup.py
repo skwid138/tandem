@@ -687,26 +687,36 @@ class RequireTest(BackupTest):
         self.edit_record(lambda r: r["image"].update(sha256="0" * 64))
         self.assert_require_refused("not the recorded one")
 
-    def forge_image_with_another_table(self):
+    def image_with_another_table(self):
         """A full read whose table sector isn't the target's (say, taken after the game was written)."""
         data = bytearray(synthetic_flash())
         data[0x8000:0x9000] = b"\xff" * 0x1000
         self.rewrite(self.image, bytes(data))
         return hashlib.sha256(bytes(data)).hexdigest(), hashlib.sha256(b"\xff" * 0x1000).hexdigest()
 
-    def test_forged_record_for_an_image_with_another_table_is_refused(self):
-        image_sha, table_sha = self.forge_image_with_another_table()
+    def test_record_edited_for_an_image_with_another_table_is_refused(self):
+        image_sha, table_sha = self.image_with_another_table()
         self.edit_record(lambda r: r["image"].update(sha256=image_sha, partition_table_sha256=table_sha))
         self.assert_require_refused("the record's partition table is not the target's")
 
-    def test_forged_record_naming_the_targets_table_for_another_image_is_refused(self):
-        image_sha, _ = self.forge_image_with_another_table()
+    def test_record_edited_for_another_image_naming_the_targets_table_is_refused(self):
+        image_sha, _ = self.image_with_another_table()
         self.edit_record(lambda r: r["image"].update(sha256=image_sha))
         self.assert_require_refused("the backup image's partition table is not the recorded one")
 
     def test_record_with_another_partition_table_is_refused(self):
         self.edit_record(lambda r: r["image"].update(partition_table_sha256="0" * 64))
         self.assert_require_refused("partition table")
+
+    def test_a_consistent_fabrication_passes_because_nothing_is_signed(self):
+        # The documented limit (trusted operator): require checks that the files agree, not who made them.
+        # Another image, with the target's table, and the record edited to match it, pass.
+        other = synthetic_flash(b"not read from any device")
+        self.rewrite(self.image, other)
+        self.edit_record(lambda r: r["image"].update(sha256=hashlib.sha256(other).hexdigest()))
+        code, result, err = self.require()
+        self.assertEqual(code, 0, err)
+        self.assertTrue(result["ok"])
 
 
 class CoreDirEsptoolTest(BackupTest):
