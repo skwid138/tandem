@@ -106,3 +106,59 @@ Neither found a blocker. Each finding was checked against the code or reproduced
   - that the factory flash of a real unit verifies on the first read [HW];
   - how long the read takes [HW].
 - **CodeQL:** the alert in vendored doctest is not settled [?]; it is test-only code.
+
+## Final review (2026-12-12): H1–H4, and the independent review of the fixes
+
+An external review of PR #16 at `5c5a315` found four items. The owner approved a narrow follow-up on the same branch. Each finding was verified before it was fixed.
+
+| ID | Finding | Verified | Fix |
+|---|---|---|---|
+| H1 | The work-tree check used `os.path.abspath`, which keeps symbolic links | **Reproduced:** an evidence root through a symlinked folder into a checkout's `private/` passed, and `verify` recorded the backup there. Git itself resolves the link (git 2.56.1), so the runbook's Git check caught it; the script didn't | `d5d3556`, then `b8e3baf` (below) |
+| H2 | `verify` checked the image and the record, `require` only the image | **Confirmed:** neither checked the target record; `require` passed a record inside a checkout | Both check all three files; `require` first, wherever each is, so a later session's copy of `target.json` and session 1's backup (`BK`) are both covered (`d5d3556`) |
+| H3 | "Refuses forged records" overstated the check | **Confirmed:** a consistent hand-made record passes | Wording in the PR, the runbook and the script; the trusted-operator assumption in `SECURITY.md`; a characterization test (`d229f4c`) |
+| H4 | The runbook recommended a second copy of the evidence and also said never to copy the backup | **Confirmed** | One policy: the original stays where it is, for every later session (`BK` names it); a verified second copy on other storage is encouraged; a block makes and verifies it (`41dc043`) |
+
+Also from the documentation audit: the owner's approval to repurpose the lab's former 16 GB card after its verified migration, and `firmware gate` as a required check (`91fdd8e`).
+
+**Before review (`1e6e70e`):** 64 backup tests; a mutation check of the location predicates (14 mutants, 13 killed, one equivalent); the copy block dry-run in an interactive `zsh -f` (it found that `${EV:?}` inside `$(...)` didn't stop the line; fixed); 43 blocks parse.
+
+### Independent review of `1e6e70e`
+
+Two reviewers, one lens each, on the same frozen snapshot, without shared findings: **A**, the safety tooling and its tests; **B**, the runbook's operations, documentation accuracy, reproducibility and privacy. Neither found a blocker. Each finding was reproduced or checked before it was fixed.
+
+| ID | Finding | Severity | Verdict | Fix |
+|---|---|---|---|---|
+| A1 | No test of the target record or the backup record as a symbolic link into a checkout; a mutant resolving only the parent folder survived | important (tests) | **Accepted**, the code was right | a test (`b8e3baf`) |
+| A2 | No test with relative paths; a mutant dropping `abspath` survived | minor | **Accepted** | a test run from inside a checkout (`b8e3baf`) |
+| A3 | A path that runs through a checkout by way of links (`ext/hop` → `checkout/sub`, `checkout/sub/out` → the evidence) passed `require`: neither the path as written nor where the files are was inside | minor (fails safe: the files were outside) | **Accepted**, reproduced (exit 0) | the rule is now every folder the path passes through, each leading part with links resolved, and its parents; it subsumes both earlier checks (`b8e3baf`) |
+| A4 | `Path.exists` raises on an unsearchable folder before Python 3.13 and returns False after, so the exit code differed by version | nit | **Accepted** | `os.path.exists` (`b8e3baf`) |
+| A5 | The order "location first" in `require` was untested | nit | **Accepted** | a test; the harness's R6 (`b8e3baf`, `53d8d19`) |
+| A6 | The test name "minimal hand-made record is refused" suggested hand-made records are refused | nit | **Accepted** | renamed; the characterization test makes all three files from nothing, and they pass (`b8e3baf`) |
+| A7 | Not seen: a work tree whose `.git` lives elsewhere (`GIT_DIR`, `core.worktree`, a bare repository managing the home folder); Git's check here misses it too | note | **Accepted** as a limit | documented. None on this Mac (checked 2026-12-12) |
+| B1 | A `COPY` inside or beside the original was accepted: `COPY=$EV` nested a second image in the original, and a copy under `hardware-session-1` matched the window block's `2*` and became `EV` | minor | **Accepted**, reproduced by the reviewer | `COPY` must be on another volume than the original (`/usr/bin/stat -f %d`); copies are named `copy-of-<session>-<time>` (`c295bf6`) |
+| B2 | The copy block's `! git rev-parse` passes on any Git error: in a checkout Git won't open (dubious ownership), the raw image and `target.json` were copied in as untracked files that `git add -A` would stage | minor | **Accepted**, reproduced (`GIT_TEST_ASSUME_DIFFERENT_OWNER=1`) | `factory_backup.py outside`, the backup check's own rule without Git, before copying; Git's check kept (`c295bf6`) |
+| B3 | An `EVROOT` reached through a link in a checkout passed the evidence-folder block; `verify` refused only after stage 1's read | minor | **Accepted** | `outside` in the evidence-folder block, before anything is created (`c295bf6`) |
+| B4 | Only `COPY` had to be unsynced; `EVROOT` holds the same backup | minor (privacy) | **Accepted** | `EVROOT` not synced or shared (this commit) |
+| B5 | The copy brings an external disk into the session; stage 4 erases an external disk and wants no other attached | minor | **Accepted** | eject the copy's disk until stage 11 (`c295bf6`) |
+| B6 | The placeholder list lacked `COPY` | nit | **Accepted** | added |
+| B7 | The final review's results were only in the runbook; the research record's block count for the factory backup round was wrong (42; it was 39); no reproduction command for the mutants | minor (provenance) | **Accepted** | this section; the research record; the harness (`53d8d19`) |
+| B8 | `SECURITY.md` named the whole scripts folder (it also holds the build gates), and "files they describe" and "esptool output" were loose | nit | **Accepted** | the five scripts named; "files and devices"; "inputs" |
+| B9 | An unquoted `COPY` with a space failed silently and reused an earlier `COPY`; the copy's path was printed even when nothing was copied | nit | **Accepted**, reproduced by the reviewer | quoted placeholder; the path printed only on success (`c295bf6`) |
+| B10 | "Layers, each enough alone to stop a write" contradicted layer 6 | nit | **Accepted** | reworded |
+| B11 | "Then make the second copy" read as a required step | nit | **Accepted** | "if you can" |
+| B12 | `zsh -n` exits 1 without a message on any line with `!`, so "parses" must be judged by messages | nit | **Accepted** | stated in the dry-run note |
+
+Not verified by either reviewer (no disk operations allowed): `cp -p` and `diff -r` on an exFAT or FAT disk (the runbook marks it [?]; APFS is the tested case), and whether macOS ignores ownership on the copy's disk [I].
+
+### After the fixes
+
+- **The backup check:** 75 tests, all passing on Python 3.15.2 and on the macOS system Python 3.9.6. The reviewer's four probes (both records as links, relative paths, the path through a checkout by way of links, a fabrication from nothing) are among them.
+- **Mutation check of the location rule**, reproducible with `python3 -I firmware/cardputer/scripts/mutate_factory_backup.py` (about two minutes; not in CI): 22 mutants of `git_work_tree`, `location_problems` and the location checks of `verify`, `require` and `outside`; 21 killed, one equivalent (V5: `verify` skipping the location reasons when the image already has a problem refuses either way, with fewer reasons). A mutant whose tests can't run counts as broken, not killed; the harness's first run had one such (its own replacement left a stray indent), fixed before the result above.
+- **The runbook:** 43 blocks parse in zsh and bash (judged by messages). The evidence-folder and copy blocks ran as written in interactive `zsh -f` and bash: refusals for an `EVROOT` through a link into a checkout and one in a checkout Git won't open, before anything was created; a `COPY` on the original's volume, `COPY=$EV` and the placeholder stopped with nothing copied. The volume comparison ran only where it refuses (one volume in the scratch area); with it substituted, a copy, a folder with a space, an unopenable checkout and a link through a checkout (refused before copying) and `EV` unset behaved as written.
+- **Other script tests:** unchanged and passing (67, 37, 21, 35, 18, 15).
+
+### Limits
+
+- Fakes, not the device: as above. Nothing here ran on a Cardputer or against a real disk [HW].
+- The location rule looks for a `.git` file or folder; work trees configured otherwise (A7) are not seen.
+- The copy block's volume check proves only "another volume", not another physical disk; an external disk is what protects against losing this Mac's.
