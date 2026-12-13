@@ -48,6 +48,15 @@ struct SaveRecord {
 bool decodeSaveRecord(std::string_view data, std::string_view adventureId, std::string_view roleId,
                       SaveRecord& out);
 
+// Whether `data` begins as a record of a later save format would: the line
+// "tandem-save N", N a decimal number other than 1 without a leading zero
+// (ADR-0004, amendment of 2026-12-13). Every later format must keep that
+// first line, so that this engine, and every one since, keeps its records
+// rather than writing over them. This engine can't check the rest of such a
+// record (its CRC, its adventure or role), so it doesn't try. A file torn
+// within its first line is no version's record and doesn't count.
+bool isLaterSaveFormat(std::string_view data);
+
 // "<adventure>/slot<n>/<role>.sav", relative to the saves storage root, which
 // the platform chooses (ADR-0004). The two slots live in separate
 // directories, so their FAT directory entries never share a sector: a torn
@@ -65,9 +74,18 @@ class SaveSlots {
     // it may hold the newest progress. Starting fresh, or playing on from
     // the other slot, would soon save over it, so these slots load nothing
     // and refuse to save until an open() can read them, or the player
-    // agrees to replace it (open() with a Consent). Torn, corrupt
-    // or oversized files, and records of another adventure or role, are
-    // not this: they hold nothing to keep.
+    // agrees to replace it (open() with a Consent).
+    //
+    // Also a slot holding a file this engine can't read but a later one may
+    // have written: a record of a later save format (isLaterSaveFormat), or
+    // a file over kMaxSaveRecordBytes, which isn't read at all (amendment
+    // of 2026-12-13). Even beside a valid record: playing on from that would
+    // go back silently, and its next save would write over the newer one.
+    // No Consent is offered for these; only restart() replaces them.
+    //
+    // Torn or corrupt records of this format, files no version writes, and
+    // records of another adventure or role are not this: they hold nothing
+    // to keep.
     Unavailable,
   };
 
@@ -109,7 +127,8 @@ class SaveSlots {
   // Before writing, it reads both slots again (review round 4, R2) and
   // writes nothing (Failure::Changed) unless they still hold what this game
   // knows: the newest slot exactly the record last loaded or saved, the other
-  // an older record, nothing, or this game's own save that didn't verify.
+  // an older record, nothing, or this game's own save that didn't verify,
+  // and never a file kept as a later version's (Found::Unavailable).
   // With no record known, neither slot may hold one. This game's own writes
   // are recognised by a CRC-32 of each record written to storage since the
   // slots were opened or a save verified (the last kRememberedWrites
@@ -168,9 +187,21 @@ class SaveSlots {
   // again before playing on.
   bool isFor(const std::string& adventureId, const std::string& roleId) const;
 
-  // The first slot path the last open() couldn't read, or "". After a
-  // restart() that wasn't done, the slot it couldn't clear.
+  // The first slot path the last open() couldn't read or use (see
+  // problem()), or "". After a restart() that wasn't done, the slot it
+  // couldn't clear.
   const std::string& unreadablePath() const { return unreadablePath_; }
+
+  // Why the last open() couldn't use the slot unreadablePath() names, so a
+  // screen can say what would help: retrying, or a newer version of the
+  // game. Kept until the next open(), or a restart() that is done.
+  enum class Problem : std::uint8_t {
+    None,
+    ReadFailed,   // the read failed: the card may be fine once remounted
+    LaterFormat,  // a record of a later save format (isLaterSaveFormat)
+    TooLarge,     // over kMaxSaveRecordBytes: possibly a later version's record
+  };
+  Problem problem() const { return problem_; }
 
   // Why the last save() failed, so a screen can say so without
   // blaming the card for the content.
@@ -219,6 +250,7 @@ class SaveSlots {
   // as by then.
   int replaceable_ = -1;
   Failure lastFailure_ = Failure::None;
+  Problem problem_ = Problem::None;
 };
 
 }  // namespace tandem::detail

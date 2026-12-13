@@ -2,7 +2,7 @@
 
 - Status: Accepted (2026-12-10, after the review rounds). Physical durability on an SD card is still [HW].
 - Date: 2026-12-10
-- History: Proposed earlier on 2026-12-10, "to be confirmed by the SD-card filesystem research (`docs/research/`), and never by desktop tests alone". The research confirmed the FAT behavior from source and amended the layout; see [Amendments](#amendments-2026-12-10). Review round 4 amended how the slots treat what the game doesn't know about; see [Amendments, review round 4](#amendments-2026-12-10-review-round-4). Review round 5 (2026-12-11) bound the player's consent to what it named, made every confirmed restart one operation that writes the readable save last, and added liveness checks to the model test; see [Amendments, review round 5](#amendments-2026-12-11-review-round-5).
+- History: Proposed earlier on 2026-12-10, "to be confirmed by the SD-card filesystem research (`docs/research/`), and never by desktop tests alone". The research confirmed the FAT behavior from source and amended the layout; see [Amendments](#amendments-2026-12-10). Review round 4 amended how the slots treat what the game doesn't know about; see [Amendments, review round 4](#amendments-2026-12-10-review-round-4). Review round 5 (2026-12-11) bound the player's consent to what it named, made every confirmed restart one operation that writes the readable save last, and added liveness checks to the model test; see [Amendments, review round 5](#amendments-2026-12-11-review-round-5). On 2026-12-13 the owner decided that files a newer version may have written are kept, not treated as holding nothing; see [Amendment (2026-12-13)](#amendment-2026-12-13-files-a-newer-version-may-have-written-are-kept).
 
 ## Context
 
@@ -15,7 +15,7 @@ The usual desktop pattern, writing a temporary file and renaming it over the old
 - Each role has two slot files, `<adventure>/slot0/<role>.sav` and `<adventure>/slot1/<role>.sav`, relative to the saves `Storage` root. The platform chooses that root: `/tandem/saves` on the SD card, and one directory per simulated player on the desktop. The slots sit in separate directories, so their directory entries never share a directory sector. A torn write of that sector, while a file is closed, then can't damage both slots at once [I; ESP-IDF v5.5.5 FatFs source, embedded research]. (Corrected 2026-12-10: this sentence first said "FAT sector". The two files can still share a sector of the FAT itself; see the residual risks.)
 - A save record is text: a format line, a sequence number, the adventure and role, the scene, the flags and the items, then a CRC-32 over everything before it.
 - **Saving** overwrites the slot that does *not* hold the newest valid record, with the sequence number one higher. (Amended in review round 4, [R2](#nothing-is-written-over-slots-that-changed-r2): first it reads both slots again, and writes nothing unless they still hold what the game loaded or last saved.)
-- **Loading** reads both slots, keeps those that parse, have a matching CRC, a known format and the right adventure and role, and uses the one with the higher sequence. If neither is valid, the role starts fresh, and the screen says so if a save file existed. (Amended 2026-12-10, #1: if a slot's read *fails* and no slot is valid, the role doesn't start fresh; see [Unreadable slots fail closed](#unreadable-slots-fail-closed-2026-12-10-1). Amended again in review round 4, [R1](#a-slot-that-cant-be-read-holds-the-role-even-beside-a-valid-one-r1): a slot whose read fails holds the role even beside a valid one.)
+- **Loading** reads both slots, keeps those that parse, have a matching CRC, a known format and the right adventure and role, and uses the one with the higher sequence. If neither is valid, the role starts fresh, and the screen says so if a save file existed. (Amended 2026-12-10, #1: if a slot's read *fails* and no slot is valid, the role doesn't start fresh; see [Unreadable slots fail closed](#unreadable-slots-fail-closed-2026-12-10-1). Amended again in review round 4, [R1](#a-slot-that-cant-be-read-holds-the-role-even-beside-a-valid-one-r1): a slot whose read fails holds the role even beside a valid one. Amended 2026-12-13: so does a record of a later format, or a file over the size limit; see [below](#amendment-2026-12-13-files-a-newer-version-may-have-written-are-kept).)
 - **Content that changed since the save** (an updated game on the card): unknown items are dropped, flags are kept, and if the saved scene no longer exists the role goes back to its start scene.
 
 - **A save counts only once it is verified:** the record is read back, decoded, and compared with the state that was saved. Only then is that slot the newest. Otherwise the next save goes to the same slot again.
@@ -134,7 +134,7 @@ The model test (`engine/tests/test_save_model.cpp`) plays random sequences of sa
 - **The consent covers exactly what the confirmation named** (amended in review round 5, P1): the slot that couldn't be read and the bytes of the readable record (`SaveSlots::Consent`). If by the time it is confirmed another slot fails, both fail, or the readable record is a different one (a flaky card, another card), nothing loads or is replaced, and the saves error shows again with what is wrong now. If neither slot fails any more, the slots open as usual and the newest record loads. Before this, the agreement went to whichever slot failed at the later open, and a flaky card could lose its newer slot.
 - **When the save that can be read is the role's starting point** (its start scene, no flags or items), such as the fresh start a restart that failed part-way left behind, the confirmation says so ("That save is the role's starting point."; round 5 re-check, N1). The saves error's "Your saved progress is left untouched until it can be" is left as it is: it says what the game will do from then on, which stays true, the screen after the failed restart already said what it left, and after a power cycle the game can't tell a restart touched the file.
 - **Once given, it covers the named slot whatever that slot later holds or reads as** (round 5, U4), until a save replaces it. A slot that reads again, still holding its old record, used to make every later save a "change". A different card is still caught, because the newest record must match byte for byte.
-- **Unchanged:** a torn, corrupt or oversized file, or a record of another adventure or role, holds nothing to keep, so it is still ignored and overwritten. Restart this role stays on the menu.
+- **Unchanged:** a torn, corrupt or oversized file, or a record of another adventure or role, holds nothing to keep, so it is still ignored and overwritten. Restart this role stays on the menu. (Amended 2026-12-13: an oversized file, and a record of a later save format, are now kept; see [below](#amendment-2026-12-13-files-a-newer-version-may-have-written-are-kept).)
 
 ### Nothing is written over slots that changed (R2)
 
@@ -239,3 +239,71 @@ A restart in play that wasn't done now sets the failed-save state, so the footer
 - **The behaviour, unchanged:** a confirmed Restart this role writes over the current adventure and role's slots on the card that is in the device, whatever they hold, including saves the change check found were not the ones this game loaded or last saved. That is what makes it the way out of saves that changed ([Every confirmed restart writes over what the slots hold](#every-confirmed-restart-writes-over-what-the-slots-hold-p3-p5)).
 - **The owner's decision (2026-12-12):** accepted as it is for the first release, whose sessions never swap cards while the device is powered. No persistence change, and still no lock or atomic protection against a second writer ([N4](#what-the-change-check-is-and-isnt-n4)).
 - **Tracked:** a clearer, stronger confirmation when the saves changed, as an early post-release improvement ([#15](https://github.com/skwid138/tandem/issues/15)).
+
+## Amendment (2026-12-13): files a newer version may have written are kept
+
+### The hazard
+
+- **Before:** an engine that couldn't decode a slot treated it as holding nothing. A newer version of the game saves to the slot that doesn't hold its newest record, so after an update the other slot often still holds this engine's older record. With both on the card, this engine:
+  1. played on from the older record (a silent step back);
+  2. then its next save went to the other slot, and wrote over the newer progress.
+
+  The same went for a file over `kMaxSaveRecordBytes`, which this engine never reads (verified in `save.cpp` at `911f512`; reproduced by `engine/tests/test_save_protection.cpp` against it).
+- **The owner's decision (2026-12-13):** protect such files.
+  - Keep the two slots, the record format and its version (`tandem-save 1`), `kMaxSaveRecordBytes`, the paths and every rule above.
+  - No versioned save paths. They were considered on 2026-12-13 and withdrawn: they bring silent rollback after a downgrade, and forks after an upgrade.
+
+### What is kept
+
+`SaveSlots::open` reads each slot as before, with the same 4,096-byte limit. A slot is **kept** when it holds:
+
+- **a record of a later format:** the first line is `tandem-save N`, N a decimal number without a leading zero, N ≠ 1, of any length (no number is parsed), ending in `\n` (`isLaterSaveFormat`). This engine can't check the rest of such a record (its CRC, adventure or role), so it doesn't try;
+- **a file over 4,096 bytes.** `Storage::read` reports it as too large before reading anything, so it costs no RAM. This engine never writes one, but a later version might.
+
+Still **holding nothing**, as before:
+
+- torn or corrupt records of this format. G1 relies on that: the other slot holds the previous save;
+- files torn within their first line (no version's record lacks a whole first line);
+- first lines no version writes: a leading zero, a sign, extra spaces, `\r`, anything but digits;
+- files without the `tandem-save ` start;
+- this format's records of another adventure or role.
+
+### What the game does
+
+- **At open,** a kept slot makes the role `Unavailable`, even beside a valid record. Nothing loads. `SaveSlots::problem()` says why (`LaterFormat` or `TooLarge`), and `unreadablePath()` names the first slot that couldn't be used.
+- **The error** says what would help:
+  - a later format: "Save file … is from a newer version of the game, which may be needed to play on from it. Your saved progress is left untouched.";
+  - an oversized file: "… is too large for this version of the game. It may be from a newer version, …".
+
+  Enter retries, as for any saves error.
+- **No "Use the save that can still be read"** is offered beside a kept file. That entry is consent to replace one file in exchange for an older record. For a file a newer version wrote, it would be a deliberate step back that the narrow consent mechanism wasn't made to inform, so it is left out.
+- **Only a confirmed Restart this role replaces a kept file.** From that error, its confirmation adds: "That includes the save file this version of the game can't read, which may hold newer progress." The restart itself is unchanged: consent to lose whatever the slots hold, read afresh when it runs.
+- **The check before every save** refuses (`Failure::Changed`) a kept file in the slot a save would replace: a newer game on the same card, or the card swapped, since the slots were opened. An oversized file there was overwritable before (round 5, P6).
+
+### Consent and current evidence
+
+- **The consent to replace a slot whose read failed** (R1, P1) still names that slot and the bytes of the readable record. It applies only if, at the consented open, the slots are still as named and no slot is kept. So if the unreadable slot now reads and holds a later format's record, or the named readable record has become one, nothing loads and nothing is written.
+- **Once applied,** the consent covers the named slot whatever it later reads as, until a save replaces it (U4, unchanged), including a later version's file. Its confirmation said the file "will be replaced, and any progress it holds will be lost", without anyone knowing what it held.
+
+### The rule for later formats
+
+- Every later save format must begin with the line `tandem-save N`, N > 1, written as above, so that engines from this one on keep its records.
+- A later version that raises the record size is protected too: older engines keep its files as too large.
+- A later version must not rely on an engine from before this amendment keeping anything.
+
+### Limits of the protection
+
+- **Only engines from this amendment on protect.** Builds before it treat these files as holding nothing, and a later version can't change that. No build has been released to players yet, so only development builds are affected.
+- **Fail closed:**
+  - A corruption that turns this format's version digit into another digit (`tandem-save 1` → `tandem-save 3`) makes a record look like a later one: the role is held, instead of falling back to the other slot.
+  - A later version's torn record whose first line survived is kept, though that version would ignore it.
+  - A later format's record of another adventure or role, copied into this path, is kept.
+
+  The way out of each: the newer version, or Restart this role.
+- **Unchanged:** a Restart in play writes over whatever the slots hold, including a later version's file put on the card mid-game (2026-12-12, C2; [#15](https://github.com/skwid138/tandem/issues/15)).
+- **Proven as logic only:**
+  - host tests (`engine/tests/test_save_protection.cpp`, and the cases in `test_save.cpp` and `test_persistence.cpp` that this amendment reversed);
+  - the model test's invariant I5 (a newer version saves on either card; its files are never written over without consent, and nothing loads beside them);
+  - the targeted mutation check.
+
+  Not on an SD card [HW].

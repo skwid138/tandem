@@ -12,6 +12,8 @@ namespace tandem::detail {
 namespace {
 
 constexpr std::string_view kHeader = "tandem-save 1\n";
+// What every version's first line starts with (isLaterSaveFormat).
+constexpr std::string_view kMagic = "tandem-save ";
 constexpr std::size_t kCrcLineLength = 12;  // "crc " + 8 hex digits
 constexpr std::uint64_t kMaxSequence = std::numeric_limits<std::uint64_t>::max();
 
@@ -222,6 +224,28 @@ bool decodeSaveRecord(std::string_view data, std::string_view adventureId, std::
   return true;
 }
 
+bool isLaterSaveFormat(std::string_view data) {
+  if (data.substr(0, kMagic.size()) != kMagic) {
+    return false;
+  }
+  const std::size_t end = data.find('\n', kMagic.size());
+  if (end == std::string_view::npos) {
+    return false;  // torn within its first line: no version's record
+  }
+  // Digits only, no leading zero, and not this format. No number is parsed,
+  // so no version, however long, can overflow anything.
+  const std::string_view version = data.substr(kMagic.size(), end - kMagic.size());
+  if (version.empty() || version[0] == '0' || version == "1") {
+    return false;
+  }
+  for (char c : version) {
+    if (c < '0' || c > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
 std::string slotPath(std::string_view adventureId, std::string_view roleId, int slot) {
   std::string p(adventureId);
   p += "/slot";
@@ -242,11 +266,13 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
   consent_ = Consent{};
   replaceable_ = -1;
   unreadablePath_.clear();
+  problem_ = Problem::None;
   newestRecord_.clear();
   writtenCount_ = 0;
   bool anyFile = false;
   int failed = -1;  // the first slot that couldn't be read
   int failures = 0;
+  int kept = 0;  // slots holding a file a later version may have written
   SaveRecord newest;
   std::string newestBytes;
   for (int slot = 0; slot < 2; ++slot) {
@@ -259,12 +285,26 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
     anyFile = true;
     // A read that failed says nothing about the bytes: the slot may hold
     // good progress (a card pulled or not yet remounted).
+    Problem here = Problem::None;
     if (data.status == ReadResult::Status::Failed) {
       ++failures;
-      if (unreadablePath_.empty()) {
-        unreadablePath_ = path;
+      here = Problem::ReadFailed;
+      if (failed < 0) {
         failed = slot;
       }
+    } else if (data.status == ReadResult::Status::TooLarge) {
+      // This engine never writes a record this large, and doesn't read one
+      // (it would only cost RAM), so it can't tell a later version's record
+      // from anything else: kept (amendment of 2026-12-13).
+      ++kept;
+      here = Problem::TooLarge;
+    } else if (data.ok() && isLaterSaveFormat(data.data)) {
+      ++kept;
+      here = Problem::LaterFormat;
+    }
+    if (here != Problem::None && unreadablePath_.empty()) {
+      unreadablePath_ = path;
+      problem_ = here;
     }
     SaveRecord record;
     if (!data.ok() || !decodeSaveRecord(data.data, adventureId, roleId, record)) {
@@ -277,6 +317,17 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
       newest = std::move(record);
       newestBytes = data.data;
     }
+  }
+  // A file a later version may have written holds the role, even beside a
+  // valid record: a newer game saves to the slot that doesn't hold its
+  // newest record, so the other slot may well hold this engine's older one.
+  // Playing on from that would go back silently, and the next save would
+  // replace the newer progress. No consent is offered: only a confirmed
+  // restart replaces it (amendment of 2026-12-13).
+  if (kept > 0) {
+    newestSlot_ = -1;
+    newestSequence_ = 0;
+    return Found::Unavailable;
   }
   // A slot that couldn't be read may hold the newest progress: saves
   // alternate, so it may be the newer of the two. Starting fresh would save
@@ -398,6 +449,13 @@ bool SaveSlots::unchanged() {
         return false;
       }
       continue;
+    }
+    // A file a later version may have written since the slots were opened
+    // (a newer game on the same card, or the card swapped): kept, as open()
+    // keeps it (amendment of 2026-12-13).
+    if (data.status == ReadResult::Status::TooLarge || (data.ok() && isLaterSaveFormat(data.data))) {
+      lastFailure_ = Failure::Changed;
+      return false;
     }
     SaveRecord record;
     if (!data.ok() || !decodeSaveRecord(data.data, adventureId_, roleId_, record)) {
@@ -527,6 +585,7 @@ SaveSlots::Restarted SaveSlots::restart(const PortableState& fresh) {
   replaceable_ = -1;
   consent_ = Consent{};
   unreadablePath_.clear();
+  problem_ = Problem::None;
   lastFailure_ = Failure::None;
   result.done = true;
   return result;

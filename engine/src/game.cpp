@@ -103,6 +103,11 @@ constexpr std::string_view kUnsavedExhausted =
 constexpr std::string_view kLeaveWithout = " Leave without it? It will be lost.";
 constexpr std::string_view kConfirmRestart =
     "Start this role over from the beginning? All of its progress will be lost.";
+// From the saves error over a file this version can't read but a newer one
+// may have written (SaveSlots::Problem): the restart replaces it too, and
+// the player should know before agreeing.
+constexpr std::string_view kConfirmRestartKept =
+    " That includes the save file this version of the game can't read, which may hold newer progress.";
 // Then the file that can't be read, then the end.
 // It may go back: the save that can't be read may be the newer one.
 constexpr std::string_view kConfirmPlayReadable =
@@ -438,6 +443,24 @@ struct Game::Impl {
   }
 
   void showUnreadableSaves() {
+    // What would help: a retry once the card reads again, or a newer
+    // version of the game for a file this one keeps but can't read
+    // (ADR-0004, amendment of 2026-12-13).
+    switch (slots.problem()) {
+      case SaveSlots::Problem::LaterFormat:
+        showSavesError("Save file " + slots.unreadablePath() +
+                       " is from a newer version of the game, which may be needed to play on from it. Your saved "
+                       "progress is left untouched.");
+        return;
+      case SaveSlots::Problem::TooLarge:
+        showSavesError("Save file " + slots.unreadablePath() +
+                       " is too large for this version of the game. It may be from a newer version, which may be "
+                       "needed to play on from it. Your saved progress is left untouched.");
+        return;
+      case SaveSlots::Problem::None:
+      case SaveSlots::Problem::ReadFailed:
+        break;
+    }
     showSavesError("Save file " + slots.unreadablePath() +
                    " can't be read. Your saved progress is left untouched until it can be.");
   }
@@ -876,6 +899,11 @@ struct Game::Impl {
         // Losing progress takes a second, deliberate key press.
         confirming = true;
         confirmEntry = MenuEntry::Restart;
+        confirmText = std::string(kConfirmRestart);
+        if (menuReturn == ScreenId::Error && savesError &&
+            (slots.problem() == SaveSlots::Problem::LaterFormat || slots.problem() == SaveSlots::Problem::TooLarge)) {
+          confirmText += kConfirmRestartKept;
+        }
         rebuild();
         break;
       case MenuEntry::ChooseRole:
@@ -1322,8 +1350,7 @@ struct Game::Impl {
       }
       case ScreenId::Menu:
         if (confirming) {
-          appendText(confirmEntry == MenuEntry::Restart ? kConfirmRestart : std::string_view(confirmText), text,
-                     lines);
+          appendText(confirmText, text, lines);
           break;
         }
         for (int k = 0; k < menuCount; ++k) {

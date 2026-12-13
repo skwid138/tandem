@@ -403,7 +403,8 @@ TEST_CASE("an invalid slot is ignored; with no valid slot the role starts fresh"
       {"newer slot corrupt", good, true, corrupt, true, SaveSlots::Found::Record, 1},
       {"newer slot empty", good, true, "", true, SaveSlots::Found::Record, 1},
       {"newer slot truncated", good, true, newerGood.substr(0, 30), true, SaveSlots::Found::Record, 1},
-      {"newer slot an unknown format", good, true, newerFormat, true, SaveSlots::Found::Record, 1},
+      // Kept, not ignored: a later format's record (amendment of 2026-12-13).
+      {"newer slot a later format", good, true, newerFormat, true, SaveSlots::Found::Unavailable, -1},
       {"newer slot another role's", good, true, otherRole, true, SaveSlots::Found::Record, 1},
       {"newer slot another adventure's", otherAdventure, true, good, true, SaveSlots::Found::Record, 1},
       {"both invalid", corrupt, true, "garbage", true, SaveSlots::Found::Unreadable, -1},
@@ -559,7 +560,9 @@ TEST_CASE("bad bytes at start fall back to the other slot or a fresh start") {
   const Filter garbageBoth = [](const std::string&, const ReadResult&) { return okRead("tandem-save 1\nseq 9\n"); };
   // A newest slot that can't be read at all is another matter (review
   // round 4, R1): see "a slot that can't be read beside a readable one".
-  for (const Filter& f : {truncateNewest, corruptNewest, garbageNewest, missingNewest, tooLargeNewest}) {
+  // So is an oversized one since 2026-12-13: kept as possibly a later
+  // version's record (test_save_protection.cpp).
+  for (const Filter& f : {truncateNewest, corruptNewest, garbageNewest, missingNewest}) {
     FaultyStorage storage(card);
     storage.readFilter = f;
     SaveSlots slots(storage);
@@ -572,13 +575,19 @@ TEST_CASE("bad bytes at start fall back to the other slot or a fresh start") {
   SaveSlots slots(storage);
   PortableState loaded;
   CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unreadable);
-  // An oversized slot still counts as a save file that existed, and isn't
-  // ours. A slot that couldn't be read at all may be perfectly good: see the
-  // next test.
+  // An oversized newest slot holds the role (amendment of 2026-12-13): it
+  // may be a later version's record, and isn't read.
+  FaultyStorage s1(card);
+  s1.readFilter = tooLargeNewest;
+  SaveSlots slots1(s1);
+  CHECK(slots1.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  CHECK(slots1.problem() == SaveSlots::Problem::TooLarge);
+  // Both oversized: likewise, where before the role started fresh
+  // (Unreadable) and soon wrote over both.
   FaultyStorage s2(card);
   s2.readFilter = [](const std::string&, const ReadResult&) { return statusRead(ReadResult::Status::TooLarge); };
   SaveSlots slots2(s2);
-  CHECK(slots2.open("mini", "solo", loaded) == SaveSlots::Found::Unreadable);
+  CHECK(slots2.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
 }
 
 TEST_CASE("slots that can't be read, with no valid record, are unavailable: nothing is saved over them") {
@@ -1596,17 +1605,21 @@ TEST_CASE("equal sequences in both slots don't block saving: the one open() didn
   CHECK(sameState(loaded, stepState(3)));
 }
 
-TEST_CASE("an oversized file in the slot a save replaces holds nothing to keep: the save goes ahead") {
-  // Oversized files stay overwritable (review round 4, R1); the check
-  // before a save must treat them so too (round 5, P6).
+TEST_CASE("an oversized file in the slot a save replaces is kept: the save is refused as a change") {
+  // Superseded 2026-12-13 (ADR-0004 amendment): oversized files were
+  // overwritable (review round 4, R1; round 5, P6). Now one may be a later
+  // version's record, so the check before a save keeps it, as open() does,
+  // and says the slots changed rather than blaming the card.
   MemoryStorage card = twoSaves();  // slot 1 newest: the next save replaces slot 0
   SaveSlots slots(card);
   PortableState loaded;
   REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
   card.files[kSlot0] = std::string(kMaxSaveRecordBytes + 1, 'x');
-  CHECK(slots.save(stepState(3)));
-  REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
-  CHECK(sameState(loaded, stepState(3)));
+  const auto before = card.files;
+  CHECK_FALSE(slots.save(stepState(3)));
+  CHECK(slots.lastFailure() == SaveSlots::Failure::Changed);
+  CHECK(card.files == before);
+  CHECK(reopen(card, loaded) == SaveSlots::Found::Unavailable);
 }
 
 TEST_CASE("after a restart, the slot the player had agreed to replace is checked like any other") {
