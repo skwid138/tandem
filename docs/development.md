@@ -12,14 +12,14 @@ How the project is built and checked, how to run each CI job on your own machine
 
 ### Check names
 
-These are the exact names GitHub shows, for use as required status checks:
+These are the exact names GitHub shows, for use as required status checks. Since 2026-12-12 (22:58Z) the "Protect Main" ruleset requires ten: the nine from `build and test (Linux, GCC)` to `gitleaks / gitleaks`, and `firmware gate`, which the owner added after it had passed on pull requests and on `main`. `firmware changes` and `firmware build (PlatformIO, Linux)` stay unrequired:
 
 | Check | Job | Runs |
 |---|---|---|
 | `build and test (Linux, GCC)` | `ci.yml` `desktop` | CMake build of everything with GCC 15 on Ubuntu 26.04 and SDL2 2.32 from apt; all CTest tests, including the walkthroughs, the simulator under SDL's dummy video driver, the font table check and the content validation of the reference adventures (`content/example`, `content/lighthouse`) |
 | `build and test (macOS, Apple clang)` | `ci.yml` `desktop` | the same on macOS 26 with Apple clang and Homebrew's `sdl2-compat` |
 | `sanitizers (Linux, Clang, ASan and UBSan)` | `ci.yml` `sanitizers` | engine, host and headless runner tests built with AddressSanitizer (leak detection on) and UndefinedBehaviorSanitizer, every finding fatal; Clang 21, the image's default `clang++` |
-| `firmware host tests (Linux, GCC)` | `ci.yml` `firmware-host` | `firmware/cardputer/host-tests` (CTest), and every `firmware/cardputer/scripts/test_*.py`: the image check, the wrong-device gate that runs before flash writes (against a fake esptool), the SD card check (against a fake `diskutil`), the card manifest and the status summary. Each must end in a plain `OK`; a skip, an expected failure or no tests fails the job |
+| `firmware host tests (Linux, GCC)` | `ci.yml` `firmware-host` | `firmware/cardputer/host-tests` (CTest), and every `firmware/cardputer/scripts/test_*.py`: the image check, the wrong-device gate that runs before flash writes (against a fake esptool), the factory backup check every flash write requires (against a fake esptool and a synthetic 8 MiB flash), the SD card check (against a fake `diskutil`), the card manifest and the status summary. Each must end in a plain `OK`; a skip, an expected failure or no tests fails the job |
 | `content validator (Python 3.12)` | `ci.yml` `validator` | in `tools/validate`: `uv sync --locked`, ruff, ruff format, mypy, pytest, and the validator on `content/example` |
 | `content validator (Python 3.13)` | `ci.yml` `validator` | the same on 3.13 |
 | `content validator (Python 3.14)` | `ci.yml` `validator` | the same on 3.14 |
@@ -27,7 +27,7 @@ These are the exact names GitHub shows, for use as required status checks:
 | `gitleaks / gitleaks` | `secret-scan.yml` | the secret scan |
 | `firmware changes` | `firmware.yml` `changes` | [`firmware_gate.py`](../.github/scripts/firmware_gate.py) `classify`: build or skip, with the reason and every changed path in the summary |
 | `firmware build (PlatformIO, Linux)` | `firmware.yml` `build` | the firmware build, only when `firmware changes` decided to build; **not** for a required check, because it is skipped otherwise |
-| `firmware gate` | `firmware.yml` `gate` | always: passes only if the classification succeeded and was honoured (a required build succeeded, or an unneeded one was skipped). **This is the firmware check to require**, once it has been seen on a pull request |
+| `firmware gate` | `firmware.yml` `gate` | always: passes only if the classification succeeded and was honoured (a required build succeeded, or an unneeded one was skipped). **This is the firmware check to require**, and the ruleset has required it since 2026-12-12, after it had passed on pull requests and on `main` |
 
 **Why the gate job exists.** A required check from a workflow filtered by path never reports on a pull request that doesn't touch those paths, so GitHub would wait for it forever. So the firmware workflow has no path filter. It runs on every pull request, decides for itself, and reports one stable check, `firmware gate`, that is always there.
 
@@ -125,6 +125,13 @@ actionlint picks up `.github/actionlint.yaml`, which only silences its unknown-l
 - A new push to a pull request cancels that pull request's older run. Every other run (each push to `main`, each manual dispatch) gets a concurrency group of its own (`github.run_id`), so it is never cancelled. A shared group for `main` would not do: GitHub keeps at most one pending run per group and cancels the one it replaces, and `queue: max`, which lifts that, can't be combined with `cancel-in-progress` and isn't known to actionlint 1.7.12 [V: [workflow syntax, `concurrency`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency), 2026-12-10].
 - Runner images are pinned by label (`ubuntu-26.04`, `macos-26`), so a move of `ubuntu-latest` can't silently change the compiler. Moving to a new image is a deliberate edit. Labels and compilers: [actions/runner-images](https://github.com/actions/runner-images#available-images) README and `images/ubuntu/toolsets/toolset-2604.json` (GCC 15.2 as `g++`, Clang 21 as `clang++`) at commit `1937559d`, 2026-12-10 [V]; Ubuntu 26.04's `libsdl2-dev` is SDL 2.32.10 [V: packages.ubuntu.com, 2026-12-10].
 
+### Code scanning (CodeQL)
+
+The owner turned on GitHub's CodeQL **default setup** on 2026-12-12. It is a repository setting, not a workflow in this repository, and not a required check. As configured then [V: the repository's code-scanning API]: C/C++ and Python, the default query suite, a weekly schedule; C/C++ is analysed with `build-mode: none`, so CodeQL reads the sources without building them, and its results can be less precise than a traced build's.
+
+- **The first analysis** ran on `main` at `9efbdfd`, before PR #14's merge: it scanned 104 of 105 C++ files and 1 of 1 C file, and Python. It found one alert, a potential use after free (`cpp/use-after-free`) in the vendored `third_party/doctest/doctest.h`, in `String::operator+=`. Whether it is a true positive is not settled [?]: the flagged read follows the line that replaces the freed pointer [I]. doctest runs only in host tests and is never in the firmware. The alert is the owner's to dismiss or keep, and the header stays as vendored ([PROVENANCE](../third_party/PROVENANCE.md)).
+- **Not yet established** on 2026-12-12: an analysis whose results cover the whole merged code (the engine's later files, the firmware and its scripts). The push of `e3cae1a` came while the setup was being configured and has no analysis of its own. A pull request's analysis extracts the whole tree but reports only what lies in the pull request's changes: on PR #16 it said "Persisted 89 diff range(s) across 14 file(s)" and found nothing there, in C/C++ or Python [V: its run log]. The next push to `main`, or the weekly run, analyses the whole tree.
+
 ## Firmware in CI
 
 **Decision (2026-12-10):** build the firmware in CI on Linux, build only, in its own workflow. Nothing is uploaded.
@@ -153,11 +160,11 @@ Reproducibility:
 - `scripts/reproducible.py` sets `SOURCE_DATE_EPOCH` to the commit time and maps build paths, and the version string `X.Y.Z+g<commit>` is part of the image. The workflow builds the `cardputer` image twice from clean on the same runner and fails unless the two are byte-identical. It also fails on a `.dirty` version.
 - A CI digest is **not** expected to match the digests recorded on the development Mac: a pull request builds GitHub's merge commit, so the version string differs, and toolchain packages for other hosts embed their own paths [S: the maintainer's cardputer-lab `research/meshcore-builds/README.md`]. CI therefore checks rebuild stability on Linux, not equality with the Mac.
 
-Why not a required check, and not more:
+Why the build itself is not a required check, and not more:
 
-- It depends on the PlatformIO registry, PyPI and GitHub being reachable; an outage there says nothing about the change, and should not block a merge.
-- A path-filtered workflow can't be a required check (see [Check names](#check-names)).
+- *(Written when no firmware check was required. Since 2026-12-12 `firmware gate` is required, and it fails when a needed build fails, so the outage below now blocks the merge of a firmware-affecting pull request until the workflow is re-run. Documentation and content changes still skip the build.)* It depends on the PlatformIO registry, PyPI and GitHub being reachable; an outage there says nothing about the change, and should not block a merge.
+- A path-filtered workflow can't be a required check (see [Check names](#check-names)): hence the always-reporting `firmware gate`.
 - No macOS firmware build: the digests already differ by host, macOS runners are slower to start, and the development Mac builds the firmware anyway.
 - No artifacts: a downloadable `firmware.bin` from CI would look like a release. Writing firmware to a device stays an owner action ([hardware validation plan](hardware-validation-plan.md)).
 
-Limits: until the first real runs, everything about this workflow on GitHub (download times, cache size, the Linux rebuild being byte-identical) is expected, not measured [I].
+Limits: until the first real runs, everything about this workflow on GitHub (download times, cache size, the Linux rebuild being byte-identical) was expected, not measured [I]. **Measured since (2026-12-12):** on the push of `e3cae1a` to `main` ([run 49030664806](https://github.com/skwid138/tandem/actions/runs/49030664806)) the cache missed, the build job took about 4.5 minutes and saved a 1.15 GB cache (`platformio-Linux-X64-4e9e9a7e…`); the next run restored it and built in about 3 minutes ([run 49030941616](https://github.com/skwid138/tandem/actions/runs/49030941616)). Both rebuilt the game byte-identically on the runner [V].

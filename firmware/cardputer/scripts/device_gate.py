@@ -67,7 +67,20 @@ import tempfile
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
-DEFAULT_ESPTOOL = REPO_ROOT / ".cache" / "platformio" / "packages" / "tool-esptool" / "esptool"
+
+
+def default_esptool():
+    """The pinned esptool in the PlatformIO core directory the build uses.
+
+    PLATFORMIO_CORE_DIR, when set, names that directory: the session setup
+    exports it, and one core directory may serve several checkouts (firmware
+    README), so this checkout may have no .cache of its own. Without it, the
+    README's default layout: .cache/platformio in this checkout.
+    """
+    core = os.environ.get("PLATFORMIO_CORE_DIR")
+    base = Path(core) if core else REPO_ROOT / ".cache" / "platformio"
+    return base / "packages" / "tool-esptool" / "esptool"
+
 
 EXPECTED_CHIP = "ESP32-S3"
 EXPECTED_FLASH_SIZE = "8MB"
@@ -293,10 +306,10 @@ def load_mac_list(path):
 # --- Talking to the device (read-only) ---
 
 
-def run_esptool(esptool, port, args):
+def run_esptool(esptool, port, args, timeout=180):
     cmd = [str(esptool), "--chip", "esp32s3", "--port", port, "--before", "no-reset", "--after", "no-reset", *args]
     try:
-        out = subprocess.run(cmd, capture_output=True, text=True, timeout=180, check=False)
+        out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
     except subprocess.TimeoutExpired as e:
         raise EsptoolError(f"esptool {args[0]} timed out") from e
     except OSError as e:
@@ -441,11 +454,8 @@ def cmd_identify(args, deny):
     return result
 
 
-def load_target(path):
-    try:
-        record = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError) as e:
-        raise UsageError(f"cannot read the target record {path}: {e}") from e
+def target_mac(record, path):
+    """The MAC of a parsed target record written by identify; UsageError if it is not one."""
     mac = record.get("mac") if isinstance(record, dict) else None
     if (not isinstance(record, dict) or record.get("version") != 1 or record.get("command") != "identify"
             or record.get("ok") is not True or not isinstance(mac, str) or not MAC_RE.match(mac)):
@@ -453,14 +463,28 @@ def load_target(path):
     return mac
 
 
-def cmd_check(args, deny):
-    target = load_target(args.target)
-    facts, _ = read_device(args.esptool, args.port, with_table=False)
+def load_target(path):
+    try:
+        record = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise UsageError(f"cannot read the target record {path}: {e}") from e
+    return target_mac(record, path)
+
+
+def check_target(esptool, port, target, deny):
+    """The device facts on `port`, and why it is not the target with MAC `target` ([] if it is)."""
+    facts, _ = read_device(esptool, port, with_table=False)
     reasons = refusals_for(facts, deny)
     if len(facts["macs"]) == 1 and facts["macs"][0] != target:
         reasons.append("the MAC is not the target's: wrong device or wrong port")
     if target in deny:
         reasons.append("the target record's MAC is on a deny list")
+    return facts, reasons
+
+
+def cmd_check(args, deny):
+    target = load_target(args.target)
+    facts, reasons = check_target(args.esptool, args.port, target, deny)
     return {"version": 1, "command": "check", "ok": not reasons, "refusals": reasons, "device": facts}
 
 
@@ -472,8 +496,9 @@ def main(argv=None):
                            ("check", "confirm the device is the recorded target (before every write)")):
         p = sub.add_parser(name, help=helptext)
         p.add_argument("--port", required=True, help="serial port of the device in download mode")
-        p.add_argument("--esptool", default=str(DEFAULT_ESPTOOL),
-                       help="esptool executable (default: the pinned PlatformIO package)")
+        p.add_argument("--esptool", default=str(default_esptool()),
+                       help="esptool executable (default: the pinned package in $PLATFORMIO_CORE_DIR, "
+                            "else in this checkout's .cache/platformio)")
         p.add_argument("--deny-mac-file", action="append", default=[],
                        help="file of MACs that must never be written to, one per line (repeatable)")
         if name == "identify":

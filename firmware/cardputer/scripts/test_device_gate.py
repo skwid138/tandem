@@ -690,5 +690,24 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(device_gate.filesystem_partitions(entries), [])
 
 
+class DefaultEsptoolTest(unittest.TestCase):
+    """The default esptool follows PLATFORMIO_CORE_DIR: one core directory may serve several checkouts."""
+
+    def test_core_dir_from_the_environment(self):
+        saved = os.environ.get("PLATFORMIO_CORE_DIR")
+        try:
+            os.environ["PLATFORMIO_CORE_DIR"] = "/shared/tools/platformio"
+            self.assertEqual(device_gate.default_esptool(),
+                             Path("/shared/tools/platformio/packages/tool-esptool/esptool"))
+            del os.environ["PLATFORMIO_CORE_DIR"]
+            self.assertEqual(device_gate.default_esptool(),
+                             device_gate.REPO_ROOT / ".cache/platformio/packages/tool-esptool/esptool")
+        finally:
+            if saved is None:
+                os.environ.pop("PLATFORMIO_CORE_DIR", None)
+            else:
+                os.environ["PLATFORMIO_CORE_DIR"] = saved
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

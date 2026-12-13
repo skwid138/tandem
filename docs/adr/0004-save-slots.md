@@ -231,3 +231,11 @@ A restart in play that wasn't done now sets the failed-save state, so the footer
 
 - **Found by the closeout review (P-A):** "kept" first meant "the newest record the restart could read". A read that failed during the restart made it keep an older record while it tore the newer one, and the screen said the progress was as it was. `Restarted::keptLatest` now compares the kept record with the one remembered, and a mismatch counts as unknown.
 - **Conservative [I]:** a restart refused by a card that writes nothing, before a role has saved twice, reads its empty slot back as Missing and reports saving failed, though nothing changed. Accepted: a false alarm is safer than a silent loss. The Problem cue follows it.
+
+## Amendment (2026-12-12, after the merge)
+
+### A confirmed restart on a card whose saves changed: accepted for the first release (C2)
+
+- **The behaviour, unchanged:** a confirmed Restart this role writes over the current adventure and role's slots on the card that is in the device, whatever they hold, including saves the change check found were not the ones this game loaded or last saved. That is what makes it the way out of saves that changed ([Every confirmed restart writes over what the slots hold](#every-confirmed-restart-writes-over-what-the-slots-hold-p3-p5)).
+- **The owner's decision (2026-12-12):** accepted as it is for the first release, whose sessions never swap cards while the device is powered. No persistence change, and still no lock or atomic protection against a second writer ([N4](#what-the-change-check-is-and-isnt-n4)).
+- **Tracked:** a clearer, stronger confirmation when the saves changed, as an early post-release improvement ([#15](https://github.com/skwid138/tandem/issues/15)).

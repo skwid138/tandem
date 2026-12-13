@@ -43,7 +43,7 @@ host-tests/           doctest tests for the pure C++ parts
 
 ## Build
 
-Run from the repository root. The commands are zsh- and bash-safe.
+Run from the repository root. The commands are zsh- and bash-safe. They use the default layout, the toolchain in this checkout's `.cache/`; if it is installed in another checkout, use that folder (`$TOOLS` below) wherever a command says `.cache`.
 
 One-time setup of PlatformIO Core 6.2.0:
 
@@ -82,17 +82,17 @@ Before linking, it checks that the one `tandem-engine` library actually compiled
 
 **It can't stop everything.** PlatformIO installs libraries and creates the build folder before any `pre:` script runs. So with a shared `PLATFORMIO_LIBDEPS_DIR`, `pio run` can still write a link into the other checkout's folder before the guard refuses. Then both checkouts refuse to build until you delete it, which fails safe. CI checks that the pre-link check actually ran in both environments.
 
-**Building a worktree:** the `.cache` of the main checkout serves every worktree. Set `MAIN` to the main checkout and `WT` to the worktree, as absolute paths:
+**Building another checkout or a worktree:** one installation, wherever its one-time setup ran, serves every checkout. `TOOLS` is the `.cache` folder that holds it (`platformio/` and `pio-venv/`): the main checkout's after the setup above, or whichever checkout's `.cache` the setup actually ran in. Don't download a second copy, and don't move a working one; check what exists first (`"$TOOLS/pio-venv/bin/pio" --version` prints 6.2.0). Set `TOOLS`, and `WT` to the checkout to build, as absolute paths:
 
 ```sh
-MAIN=/ABSOLUTE/PATH/TO/MAIN/CHECKOUT
+TOOLS=/ABSOLUTE/PATH/TO/TOOLS
 WT=/ABSOLUTE/PATH/TO/WORKTREE
-PLATFORMIO_CORE_DIR="$MAIN/.cache/platformio" PLATFORMIO_SETTING_ENABLE_TELEMETRY=no "$MAIN/.cache/pio-venv/bin/pio" run -d "$WT/firmware/cardputer" -e cardputer
+PLATFORMIO_CORE_DIR="$TOOLS/platformio" PLATFORMIO_SETTING_ENABLE_TELEMETRY=no "$TOOLS/pio-venv/bin/pio" run -d "$WT/firmware/cardputer" -e cardputer -e cardputer-diag
 ```
 
-A worktree's first build downloads its own libraries (about 600 MB).
+A checkout's first build downloads its own libraries (about 600 MB) into its own `.pio`. The guard's `engine_guard: tandem-engine compiled from <path>` line must name `$WT/engine` for each environment. Shown on 2026-12-12: the merge commit `e3cae1a`, clean, in a new worktree with no `.cache` of its own, built this way against the one existing installation; both guard lines named that worktree's engine (sizes in [embedded-platform.md](../../docs/research/embedded-platform.md#sizes)). The hardware session uses the same `TOOLS` ([runbook](../../docs/hardware-session-1.md#session-setup-every-terminal-window)), and its gate scripts find esptool through `PLATFORMIO_CORE_DIR`.
 
-**Reproducibility:** two clean builds of one commit in two worktrees on one Mac gave byte-identical images (2026-12-11, `8627842`). That shows the build doesn't depend on the checkout's path. It is one machine and one toolchain install, so it doesn't establish cross-machine reproducibility; nothing here compares a Mac build with CI's Linux build.
+**Reproducibility:** two clean builds of one commit in two worktrees on one Mac gave byte-identical images (2026-12-11, `8627842`; again on 2026-12-12 for `e3cae1a`, in a worktree and a clone, `firmware.bin` and `firmware.elf` of both environments). That shows the build doesn't depend on the checkout's path. It is one machine and one toolchain install, so it doesn't establish cross-machine reproducibility. A Mac build and CI's Linux build of the same commit differ ([embedded-platform.md, Sizes](../../docs/research/embedded-platform.md#sizes) lists both for `e3cae1a`).
 
 An incremental build over objects from another commit can differ. The commit time is passed to the compiler for `__DATE__`, and objects that weren't rebuilt keep the old one. Take digests from clean builds only (`rm -rf .pio/build/<env>` first), as CI does.
 
