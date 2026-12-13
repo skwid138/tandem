@@ -81,7 +81,9 @@ class SaveSlots {
     // a file over kMaxSaveRecordBytes, which isn't read at all (amendment
     // of 2026-12-13). Even beside a valid record: playing on from that would
     // go back silently, and its next save would write over the newer one.
-    // No Consent is offered for these; only restart() replaces them.
+    // No Consent is offered for these, and save() never writes over them;
+    // restart() does, and so does a save after a Consent already applied to
+    // that slot when its read failed (U4: whatever it holds by then).
     //
     // Torn or corrupt records of this format, files no version writes, and
     // records of another adventure or role are not this: they hold nothing
@@ -194,7 +196,9 @@ class SaveSlots {
 
   // Why the last open() couldn't use the slot unreadablePath() names, so a
   // screen can say what would help: retrying, or a newer version of the
-  // game. Kept until the next open(), or a restart() that is done.
+  // game. A kept file (LaterFormat, TooLarge) is named before a read that
+  // failed. Kept until the next open() or restart(); a restart() clears it,
+  // done or not, since it may have replaced the file it named.
   enum class Problem : std::uint8_t {
     None,
     ReadFailed,   // the read failed: the card may be fine once remounted

@@ -270,15 +270,19 @@ Still **holding nothing**, as before:
 
 ### What the game does
 
-- **At open,** a kept slot makes the role `Unavailable`, even beside a valid record. Nothing loads. `SaveSlots::problem()` says why (`LaterFormat` or `TooLarge`), and `unreadablePath()` names the first slot that couldn't be used.
+- **At open,** a kept slot makes the role `Unavailable`, even beside a valid record. Nothing loads. `SaveSlots::problem()` says why (`LaterFormat` or `TooLarge`), and `unreadablePath()` names the slot. A kept file is named before a slot whose read failed: it is what a restart would destroy, and what a newer version would read (review B1-1).
 - **The error** says what would help:
   - a later format: "Save file … is from a newer version of the game, which may be needed to play on from it. Your saved progress is left untouched.";
   - an oversized file: "… is too large for this version of the game. It may be from a newer version, …".
 
   Enter retries, as for any saves error.
 - **No "Use the save that can still be read"** is offered beside a kept file. That entry is consent to replace one file in exchange for an older record. For a file a newer version wrote, it would be a deliberate step back that the narrow consent mechanism wasn't made to inform, so it is left out.
-- **Only a confirmed Restart this role replaces a kept file.** From that error, its confirmation adds: "That includes the save file this version of the game can't read, which may hold newer progress." The restart itself is unchanged: consent to lose whatever the slots hold, read afresh when it runs.
-- **The check before every save** refuses (`Failure::Changed`) a kept file in the slot a save would replace: a newer game on the same card, or the card swapped, since the slots were opened. An oversized file there was overwritable before (round 5, P6).
+- **From that error, only a confirmed Restart this role replaces a kept file.** Its confirmation adds: "That includes the save file this version of the game can't read, which may hold newer progress."
+  - **Current evidence.** The restart remounts the card and reads the slots again before writing. If they now hold a kept file and the confirmation didn't warn of one (the remount made it readable only then, or the card changed), nothing is written. The saves error shows what is there, with "Nothing was done: the restart's confirmation didn't say it would replace this file." The next confirmation warns (review B1-2).
+  - **Done means gone.** A restart counts a slot as cleared only if it no longer holds a kept file: a later format's record isn't a record to this format's decoder, but a write that didn't land leaves it there (review B1-3).
+  - **Afterwards,** `problem()` no longer describes the slots, done or not; only a fresh open says what is there (reviews B1-4, B2-3).
+- **Unchanged:** a Restart in play writes over whatever the slots hold, with its usual confirmation, as do the simulator's reset key (`Game::resetProgress`) and a save into a slot whose read failed after the player agreed to replace it (U4).
+- **The check before every save** refuses (`Failure::Changed`) a kept file in either slot, other than one the player agreed to replace: a newer game on the same card, or the card swapped, since the slots were opened. An oversized file was overwritable before (round 5, P6).
 
 ### Consent and current evidence
 
@@ -298,9 +302,10 @@ Still **holding nothing**, as before:
   - A corruption that turns this format's version digit into another digit (`tandem-save 1` → `tandem-save 3`) makes a record look like a later one: the role is held, instead of falling back to the other slot.
   - A later version's torn record whose first line survived is kept, though that version would ignore it.
   - A later format's record of another adventure or role, copied into this path, is kept.
+  - A FAT directory entry whose size field is damaged to more than 4,096 bytes makes the slot read as too large: the role is held, where before the other slot loaded [I] (review B1-5).
 
   The way out of each: the newer version, or Restart this role.
-- **Unchanged:** a Restart in play writes over whatever the slots hold, including a later version's file put on the card mid-game (2026-12-12, C2; [#15](https://github.com/skwid138/tandem/issues/15)).
+- **Unchanged:** a Restart in play writes over whatever the slots hold, including a later version's file put on the card mid-game, with the plain confirmation (2026-12-12, C2; [#15](https://github.com/skwid138/tandem/issues/15)).
 - **Proven as logic only:**
   - host tests (`engine/tests/test_save_protection.cpp`, and the cases in `test_save.cpp` and `test_persistence.cpp` that this amendment reversed);
   - the model test's invariant I5 (a newer version saves on either card; its files are never written over without consent, and nothing loads beside them);

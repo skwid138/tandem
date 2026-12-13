@@ -290,8 +290,11 @@ TEST_CASE("a read that fails beside a later record: nothing is offered, and noth
   SaveSlots slots(storage);
   PortableState loaded;
   CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
-  CHECK(slots.problem() == SaveSlots::Problem::ReadFailed);  // the first slot's problem is named
-  CHECK(slots.unreadablePath() == kSlot0);
+  // The kept file is named, though slot 0's read failed first: it is what a
+  // restart would destroy, and what a newer version of the game would read
+  // (review B1-1). A retry of the read alone wouldn't help.
+  CHECK(slots.problem() == SaveSlots::Problem::LaterFormat);
+  CHECK(slots.unreadablePath() == kSlot1);
   CHECK_FALSE(slots.hasReadableRecord());
   CHECK_FALSE(slots.save(at("hall")));
   CHECK(card.files == before);
@@ -386,4 +389,207 @@ TEST_CASE("the game: a newer version's save put on the card mid-game is never sa
   CHECK(shows(g, "Your latest progress isn't saved: this role's save files are no longer the ones this game "
                  "loaded or saved."));
   CHECK(card.files == before);
+}
+
+TEST_CASE("the game: a read that fails beside a newer version's file still warns before a restart") {
+  // Review B1-1: the error and the confirmation named only slot 0's failed
+  // read, and the confirmed restart then wrote over slot 1's newer record.
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  card.files[kSlot0] = encodeSaveRecord(1, "mini", "solo", at("hall"));
+  card.files[kSlot1] = laterRecord(2, at("out"));
+  FaultyStorage saves(card);
+  saves.readFilter = [](const std::string& p, const ReadResult& d) {
+    return p == kSlot0 ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  Game g(content, saves, kMini);
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error.rfind("Save file mini/slot1/solo.sav is from a newer version of the game", 0) == 0);
+  press(g, Key::Escape);
+  type(g, "2");  // Restart this role
+  CHECK(shows(g, "That includes the save file this version of the game can't read"));
+  CHECK(saves.writes == 0);
+}
+
+TEST_CASE("the game: a restart confirmed before a remount revealed a newer version's file writes nothing") {
+  // Review B1-2: a card put back leaves a stale mount, so both reads fail and
+  // the confirmation can't know what the slots hold. The restart's own
+  // remount then reads a later format's record in slot 1. The player never
+  // agreed to lose that: nothing is written, and the error says what is there.
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  card.files[kSlot0] = encodeSaveRecord(1, "mini", "solo", at("hall"));
+  card.files[kSlot1] = laterRecord(2, at("out"));
+  const auto before = card.files;
+  RemovableStorage saves(card);
+  saves.pull();
+  saves.insert();  // back in, but the mount is stale until a refresh
+  Game g(content, saves, kMini);
+  REQUIRE(g.snapshot().screen == "error");
+  REQUIRE(g.snapshot().error.rfind("Save file mini/slot0/solo.sav can't be read", 0) == 0);
+  press(g, Key::Escape);
+  type(g, "2");
+  REQUIRE(shows(g, "Start this role over from the beginning?"));
+  CHECK_FALSE(shows(g, "can't read, which may hold newer progress"));  // nothing to warn of, as far as it knew
+  press(g, Key::Enter);  // confirmed: the remount shows slot 1 for what it is
+  CHECK(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error.rfind("Save file mini/slot1/solo.sav is from a newer version of the game", 0) == 0);
+  CHECK(shows(g, "Nothing was done"));
+  CHECK(card.files == before);
+  // Asked again, with the warning, the restart goes ahead.
+  press(g, Key::Escape);
+  type(g, "2");
+  REQUIRE(shows(g, "That includes the save file this version of the game can't read"));
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().sceneId == "hall");
+  CHECK_FALSE(isLaterSaveFormat(card.files[kSlot1]));
+}
+
+TEST_CASE("a restart isn't done while a newer version's file is still there after a write that didn't land") {
+  // Review B1-3: a write that reports success but leaves the file as it was
+  // counted as clearing it, because a later format's record decodes as no
+  // record. The restart reported done, and the next open held the role again.
+  MemoryStorage card;
+  card.files[kSlot0] = laterRecord(4, at("out"));
+  card.files[kSlot1] = laterRecord(5, at("out"));
+  FaultyStorage storage(card);
+  SaveSlots slots(storage);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  storage.fault = {storage.writes + 1, 0, true, true, false};  // reports success; the old bytes stay
+  const SaveSlots::Restarted r = slots.restart(at("hall"));
+  CHECK_FALSE(r.done);
+  CHECK(slots.unreadablePath() == kSlot0);
+  SaveSlots again(card);
+  CHECK(again.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+}
+
+TEST_CASE("a kept file beside a torn or corrupt record of this format, or a failed read, holds the role") {
+  const std::string v1 = encodeSaveRecord(9, "mini", "solo", at("out"));
+  const std::string torn = v1.substr(0, v1.size() / 2);
+  const std::string corrupt = std::string(v1).replace(30, 1, "Z");
+  for (const std::string& damaged : {torn, corrupt}) {
+    for (int keptSlot = 0; keptSlot < 2; ++keptSlot) {
+      CAPTURE(keptSlot);
+      MemoryStorage card;
+      card.files[keptSlot == 0 ? kSlot0 : kSlot1] = laterRecord(3, at("out"));
+      card.files[keptSlot == 0 ? kSlot1 : kSlot0] = damaged;
+      const auto before = card.files;
+      SaveSlots slots(card);
+      PortableState loaded;
+      CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+      CHECK(slots.problem() == SaveSlots::Problem::LaterFormat);
+      CHECK(slots.unreadablePath() == (keptSlot == 0 ? kSlot0 : kSlot1));
+      CHECK_FALSE(slots.save(at("hall")));
+      CHECK(card.files == before);
+    }
+  }
+  // A kept file in slot 0, slot 1's read failing.
+  MemoryStorage card;
+  card.files[kSlot0] = laterRecord(3, at("out"));
+  card.files[kSlot1] = encodeSaveRecord(2, "mini", "solo", at("hall"));
+  FaultyStorage storage(card);
+  storage.readFilter = [](const std::string& p, const ReadResult& d) {
+    return p == kSlot1 ? statusRead(ReadResult::Status::Failed) : d;
+  };
+  SaveSlots slots(storage);
+  PortableState loaded;
+  CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  CHECK(slots.problem() == SaveSlots::Problem::LaterFormat);
+  CHECK(slots.unreadablePath() == kSlot0);
+  CHECK_FALSE(slots.hasReadableRecord());
+  CHECK(storage.writes == 0);
+}
+
+TEST_CASE("problem() describes the last open() only") {
+  MemoryStorage card;
+  card.files[kSlot0] = laterRecord(3, at("out"));
+  SaveSlots slots(card);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  REQUIRE(slots.problem() == SaveSlots::Problem::LaterFormat);
+  card.files[kSlot0] = encodeSaveRecord(3, "mini", "solo", at("out"));  // the player put an older card in
+  CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
+  CHECK(slots.problem() == SaveSlots::Problem::None);
+  CHECK(slots.unreadablePath().empty());
+}
+
+TEST_CASE("a restart refused beside a kept file leaves it, and no longer claims to know what it is") {
+  MemoryStorage card;
+  card.files[kSlot0] = encodeSaveRecord(7, "mini", "solo", at("hall", {"lamp"}));
+  card.files[kSlot1] = laterRecord(9, at("out"));
+  const auto before = card.files;
+  FaultyStorage storage(card);
+  SaveSlots slots(storage);
+  PortableState loaded;
+  REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  storage.fault = {storage.writes + 1, 0, true, false, false};  // the first write (slot 1) refused: nothing lands
+  const SaveSlots::Restarted r = slots.restart(at("hall"));
+  CHECK_FALSE(r.done);
+  CHECK(r.kept);
+  CHECK(card.files == before);
+  CHECK(slots.problem() == SaveSlots::Problem::None);  // a fresh open says what is there
+  CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  CHECK(slots.problem() == SaveSlots::Problem::LaterFormat);
+}
+
+TEST_CASE("the game: the restart's confirmation warns of an oversized file, and only of a kept one") {
+  MemoryStorage content = miniContent();
+  {
+    MemoryStorage card;
+    card.files[kSlot0] = kOversized;
+    Game g(content, card, kMini);
+    REQUIRE(g.snapshot().screen == "error");
+    press(g, Key::Escape);
+    type(g, "2");
+    CHECK(shows(g, "That includes the save file this version of the game can't read"));
+  }
+  {
+    // A plain read failure: the confirmation as it always was.
+    MemoryStorage card;
+    card.files[kSlot0] = encodeSaveRecord(1, "mini", "solo", at("hall"));
+    FaultyStorage saves(card);
+    saves.readFilter = [](const std::string&, const ReadResult&) { return statusRead(ReadResult::Status::Failed); };
+    Game g(content, saves, kMini);
+    REQUIRE(g.snapshot().screen == "error");
+    press(g, Key::Escape);
+    type(g, "2");
+    CHECK(shows(g, "Start this role over from the beginning? All of its progress will be lost."));
+    CHECK_FALSE(shows(g, "That includes"));
+  }
+}
+
+TEST_CASE("the game: after a restart that failed beside a kept file, the next one is asked about it again") {
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  card.files[kSlot0] = encodeSaveRecord(1, "mini", "solo", at("hall", {"lamp"}));
+  card.files[kSlot1] = laterRecord(2, at("out"));
+  const auto before = card.files;
+  FaultyStorage saves(card);
+  Game g(content, saves, kMini);
+  REQUIRE(g.snapshot().screen == "error");
+  press(g, Key::Escape);
+  type(g, "2");
+  REQUIRE(shows(g, "That includes the save file this version of the game can't read"));
+  saves.fault = {saves.writes + 1, 0, true, false, false};  // its first write is refused: nothing lands
+  press(g, Key::Enter);
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(card.files == before);
+  // Asked again without the warning (the failed restart no longer vouches
+  // for what the slots hold), it finds the kept file and does nothing...
+  press(g, Key::Escape);
+  type(g, "2");
+  CHECK_FALSE(shows(g, "That includes"));
+  press(g, Key::Enter);
+  CHECK(g.snapshot().error.rfind("Save file mini/slot1/solo.sav is from a newer version of the game", 0) == 0);
+  CHECK(shows(g, "Nothing was done"));
+  CHECK(card.files == before);
+  // ...and asked with the warning, it goes ahead.
+  press(g, Key::Escape);
+  type(g, "2");
+  REQUIRE(shows(g, "That includes the save file this version of the game can't read"));
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK_FALSE(isLaterSaveFormat(card.files[kSlot1]));
 }

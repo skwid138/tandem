@@ -302,7 +302,11 @@ SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::stri
       ++kept;
       here = Problem::LaterFormat;
     }
-    if (here != Problem::None && unreadablePath_.empty()) {
+    // A kept file is named before a read that failed: it is what a restart
+    // would destroy, and what a newer version of the game would read
+    // (review B1-1).
+    if (here != Problem::None &&
+        (unreadablePath_.empty() || (problem_ == Problem::ReadFailed && here != Problem::ReadFailed))) {
       unreadablePath_ = path;
       problem_ = here;
     }
@@ -506,6 +510,11 @@ bool SaveSlots::isOwnWrite(const std::string& bytes) const {
 
 SaveSlots::Restarted SaveSlots::restart(const PortableState& fresh) {
   Restarted result;
+  // Whatever happens next, the last open()'s problem no longer describes the
+  // slots: a restart that fails part-way may have replaced the file it named
+  // (reviews B1-4, B2-3). A confirmation asked after it warns only of what a
+  // fresh open finds (Game checks it again before restarting from an error).
+  problem_ = Problem::None;
   // What the slots hold now; the player agreed to lose all of it.
   ReadResult held[2];
   SaveRecord there[2];
@@ -562,7 +571,9 @@ SaveSlots::Restarted SaveSlots::restart(const PortableState& fresh) {
     // can be wrong, and the old record may still be there (P4). Beside a
     // record to keep, only the fresh state itself will do before it is
     // touched.
-    if (keep < 0 && wrote && back.ok() && !record) {
+    // A later format's record isn't a record to decodeSaveRecord, but it is
+    // still there: not cleared (review B1-3).
+    if (keep < 0 && wrote && back.ok() && !record && !isLaterSaveFormat(back.data)) {
       continue;
     }
     unreadablePath_ = path;
@@ -585,7 +596,6 @@ SaveSlots::Restarted SaveSlots::restart(const PortableState& fresh) {
   replaceable_ = -1;
   consent_ = Consent{};
   unreadablePath_.clear();
-  problem_ = Problem::None;
   lastFailure_ = Failure::None;
   result.done = true;
   return result;
