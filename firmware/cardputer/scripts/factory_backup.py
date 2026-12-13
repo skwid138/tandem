@@ -45,6 +45,13 @@ that into a gate:
            or edited since doesn't match), and the image still has the
            recorded length, SHA-256 and partition-table sector.
 
+  outside  Before anything is written to a folder: the runbook's check of
+           the evidence root and of the second copy's folder. Refuses unless
+           each path given is outside every git work tree, by the same rule
+           as verify and require. Reads nothing but the folders' names and
+           links; the folders need not exist yet. It doesn't run git, so a
+           checkout git won't open (another owner's, say) still counts.
+
 What the checks protect against: mistakes and failures. A read or a
 verification that failed, the wrong device, a missing, truncated, modified or
 replaced file, a stale or mismatched record, evidence that git could delete.
@@ -63,7 +70,8 @@ runbook doesn't authorize. Going back to M5Stack's published factory demo is a
 different thing (the runbook's recovery path).
 
 Output: JSON on stdout ("version": 1), messages on stderr. Exit codes:
-0 verified and recorded (verify) or evidence complete (require), 1 refused,
+0 verified and recorded (verify), evidence complete (require) or every path
+outside (outside), 1 refused,
 2 usage error, 3 esptool not found, 4 a file couldn't be read or written
 (nothing recorded), 5 esptool failed (no device in download mode on that
 port, a read error).
@@ -363,6 +371,13 @@ def cmd_require(args):
     return result
 
 
+def cmd_outside(args):
+    result = {"version": 1, "command": "outside", "ok": False, "refusals": []}
+    result["refusals"] = location_problems(("folder", path) for path in args.paths)
+    result["ok"] = not result["refusals"]
+    return result
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Factory flash backup evidence: verify once, then require before every write "
@@ -381,6 +396,8 @@ def main(argv=None):
     r.add_argument("--target", required=True, help="target record written by device_gate.py identify")
     r.add_argument("--image", required=True, help="the full flash read (8 MiB)")
     r.add_argument("--record", required=True, help="backup record written by verify")
+    o = sub.add_parser("outside", help="refuse unless every path is outside any git work tree (before writing there)")
+    o.add_argument("paths", nargs="+", metavar="PATH", help="a folder evidence will be written to")
     args = parser.parse_args(argv)
 
     try:
@@ -396,6 +413,8 @@ def main(argv=None):
             for path in args.deny_mac_file:
                 deny |= device_gate.load_mac_list(path)
             result = cmd_verify(args, deny)
+        elif args.command == "outside":
+            result = cmd_outside(args)
         else:
             result = cmd_require(args)
     except (UsageError, device_gate.UsageError) as e:
@@ -410,6 +429,9 @@ def main(argv=None):
         return 4
     json.dump(result, sys.stdout, indent=2)
     sys.stdout.write("\n")
+    if result["ok"] and args.command == "outside":
+        log(f"outside: OK, {len(args.paths)} path(s) outside any git work tree")
+        return 0
     if result["ok"]:
         image = result["image"]
         log(f"{args.command}: OK, {image['bytes']} bytes, sha256 {image['sha256']}, target {result['mac']}")

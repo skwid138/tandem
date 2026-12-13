@@ -775,6 +775,70 @@ class RequireTest(BackupTest):
         self.assertTrue(result["ok"])
 
 
+class OutsideTest(unittest.TestCase):
+    """`outside`: the runbook's check of EVROOT and COPY before anything is written there, by require's rule."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.tree = self.dir / "checkout"
+        self.tree.mkdir()
+        (self.tree / ".git").write_text("gitdir: /elsewhere\n")  # git itself can't open this one
+        self.out = self.dir / "Backups"
+        self.out.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def outside(self, *paths):
+        proc = subprocess.run([sys.executable, "-I", str(BACKUP), "outside", *map(str, paths)], capture_output=True,
+                              text=True)
+        return proc.returncode, json.loads(proc.stdout) if proc.stdout.strip() else None, proc.stderr
+
+    def assert_refused(self, code, result, err, *paths):
+        self.assertEqual(code, 1, err)
+        self.assertFalse(result["ok"])
+        self.assertEqual(len(result["refusals"]), len(paths), result["refusals"])
+        for path in paths:
+            self.assertTrue(any(str(path) in r and "git work tree" in r for r in result["refusals"]), result)
+        self.assertIn("REFUSED:", err)
+
+    def test_folders_outside_any_checkout_pass(self):
+        code, result, err = self.outside(self.out, self.out / "not-made-yet")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(result["ok"])
+        self.assertIn("outside: OK", err)
+
+    def test_a_folder_in_a_checkout_git_cant_open_is_refused(self):
+        code, result, err = self.outside(self.tree / "private" / "evidence")
+        self.assert_refused(code, result, err, self.tree / "private" / "evidence")
+
+    def test_a_folder_reached_through_a_link_into_a_checkout_is_refused(self):
+        (self.out / "Tandem").symlink_to(self.tree, target_is_directory=True)
+        code, result, err = self.outside(self.out / "Tandem" / "hardware-session-1")
+        self.assert_refused(code, result, err, self.out / "Tandem" / "hardware-session-1")
+
+    def test_a_folder_reached_through_a_checkout_is_refused(self):
+        (self.tree / "evidence").symlink_to(self.out, target_is_directory=True)
+        code, result, err = self.outside(self.tree / "evidence")
+        self.assert_refused(code, result, err, self.tree / "evidence")
+
+    def test_only_the_paths_inside_are_named(self):
+        code, result, err = self.outside(self.out, self.tree / "spare", self.out / "copies")
+        self.assert_refused(code, result, err, self.tree / "spare")
+
+    def test_a_dangling_git_link_is_not_a_work_tree(self):
+        # As git sees it ("not a git repository"): nothing there that git worktree remove or git clean acts on.
+        (self.out / ".git").symlink_to(self.dir / "gone")
+        code, result, err = self.outside(self.out / "Tandem")
+        self.assertEqual(code, 0, err)
+
+    def test_no_path_is_a_usage_error(self):
+        code, result, _ = self.outside()
+        self.assertEqual(code, 2)
+        self.assertIsNone(result)
+
+
 class CoreDirEsptoolTest(BackupTest):
     """Without --esptool, the gate and the backup both run the esptool in $PLATFORMIO_CORE_DIR."""
 

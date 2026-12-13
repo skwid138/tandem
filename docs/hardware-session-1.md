@@ -200,14 +200,14 @@ git -C "$REPO" log -1 --format='%H %cs %s'
   - it still holds stage 4's sentinel. That is what ties it to this card's contents; a clone of the card would pass too.
 - **If stage 4 was started again under new record names,** set them before `card_ok`, for example `CARD_TARGET=card-target-2.json` and `CARD_MANIFEST=card-manifest-before-2.json`.
 
-The first window creates the evidence folder, once. If `EVROOT` is inside a Git work tree it stops before the session's folder exists (an empty `hardware-session-1` folder may be left there):
+The first window creates the evidence folder, once. It checks `EVROOT` twice before the session's folder exists: [`factory_backup.py outside`](../firmware/cardputer/scripts/factory_backup.py) applies the backup check's own rule (no folder the path passes through, links resolved, may be in a Git work tree, and it doesn't depend on Git opening the checkout), then Git's own check. Either stops the line; Git's needs the folder, so an empty `hardware-session-1` folder may be left after it:
 
 ```sh
-mkdir -p "$EVROOT/hardware-session-1" && ! git -C "$EVROOT/hardware-session-1" rev-parse --is-inside-work-tree > /dev/null 2>&1 && EV="$EVROOT/hardware-session-1/$(date -u +%Y%m%dT%H%M%SZ)" && mkdir -m 700 "$EV" && echo "$EV"
+python3 -I "$BACKUP" outside "$EVROOT/hardware-session-1" > /dev/null && mkdir -p "$EVROOT/hardware-session-1" && ! git -C "$EVROOT/hardware-session-1" rev-parse --is-inside-work-tree > /dev/null 2>&1 && EV="$EVROOT/hardware-session-1/$(date -u +%Y%m%dT%H%M%SZ)" && mkdir -m 700 "$EV" && echo "$EV"
 echo "exit $?"
 ```
 
-**Expect:** the new folder's path and `exit 0`. `exit 1` with no path: `EVROOT` is inside a checkout; choose another.
+**Expect:** `factory_backup: outside: OK, 1 path(s) outside any git work tree`, the new folder's path and `exit 0`. `exit 1` with `REFUSED:` lines, or with no path: `EVROOT` is in, or reached through, a checkout; choose another. `exit 2`: `BACKUP` isn't set (run the session setup first).
 
 Every other window, or after a restart, picks up the newest folder. Check that the printed path is the session's:
 
@@ -346,18 +346,18 @@ The device can stay connected in download mode through stage 2.
 
 Host only; no device. Recommended after stage 1, before the first write, and again at the close (stage 11).
 
-The folder stage 1 created (`$EV`) is the **original**: it stays where it is, unmoved and unedited, with the image and the record read-only, and every later write checks the backup in it (a later session's `BK` names it). A complete, verified **second copy** of the whole folder, on other storage, keeps the evidence if this Mac's disk is lost. Choose a folder `COPY` for it on storage you control: outside any Git checkout, not synced or shared (the backup is never uploaded), and not the session's SD card. An APFS disk keeps the read-only modes; whether another format does is [?]. The block checks `COPY` with Git before copying anything, as the evidence-folder block does. Each run makes a new dated copy and changes nothing in the original except a log of its check:
+The folder stage 1 created (`$EV`) is the **original**: it stays where it is, unmoved and unedited, with the image and the record read-only, and every later write checks the backup in it (a later session's `BK` names it). A complete, verified **second copy** of the whole folder, on other storage, keeps the evidence if this Mac's disk is lost. Choose a folder `COPY` for it on storage you control: outside any Git checkout, not synced or shared (the backup is never uploaded), and not the session's SD card. An APFS disk keeps the read-only modes; whether another format does is [?]. Before copying anything the block checks `COPY`: it must be an existing folder on another volume than the original (so neither inside it nor beside it on this disk), outside every Git work tree by `factory_backup.py outside`'s rule and by Git's. Each run makes a new dated folder `copy-of-<session>-<time>`, a name the window block's `2*` never picks up, and changes nothing in the original except a log of its check. Keep the placeholder's quotes: a disk name with a space (`/Volumes/My Disk/...`) then still works:
 
 ```sh
-COPY=/ABSOLUTE/PATH/TO/SECOND/PRIVATE/COPY
-C="$COPY/$(basename "$EV")-copy-$(date -u +%Y%m%dT%H%M%SZ)"
-[ -d "${EV:?set EV first}" ] && [ -d "$COPY" ] && ! git -C "$COPY" rev-parse --is-inside-work-tree > /dev/null 2>&1 && [ ! -e "$C" ] && /bin/cp -R -X -p "$EV" "$C" && diff -r "$EV" "$C" && python3 -I "$BACKUP" require --target "$C/target.json" --image "$C/factory-flash.bin" --record "$C/factory-backup.json" > "$EV/copy-require-$(date -u +%Y%m%dT%H%M%SZ).json"
+COPY='/ABSOLUTE/PATH/TO/SECOND/PRIVATE/COPY'
+C="$COPY/copy-of-$(basename "$EV")-$(date -u +%Y%m%dT%H%M%SZ)"
+[ -d "${EV:?set EV first}" ] && [ -d "$COPY" ] && [ "$(/usr/bin/stat -f %d "$COPY")" != "$(/usr/bin/stat -f %d "$EV")" ] && python3 -I "$BACKUP" outside "$COPY" > /dev/null && ! git -C "$COPY" rev-parse --is-inside-work-tree > /dev/null 2>&1 && [ ! -e "$C" ] && /bin/cp -R -X -p "$EV" "$C" && diff -r "$EV" "$C" && python3 -I "$BACKUP" require --target "$C/target.json" --image "$C/factory-flash.bin" --record "$C/factory-backup.json" > "$EV/copy-require-$(date -u +%Y%m%dT%H%M%SZ).json" && echo "$C"
 echo "copy exit $?"
-echo "$C"
 ```
 
-- **Expect:** no `diff` output, then `factory_backup: require: OK, 8388608 bytes, sha256 ...` with the SHA-256 of stage 1, and `copy exit 0`. `diff -r` compares every file's bytes and lists any file only one side has, so the copy holds the whole folder as it was; `require` shows its backup is complete and consistent on its own, and outside any Git work tree. The copy's path is printed last: note it in the private session notes.
-- **Stop on** any other `exit`; nothing in the original was changed (beyond that log), so delete nothing and note what was printed. `exit 1` with no output: `COPY` isn't an existing folder, or it is inside a Git work tree (choose another; nothing was copied), or a copy of that name exists. `diff` lines or a `cp` error: the copy is incomplete. `REFUSED:` lines: read them (a `COPY` reached through a link in a checkout, for example, which Git's check doesn't see).
+- **Expect:** `factory_backup: outside: OK, ...`; no `diff` output; `factory_backup: require: OK, 8388608 bytes, sha256 ...` with the SHA-256 of stage 1; the copy's path; `copy exit 0`. `diff -r` compares every file's bytes and lists any file only one side has, so the copy holds the whole folder as it was; `require` shows its backup is complete and consistent on its own. Note the copy's path in the private session notes.
+- **Then eject the copy's disk** (Finder's Eject) and keep it away until stage 11's copy: stage 4 erases an external disk and wants no other one attached.
+- **Stop on** any other `exit`. Nothing in the original was changed (beyond that log), so delete nothing there, and note what was printed. `exit 1` with no output: `COPY` isn't an existing folder, or it is on the same volume as the original (choose a folder on another disk), or Git says it is in a work tree, or a copy of that name exists; nothing was copied. `REFUSED:` lines from `outside`: `COPY` is in, or reached through, a checkout; nothing was copied. `diff` lines or a `cp` error: the copy is incomplete; it is only a copy, so it may be deleted and the block run again. On a disk formatted other than APFS (exFAT, FAT), `cp -p` may fail to set the modes and stop the block [?]: APFS is the tested case. macOS may ignore ownership on external disks [I], so the copy is protected by who holds the disk, not by its modes.
 - **The copy is a spare.** Never edit it, and never point `BK` at it. If the original is ever lost or damaged, every write's `backup_ok` refuses: stop there. Whether a copy becomes the original is the owner's decision, after its SHA-256 matches the one in the private session notes.
 
 ### Stage 2: build and record digests (host only)
