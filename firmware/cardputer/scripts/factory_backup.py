@@ -18,8 +18,8 @@ that into a gate:
            - none of the target record, the image and the record is inside
              a git work tree, where `git worktree remove` or `git clean -x`
              would delete them silently with the rest of the ignored files.
-             Each path is checked as given and with its symbolic links
-             resolved, so a linked folder can't lead into a checkout;
+             Every folder a path passes through counts, with symbolic links
+             resolved (git_work_tree), so no link can lead into a checkout;
            - esptool is v5.4.0, whose output this parses;
            - the device on the port is still the recorded target (the device
              gate's check: one MAC equal to the record's, on no deny list);
@@ -160,16 +160,24 @@ def load_target(path):
 
 
 def git_work_tree(path):
-    """The git work tree that holds `path` (a `.git` file or folder in it or above it), or None.
+    """A git work tree (a folder holding a `.git` file or folder) that `path` depends on, or None.
 
-    Both the path as given and where it physically is, with every symbolic link resolved: a link
-    anywhere in it (the evidence root, any parent folder) can lead from a path that looks external
-    into a checkout, where `git worktree remove` or `git clean -x` deletes the files; and a path that
-    runs through a checkout to files elsewhere stops working when that checkout goes.
+    Every folder the path passes through counts, as the system resolves it: each leading part of the
+    path (from the current folder if it is relative, and before any `..` is collapsed) with its
+    symbolic links resolved, and that folder's parents. So a link anywhere (the evidence root, a
+    parent folder, the file itself) can't lead from a path that looks external into a checkout, where
+    `git worktree remove` or `git clean -x` deletes the files; and a path that runs through a
+    checkout to files elsewhere, which stops working when that checkout goes, is refused too.
+
+    Not seen: a work tree whose `.git` lives elsewhere (GIT_DIR, core.worktree, a bare repository
+    managing a home folder). os.path.exists, not Path.exists: the same answer on every Python version
+    for a folder that can't be searched (then nothing below it can be read either).
     """
-    for p in (Path(os.path.abspath(path)), Path(os.path.realpath(path))):
-        for folder in (p, *p.parents):  # p itself matters only for a folder: a file has no .git in it
-            if (folder / ".git").exists():
+    parts = Path(path if os.path.isabs(path) else os.path.join(os.getcwd(), path)).parts
+    for i in range(1, len(parts) + 1):
+        place = Path(os.path.realpath(Path(*parts[:i])))
+        for folder in (place, *place.parents):  # place itself matters only for a folder: a file has no .git
+            if os.path.exists(folder / ".git"):
                 return folder
     return None
 

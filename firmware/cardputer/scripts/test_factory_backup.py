@@ -163,8 +163,9 @@ class BackupTest(unittest.TestCase):
         """What stage 1's read-flash leaves: the device's 8 MiB in the image file."""
         shutil.copyfile(self.flash, self.image)
 
-    def run_backup(self, *args, port=None):
-        proc = subprocess.run([sys.executable, "-I", str(BACKUP), *args], capture_output=True, text=True, env=self.env)
+    def run_backup(self, *args, port=None, cwd=None):
+        proc = subprocess.run([sys.executable, "-I", str(BACKUP), *args], capture_output=True, text=True, env=self.env,
+                              cwd=cwd)
         result = json.loads(proc.stdout) if proc.stdout.strip() else None
         return proc.returncode, result, proc.stderr
 
@@ -676,7 +677,49 @@ class RequireTest(BackupTest):
         self.assertEqual(code, 0, err)
         self.assertTrue(result["ok"])
 
-    def test_minimal_hand_made_record_is_refused(self):
+    def test_records_that_are_links_into_a_git_work_tree_are_refused(self):
+        # The folder is outside; the target record and the backup record themselves are links to copies in a
+        # checkout (they are read through links; the image never is: a linked image is refused as such).
+        tree = self.checkout()
+        ev2 = self.dir / "session-2"
+        ev2.mkdir()
+        for name in ("target.json", "factory-backup.json"):
+            shutil.copy2(self.ev / name, tree / name)
+            (ev2 / name).symlink_to(tree / name)
+        result = self.assert_located(ev2 / "target.json", ev2 / "factory-backup.json", target=ev2 / "target.json",
+                                     record=ev2 / "factory-backup.json")
+        self.assertEqual(len(result["refusals"]), 2, "the image is outside")
+
+    def test_relative_paths_from_inside_a_git_work_tree_are_refused(self):
+        # Run from deep inside a checkout, through a link out of it to the real evidence.
+        deep = self.checkout() / "a" / "b"
+        deep.mkdir(parents=True)
+        (deep / "evidence").symlink_to(self.ev, target_is_directory=True)
+        code, result, err = self.run_backup("require", "--target", "evidence/target.json", "--image",
+                                            "evidence/factory-flash.bin", "--record", "evidence/factory-backup.json",
+                                            cwd=deep)
+        self.assertEqual(code, 1, err)
+        self.assertEqual(sum("git work tree" in r for r in result["refusals"]), 3, result["refusals"])
+
+    def test_a_backup_reached_through_a_checkout_by_way_of_links_is_refused(self):
+        # BK = <tmp>/ext/hop/out: `hop` links into the checkout, and `out` inside it links back to the evidence.
+        # Neither the path as written nor where the files are lies in the checkout, but the path passes through it.
+        tree = self.checkout()
+        (tree / "sub").mkdir()
+        (self.dir / "ext").mkdir()
+        (self.dir / "ext" / "hop").symlink_to(tree / "sub", target_is_directory=True)
+        (tree / "sub" / "out").symlink_to(self.ev, target_is_directory=True)
+        bk = self.dir / "ext" / "hop" / "out"
+        self.assert_located(bk / "target.json", bk / "factory-flash.bin", bk / "factory-backup.json",
+                            target=bk / "target.json", image=bk / "factory-flash.bin", record=bk / "factory-backup.json")
+
+    def test_the_location_is_checked_before_the_contents(self):
+        record = self.checkout() / "factory-backup.json"
+        record.write_text("not json")
+        result = self.assert_located(record, record=record)
+        self.assertEqual(len(result["refusals"]), 1, "only the location: the contents aren't read")
+
+    def test_record_without_the_verification_method_or_device_is_refused(self):
         record = json.loads(self.record.read_text())
         self.rewrite(self.record, json.dumps({k: record[k] for k in (
             "version", "command", "ok", "mac", "target_record_sha256", "image")} | {
@@ -710,11 +753,24 @@ class RequireTest(BackupTest):
 
     def test_a_consistent_fabrication_passes_because_nothing_is_signed(self):
         # The documented limit (trusted operator): require checks that the files agree, not who made them.
-        # Another image, with the target's table, and the record edited to match it, pass.
-        other = synthetic_flash(b"not read from any device")
-        self.rewrite(self.image, other)
-        self.edit_record(lambda r: r["image"].update(sha256=hashlib.sha256(other).hexdigest()))
-        code, result, err = self.require()
+        # All three made by hand, from nothing identify or verify wrote and with no device, pass.
+        made = self.dir / "made"
+        made.mkdir()
+        image = synthetic_flash(b"not read from any device")
+        (made / "factory-flash.bin").write_bytes(image)
+        table = hashlib.sha256(image[0x8000:0x9000]).hexdigest()
+        target = json.dumps({"version": 1, "command": "identify", "ok": True, "mac": OTHER_MAC,
+                             "device": {"partition_table_sha256": table}}).encode()
+        (made / "target.json").write_bytes(target)
+        (made / "factory-backup.json").write_text(json.dumps({
+            "version": 1, "command": "factory-backup", "ok": True, "mac": OTHER_MAC,
+            "target_record_sha256": hashlib.sha256(target).hexdigest(),
+            "image": {"bytes": FLASH_BYTES, "sha256": hashlib.sha256(image).hexdigest(),
+                      "partition_table_sha256": table},
+            "verification": {"method": factory_backup.VERIFY_METHOD, "result": factory_backup.VERIFY_OK,
+                             "device_at_verification": {"macs": [OTHER_MAC]}}}))
+        code, result, err = self.require(target=made / "target.json", image=made / "factory-flash.bin",
+                                         record=made / "factory-backup.json")
         self.assertEqual(code, 0, err)
         self.assertTrue(result["ok"])
 
