@@ -162,17 +162,26 @@ TEST_CASE("what no version of the format writes still holds nothing to keep") {
   // Each beside a valid record: that record loads, and the next save writes
   // over the file, as before. Alone, the role starts fresh (Unreadable).
   const std::string v1 = encodeSaveRecord(9, "mini", "solo", at("out"));
-  const std::string junk[] = {
-      v1.substr(0, v1.size() / 2),                                     // torn
-      detail::encodeSaveRecord(9, "mini", "solo", at("out")).replace(30, 1, "Z"),  // corrupt: CRC fails
-      "",                                                              // an empty file
-      std::string(300, '\xA5'),                                        // garbage
-      "tandem-save 2",                                                 // torn within its first line
-      "tandem-save 02\nseq 9\n", "tandem-save 2.0\n", "tandem-save 2 \n", "tandem-save x\n", "tandem-save 2\r\n",
-      encodeSaveRecord(99, "mini", "other", at("out")),  // this format, another role's
+  struct Junk {
+    const char* name;  // captured instead of the bytes, which needn't be printable
+    std::string bytes;
   };
-  for (const std::string& j : junk) {
-    CAPTURE(j.substr(0, 20));
+  const Junk junk[] = {
+      {"torn", v1.substr(0, v1.size() / 2)},
+      {"corrupt: the CRC fails", std::string(v1).replace(30, 1, "Z")},
+      {"an empty file", ""},
+      {"garbage", std::string(300, '\xA5')},
+      {"torn within its first line", "tandem-save 2"},
+      {"a leading zero", "tandem-save 02\nseq 9\n"},
+      {"a dot", "tandem-save 2.0\n"},
+      {"a trailing space", "tandem-save 2 \n"},
+      {"a letter", "tandem-save x\n"},
+      {"a carriage return", "tandem-save 2\r\n"},
+      {"this format, another role's", encodeSaveRecord(99, "mini", "other", at("out"))},
+  };
+  for (const Junk& entry : junk) {
+    CAPTURE(entry.name);
+    const std::string& j = entry.bytes;
     MemoryStorage card;
     card.files[kSlot0] = j;
     card.files[kSlot1] = encodeSaveRecord(7, "mini", "solo", at("hall", {"lamp"}));
