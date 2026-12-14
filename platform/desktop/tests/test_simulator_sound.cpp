@@ -108,20 +108,40 @@ TEST_CASE("with --sound, cues from either view are queued for playing") {
   auto sim = start(options);
   REQUIRE(sim->soundOn());
   CHECK(sim->queuedAudioBytes() == 0);  // nothing to play yet
+  // Both views open on a scene the typewriter is still revealing, and the
+  // simulator ticks every view, so a reveal queues a Reveal cue every 50 ms
+  // of reveal time even in the view that isn't active. Finish the right
+  // view's reveal first (any key finishes a reveal and does nothing else),
+  // so that once the left view's cue is over both views are quiet.
+  sim->handleEvent(keyDown(SDLK_F2));
+  sim->handleEvent(keyDown(SDLK_RETURN));
+  sim->handleEvent(keyDown(SDLK_F1));
   makeACue(*sim);
   CHECK(sim->queuedAudioBytes() > 0);
   // The dummy device plays in real time: once the cue is over, the queue
-  // runs dry and nothing more is queued while both views are quiet.
-  for (int i = 0; i < 100 && sim->queuedAudioBytes() > 0; ++i) {
+  // runs dry. The wait is bounded by elapsed time, not by a count of polls,
+  // so a loaded machine's longer delays can't cut it short. No cue is longer
+  // than 500 ms and at most 50 ms is queued ahead, so 5 s is ample; a queue
+  // that never drains fails here after 5 s.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (sim->queuedAudioBytes() > 0 && std::chrono::steady_clock::now() < deadline) {
     SDL_Delay(10);
     sim->frame(0);
   }
   REQUIRE(sim->queuedAudioBytes() == 0);
-  sim->frame(0);
-  CHECK(sim->queuedAudioBytes() == 0);
-  // The right view's cue.
+  // And nothing more is queued while both views are quiet: watched for at
+  // least 200 ms, four times the 50 ms between a reveal's cues.
+  for (int i = 0; i < 20; ++i) {
+    SDL_Delay(10);
+    sim->frame(0);
+    INFO("poll ", i, " after the queue ran dry");
+    REQUIRE(sim->queuedAudioBytes() == 0);
+  }
+  // The right view's cue: its reveal is finished, so Enter opens the
+  // actions: Select.
   sim->handleEvent(keyDown(SDLK_F2));
-  makeACue(*sim);
+  sim->handleEvent(keyDown(SDLK_RETURN));
+  sim->frame(0);
   CHECK(sim->queuedAudioBytes() > 0);
 }
 
