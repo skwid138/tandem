@@ -67,8 +67,8 @@ struct CerrCapture {
   ~CerrCapture() { std::cerr.rdbuf(old); }
 };
 
-// Lets the typewriter finish, then presses Enter for the actions: a Select
-// cue in the active view.
+// Lets the typewriter start, then presses Enter twice: the first finishes the
+// reveal, the second opens the actions, a Select cue in the active view.
 void makeACue(Simulator& sim) {
   SDL_Delay(5);
   sim.frame(0);
@@ -109,10 +109,11 @@ TEST_CASE("with --sound, cues from either view are queued for playing") {
   REQUIRE(sim->soundOn());
   CHECK(sim->queuedAudioBytes() == 0);  // nothing to play yet
   // Both views open on a scene the typewriter is still revealing, and the
-  // simulator ticks every view, so a reveal queues a Reveal cue every 50 ms
-  // of reveal time even in the view that isn't active. Finish the right
-  // view's reveal first (any key finishes a reveal and does nothing else),
-  // so that once the left view's cue is over both views are quiet.
+  // simulator ticks every view, so a reveal queues a Reveal cue as often as
+  // every 50 ms of reveal time, even in the view that isn't active. Finish
+  // the right view's reveal first (any key finishes a reveal and does
+  // nothing else), so that once the left view's cue is over both views are
+  // quiet.
   sim->handleEvent(keyDown(SDLK_F2));
   sim->handleEvent(keyDown(SDLK_RETURN));
   sim->handleEvent(keyDown(SDLK_F1));
@@ -122,9 +123,15 @@ TEST_CASE("with --sound, cues from either view are queued for playing") {
   // runs dry. The wait is bounded by elapsed time, not by a count of polls,
   // so a loaded machine's longer delays can't cut it short. No cue is longer
   // than 500 ms and at most 50 ms is queued ahead, so 5 s is ample; a queue
-  // that never drains fails here after 5 s.
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  while (sim->queuedAudioBytes() > 0 && std::chrono::steady_clock::now() < deadline) {
+  // that never drains fails here after 5 s. An empty queue alone doesn't
+  // mean the cue is over: only 50 ms of it is queued at a time, so a stalled
+  // loop can let the device catch up while the voice still plays. So the
+  // wait lasts at least as long as the longest cue and its queue.
+  const auto start = std::chrono::steady_clock::now();
+  const auto cueOver = start + std::chrono::milliseconds(550);
+  const auto deadline = start + std::chrono::seconds(5);
+  while ((sim->queuedAudioBytes() > 0 || std::chrono::steady_clock::now() < cueOver) &&
+         std::chrono::steady_clock::now() < deadline) {
     SDL_Delay(10);
     sim->frame(0);
   }
@@ -138,9 +145,11 @@ TEST_CASE("with --sound, cues from either view are queued for playing") {
     REQUIRE(sim->queuedAudioBytes() == 0);
   }
   // The right view's cue: its reveal is finished, so Enter opens the
-  // actions: Select.
+  // actions, a Select. The left view is active again before the frame that
+  // plays it, so the cue of a view that isn't active must be played too.
   sim->handleEvent(keyDown(SDLK_F2));
   sim->handleEvent(keyDown(SDLK_RETURN));
+  sim->handleEvent(keyDown(SDLK_F1));
   sim->frame(0);
   CHECK(sim->queuedAudioBytes() > 0);
 }
