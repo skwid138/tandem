@@ -926,6 +926,10 @@ MUTANTS = [
      "  ref_ = SceneRef();\n  scene_ = 0;\n}\n\nRoleSource::~RoleSource() {",
      "}\n\nRoleSource::~RoleSource() {",
      "a reset lease keeps its scene and view"),
+    ("CS11", "engine/src/game.cpp",
+     "    // `keep` holds the progress by name.\n    dropRole();\n    adventureLoaded = false;",
+     "    // `keep` holds the progress by name.\n    adventureLoaded = false;",
+     "a reload reads adventure.toml while the old content is still resident"),
 
 ]
 

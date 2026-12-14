@@ -832,6 +832,7 @@ struct Game::Impl {
     role = std::make_unique<ModelSource>(std::move(model), info.file);
     if (RoleSourceWrapper wrap = roleSourceWrapperForTests()) {
       role = wrap(std::move(role));
+      assert(role && "a test's source wrapper must return a source");
     }
     return true;
   }

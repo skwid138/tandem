@@ -18,6 +18,10 @@
 //   (an effect, a save, a slot write). acquire() may fail for a source that
 //   reads storage in play; then nothing has changed, and Game stops on the
 //   error screen with the progress kept in memory, as a failed reload does.
+//   One exception, as before the seam: a restart confirmed from the error
+//   screen writes the start state while the content isn't loaded (the
+//   player agreed to lose the progress); the start scene is acquired when
+//   the role then opens, and a failure there leaves the fresh start saved.
 // - A lease never outlives its source: Game resets every lease before it
 //   drops a source.
 //
@@ -219,9 +223,11 @@ class ModelSource final : public RoleSource {
 };
 
 // Test seam, not a platform API: when set, Game passes every role source it
-// opens through it, so the engine's tests can stand a source that fails or
-// counts in for one that will read storage. Process-wide; null (the
-// default) in every build that isn't a test. Set it before a Game is made.
+// opens through it (choosing a role, a retry, a reload), so the engine's
+// tests can stand a source that fails or counts in for one that will read
+// storage. Process-wide; null (the default) in every build that isn't a
+// test. It must stay set for the whole life of the Games it serves, and
+// must return a source (Game asserts it does).
 using RoleSourceWrapper = std::unique_ptr<RoleSource> (*)(std::unique_ptr<RoleSource> opened);
 void setRoleSourceWrapperForTests(RoleSourceWrapper wrapper);
 RoleSourceWrapper roleSourceWrapperForTests();

@@ -39,18 +39,21 @@ struct Flaky {
 };
 Flaky gFlaky;
 
-// A source with `slots` scene slots in front of the real one: a scene is
-// resident while some lease holds it, and is let go (its inner lease
-// released) when the last one does, as a bounded source's slot is freed.
+// A source with `slots` scene slots in front of the TOML model: a slot
+// holds its own copy of a scene while some lease holds it, and frees that
+// copy when the last one goes, as a bounded source frees or refills a slot.
+// So a view used after its lease reads freed memory, which AddressSanitizer
+// reports (a review found that views into the model itself would stay
+// valid and hide it).
 class FlakySource final : public RoleSource {
  public:
-  explicit FlakySource(std::unique_ptr<RoleSource> inner) : inner_(std::move(inner)), slots_(gFlaky.slots) {
+  explicit FlakySource(std::unique_ptr<RoleSource> inner)
+      // Game opens only the TOML model, so the wrapped source is one.
+      : inner_(std::move(inner)), model_(static_cast<const detail::ModelSource&>(*inner_).model()),
+        slots_(gFlaky.slots) {
     gFlaky.live = this;
   }
   ~FlakySource() override {
-    for (Slot& s : slots_) {
-      s.lease.reset();  // before the inner source goes
-    }
     if (gFlaky.live == this) {
       gFlaky.live = nullptr;
     }
@@ -74,10 +77,10 @@ class FlakySource final : public RoleSource {
   bool hold(std::uint16_t scene, std::uint32_t& slot, SceneRef& ref, std::string& error) override {
     ++gFlaky.acquires;
     for (std::uint32_t k = 0; k < slots_.size(); ++k) {
-      if (slots_[k].refs > 0 && slots_[k].lease.scene() == scene) {
+      if (slots_[k].refs > 0 && slots_[k].scene == scene) {
         ++slots_[k].refs;  // resident already: no read
         slot = k;
-        ref = slots_[k].lease.ref();
+        ref = SceneRef(*slots_[k].copy);
         noteHeld();
         return true;
       }
@@ -88,12 +91,11 @@ class FlakySource final : public RoleSource {
     }
     for (std::uint32_t k = 0; k < slots_.size(); ++k) {
       if (slots_[k].refs == 0) {
-        if (!inner_->acquire(scene, slots_[k].lease, error)) {
-          return false;
-        }
+        slots_[k].copy = std::make_unique<detail::Scene>(model_.scenes[scene]);
+        slots_[k].scene = scene;
         slots_[k].refs = 1;
         slot = k;
-        ref = slots_[k].lease.ref();
+        ref = SceneRef(*slots_[k].copy);
         noteHeld();
         return true;
       }
@@ -104,7 +106,8 @@ class FlakySource final : public RoleSource {
 
   void release(std::uint32_t slot) override {
     if (--slots_[slot].refs == 0) {
-      slots_[slot].lease.reset();  // let go at once: a stale view reads a null scene
+      slots_[slot].copy.reset();  // freed at once: a stale view reads freed memory
+      slots_[slot].scene = -1;
     }
   }
 
@@ -112,10 +115,12 @@ class FlakySource final : public RoleSource {
   void noteHeld() { gFlaky.maxHeld = std::max(gFlaky.maxHeld, held() + 1); }
 
   struct Slot {
-    SceneLease lease;
+    std::unique_ptr<detail::Scene> copy;
+    std::int32_t scene = -1;
     std::uint16_t refs = 0;
   };
   std::unique_ptr<RoleSource> inner_;
+  const detail::RoleContent& model_;
   std::vector<Slot> slots_;
 };
 
@@ -355,13 +360,49 @@ TEST_CASE("seam: a platform restart while a move's message shows needs no third 
   MemoryStorage content = walkContent();
   MemoryStorage saves;
   Game g(content, saves, kWalk);
+  // The message's source is the start scene: holding it again is a hit.
   REQUIRE(chooseAction(g, "Walk to B"));
   REQUIRE(g.snapshot().screen == "message");
   REQUIRE(held() == 2);  // a and b: both slots taken
-  CHECK(g.resetProgress());  // the message's source goes first, then a is held again
+  CHECK(g.resetProgress());
   CHECK(g.snapshot().screen == "scene");
   CHECK(g.snapshot().sceneId == "a");
   CHECK(held() == 1);
+  // The source is not the start scene: only releasing it first frees a slot
+  // for the start (the mutation check's CS4 survived without this case).
+  REQUIRE(chooseAction(g, "Slip to B"));  // no text: b alone is held
+  REQUIRE(chooseAction(g, "Finish"));     // the message from b, while c is played
+  REQUIRE(g.snapshot().screen == "message");
+  REQUIRE(held() == 2);  // b and c
+  CHECK(g.resetProgress());
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().sceneId == "a");
+  CHECK(held() == 1);
+}
+
+TEST_CASE("seam: a reload lets the role's content go before it reads anything again") {
+  // Otherwise the old content and a fresh adventure.toml parse are resident
+  // together; a review found nothing tested it.
+  WithFlakySource flaky;
+  MemoryStorage backing = walkContent();
+  FaultyStorage content(backing);
+  MemoryStorage saves;
+  Game g(content, saves, kWalk);
+  REQUIRE(chooseAction(g, "Walk to B"));
+  press(g, Key::Enter);
+  bool heldWhileReading = false;
+  bool read = false;
+  content.readFilter = [&](const std::string& path, const ReadResult& d) {
+    if (path == "walk/adventure.toml") {
+      read = true;
+      heldWhileReading = heldWhileReading || gFlaky.live != nullptr;
+    }
+    return d;
+  };
+  g.reloadContent();
+  CHECK(read);
+  CHECK_FALSE(heldWhileReading);
+  CHECK(g.snapshot().sceneId == "b");
 }
 
 TEST_CASE("seam: a reload (Enter or the platform's) whose scene can't be read keeps the progress in memory") {
