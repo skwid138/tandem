@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "content.hpp"
+#include "role_source.hpp"
 
 namespace tandem::detail {
 
@@ -30,26 +31,34 @@ struct PortableState {
   std::vector<std::string> items;  // sorted
 };
 
+// The rules read content through role_source.hpp (the content seam),
+// so every candidate representation plays by exactly the same code. The
+// RoleContent overloads serve the walkthrough runner and the tests.
+RoleState freshState(const RoleSource& role);
 RoleState freshState(const RoleContent& role);
 
-bool conditionsHold(const RoleState& state, const std::vector<Condition>& conditions);
+bool conditionsHold(const RoleState& state, ConditionList conditions);
 
-// Replaces `out` with the indices of the current scene's visible actions, in
-// file order. Doesn't allocate once `out` has capacity.
+// Replaces `out` with the indices of `scene`'s visible actions, in file
+// order. Doesn't allocate once `out` has capacity.
+void visibleActions(const SceneRef& scene, const RoleState& state, std::vector<std::uint16_t>& out);
+// The current scene's (state.scene).
 void visibleActions(const RoleContent& role, const RoleState& state, std::vector<std::uint16_t>& out);
 
 // Uppercase, whitespace removed, then compared with each accepted answer.
-bool answerAccepted(const Action& action, std::string_view typed);
+bool answerAccepted(const ActionRef& action, std::string_view typed);
 
 // Applies the effects in the spec's order: clear, set, take, give, then the
 // move to goto. Returns true when anything changed (so a save is due).
-bool applyAction(const Action& action, RoleState& state);
+bool applyAction(const ActionRef& action, RoleState& state);
 
+PortableState toPortable(const RoleSource& role, const RoleState& state);
 PortableState toPortable(const RoleContent& role, const RoleState& state);
 
 // ADR-0004's rules for content that changed since the state was made: unknown
 // items are dropped, flags are kept, and a scene that no longer exists sends
 // the role back to its start scene.
+RoleState fromPortable(const RoleSource& role, const PortableState& portable);
 RoleState fromPortable(const RoleContent& role, const PortableState& portable);
 
 }  // namespace tandem::detail
