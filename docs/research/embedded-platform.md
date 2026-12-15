@@ -8,8 +8,8 @@ Labels: **[V]** verified against a cited primary source or measured here · **[S
 
 | State | What |
 |---|---|
-| Implemented | `firmware/cardputer`: PlatformIO project running the real engine; adapter (display, a polled keyboard reader, SD storage on the reviewed `Storage` contract, tick loop, error and notice screens); flash and SD-format guards; post-build image check and audit; a diagnostics build for hardware validation; status lines (heap, stack, frame timing) on the USB console; for hardware sessions, a read-only wrong-device gate and a status-line summary ([hardware-session-1.md](../hardware-session-1.md)) |
-| Automatically validated | Builds of both environments; host tests of key translation, the keyboard reader, SD paths and storage with fault injection, the shared card's refresh and the unmounted-card guard, directory listing for the library, tick timing and the status reporter (84 cases); unit tests of the image check and audit (18 cases), the device gate against a fake esptool (38), the SD card check on synthetic `diskutil` output (8) and the status summary (20); targeted mutation checks of the storage, the refresh, the listing, the reader, the timing, every gate, the status reporter, the device gate and the summary; 12 gate-mutant builds; byte-identical builds (twice in one checkout, once from another checkout and core path); a static worst-case stack bound; a dry run of the session-1 runbook against a fake device; the desktop suite (17 of 17, at `b65cf38`) |
+| Implemented | `firmware/cardputer`: PlatformIO project running the real engine; adapter (display, a polled keyboard reader, SD storage on the reviewed `Storage` contract, tick loop, error and notice screens); flash and SD-format guards; post-build image check and audit; a diagnostics build for hardware validation; status lines (heap, stack, frame timing) on the USB console; for hardware sessions, a read-only wrong-device gate, the factory backup check every flash write requires, the SD card check, the card manifest and a status-line summary ([hardware-session-1.md](../hardware-session-1.md)) |
+| Automatically validated | Builds of both environments; host tests of key translation, the keyboard reader, SD paths and storage with fault injection, the shared card's refresh and the unmounted-card guard, directory listing for the library, tick timing and the status reporter (84 cases); unit tests of the image check and audit (18 cases), the engine guard (15), the device gate against a fake esptool (67), the factory backup check against a fake esptool and a synthetic 8 MiB flash (79), the SD card check against a fake `diskutil` (37), the card manifest (21) and the status summary (35), counts at `911f512`; targeted mutation checks of the storage, the refresh, the listing, the reader, the timing, every gate, the status reporter, the device gate, the SD card check, the card manifest, the factory backup's location rule and the summary; 12 gate-mutant builds; byte-identical builds (twice in one checkout, once from another checkout and core path); a static worst-case stack bound; a dry run of the session-1 runbook against a fake device; the desktop suite (22 of 22 CTest tests at `911f512`, 2026-12-14; 17 of 17 at `b65cf38`) |
 | Hardware-validated | **Nothing.** No device was touched. A successful build is not evidence that the firmware runs. See [docs/hardware-validation-plan.md](../hardware-validation-plan.md) |
 
 ## Chosen stack
@@ -44,7 +44,7 @@ All versions [V] from the installed `package.json` files, `versions.txt`, `pio p
 - **`build_unflags` cannot remove the framework's C++ flags [V].** The framework script appends `cpp_flags` (`-std=gnu++2b -fexceptions -std=gnu++2a ...`) as one nested list (`framework-arduinoespressif32/tools/platformio-build.py`, `CXXFLAGS=[load_flags(...)]`), and PlatformIO 6.2.0's `ProcessUnFlags` only removes top-level items (`platformio/builder/tools/piobuild.py`). The engine (`engine/library.json`) and the adapter (`build_src_flags`) therefore add `-fno-exceptions` in their own flags, which come later on the command line and win. Checked in the compile database: the engine compiles with `... -fexceptions ... -Werror -fno-exceptions` [V].
 - **C++17 mode pulls in Matter, Bluetooth and Wi-Fi [V, measured].** Built with `-std=gnu++17`, libstdc++ declares `std::string`'s members as extern templates. The precompiled `libespressif__esp_matter.a` happens to define them, the linker takes them from there, and that drags in Matter, Bluetooth and Wi-Fi: **+581 KB flash and +34 KB static RAM** (558,807 → 1,140,327 B flash; 28,076 → 61,980 B RAM). The firmware therefore compiles everything as the framework's `gnu++2a` (C++20). The desktop build keeps the engine to strict C++17; the device build checks that the engine also compiles as C++20 with GCC 14.
 - **M5GFX's board autodetection is unsafe here [V].** M5GFX 0.3.1 probes candidate boards' pins before it settles on the Cardputer family. That family's detector senses G5/G6 (the VAMeter's I²C pins) and may run I²C transactions on them; on the ADV with the Cap fitted these are the SX1262's NSS and BUSY. It then **saves the detected board to NVS** (`nvs_set_u32(..., "AUTODETECT", ...)`, `M5GFX.cpp`). `-D BOARD_ID=24` (board_M5CardputerADV) makes M5Unified pass a fixed board, which skips detection and never touches NVS (`detect_config_t::fixed_board`: "Skips detection ... Never saved to NVS").
-- **The engine library covers every engine source [V].** `engine/library.json` builds `src/` as a whole, so the firmware compiles the same 12 files as `TANDEM_ENGINE_SOURCES` in `engine/CMakeLists.txt` (framebuffer, game, text, loader, toml_impl, rules, walkthrough, font_6x10, save, layout, draw, keys; checked in the build directory). toml++'s implementation is in `toml_impl.cpp` only: `loader`, `game` and `walkthrough` define no parser symbols. The firmware defines no `TOML_*` macro, so nothing can mix configurations.
+- **The engine library covers every engine source [V].** `engine/library.json` builds `src/` as a whole, so the firmware compiles the same files as `TANDEM_ENGINE_SOURCES` in `engine/CMakeLists.txt`: 12 when this was checked (framebuffer, game, text, loader, toml_impl, rules, walkthrough, font_6x10, save, layout, draw, keys; in the build directory), 15 at `911f512` with library, cues and sound. toml++'s implementation is in `toml_impl.cpp` only: `loader`, `game` and `walkthrough` define no parser symbols. The firmware defines no `TOML_*` macro, so nothing can mix configurations.
 
 ### The real engine on the device
 
@@ -52,7 +52,7 @@ All versions [V] from the installed `package.json` files, `versions.txt`, `pio p
 
 ## Review round 1: what the adapter does
 
-The contract changes of review round 1 (`docs/reviews/2026-12-10-round-1.md`, merged in `e4f85af`) are adopted on branch `fix/firmware-contract-1`.
+The contract changes of review round 1 (`docs/reviews/2026-12-10-round-1.md`, merged in `e4f85af`) were adopted on branch `fix/firmware-contract-1`, merged in `3ac50f8`.
 
 | Change | Adapter |
 |---|---|
@@ -85,6 +85,15 @@ Two independent reviews of the firmware at `3ac50f8`; branch `fix/firmware-revie
 | G5 | `nvs_flash_init_partition`, secure NVS init and `EEPROMClass` not forbidden; the rollback hook not checked | forbidden; `verifyRollbackLater` must be defined by `flash_guard` | **Build** [V, mutants D, D2, G, I] |
 
 ## Sizes
+
+**Update (2026-12-14): `main` at `911f512`** (PR #16's merge commit), version `0.1.0+g911f512`, clean tree. PR #16 changed no engine, firmware source or `platformio.ini`, so the sizes are those of `e3cae1a`: game 724,000 B, diagnostics 730,896 B (0xC0000 slots); static RAM 29,196 / 29,252 B; static stack bound 13,408 / 13,888 B. Two clean builds at two paths (two worktrees, the second with a library tree copied from the first and its engine link removed), with a copy-on-write copy of the one PlatformIO installation as the core directory, were byte-identical (`firmware.bin`, `firmware.elf` and the merged images of both environments); the first downloaded its libraries afresh. The same day, a clean build of `e3cae1a` reproduced its recorded Mac digests below, so the toolchain and the pinned libraries haven't changed since. The engine is 107,638 B of the game image's flash in the link map (toml++'s implementation 48,071 B, the loader 24,123 B, the game 18,020 B, saves 7,503 B, the library 3,346 B, the rest under 2.1 KB each) [V]. Mac (Apple silicon) SHA-256 at `911f512`:
+
+| Build of `911f512` | Game | Diagnostics |
+|---|---|---|
+| `firmware.bin` | `d662bdd30f0bb7e301434b32e4480aba52072f7eac930bd18bddb3e91039080d` | `af1a7d404a98701ff687a8b9fd5f6236a8aa2d0463dc07c9bd56234314753120` |
+| merged image (0x0; 0xC0C20 and 0xC2710 bytes) | `2860594b10f150bfcb84e9ec608574511b49ff0b9791b1d6a9cc3d5edec7684f` | `0cc6cff8df150644df69556f5eda11b43a738f1fc08675f51c6447eca94fda88` |
+
+These apply to `911f512` only; any later commit, a docs-only merge included, has its own (the version string names the commit). Nothing here has run on a device.
 
 **Update after the merge (2026-12-12): `main` at `e3cae1a`** (PR #14's merge commit), version `0.1.0+ge3cae1a`, clean tree. The game image is 724,000 B and the diagnostics build 730,896 B, both in a 0xC0000 slot, the same sizes as the closeout record at `6bf87de` ([closeout review](../reviews/2026-12-11-closeout.md#verification-after-the-reviews-fixes-6bf87de)). Digests differ per commit and per host:
 
@@ -251,6 +260,8 @@ Each review build was reconstructed in a scratch clone at `e9ddf5c` (the reviewe
 
 The game runs in Arduino's loop task. Its default is 8,192 B (`CONFIG_ARDUINO_LOOP_STACK_SIZE`); the firmware sets **16,384 B** with `SET_LOOP_TASK_STACK_SIZE(16 * 1024)`, and the linked `getArduinoLoopTaskStackSize()` returns `1 << 14` [V, disassembly]. That takes 8 KB more heap.
 
+**Latest record:** 13,408 B in the game build (margin 2,976 B) and 13,888 B in the diagnostics build (margin 2,496 B), the same at the closeout's `6bf87de` ([closeout](../reviews/2026-12-11-closeout.md)) and on clean builds of `911f512` (2026-12-14). The game's worst path at `911f512`: `handle` → `Game::handleKey` → `onKey` → `Impl::handleKey` → `reloadContent` (288) → `reload` (304) → `loadCurrentAdventure` (304) → `scanLibrary` (368) → `loadAdventure` (512) → `readAndParse` (272) → toml++'s parse, down through `parse_inline_table` (7,248) and `parse_float` into fast_float's big-integer code. The figures and paths below are the `c5a8abb` record.
+
 **Static worst case [V for the frames; I for the bound] at `c5a8abb`, unchanged from `6b9740f`: 13,168 B from the top of the loop task in the game build (margin 3,216 B, 20 %), 13,648 B in the diagnostics build (margin 2,736 B), 12,400 B from `Game::Game`.**
 
 - **A lost call (found in review 3's re-measurement):** at `c5a8abb` the tool first reported 12,864 B. objdump had decoded literal data inside `handle()` as instructions, and showed its call to `Game::handleKey` as `call12 _etext+0x19b4`, so the retry path dropped out. `KNOWN_CALLS` now states that call and the call to `startGame` whatever objdump decodes; with them the bound is 13,168 B as before. A bound that falls without a reason in the code is a reason to look.
@@ -274,11 +285,11 @@ Other stack facts: FatFs keeps its long-file-name buffer on the caller's stack (
 
 ## Reproducibility
 
-Commands (macOS, zsh; GNU coreutils first on PATH, which these commands don't depend on). From the repository root:
+Commands (macOS, zsh; GNU coreutils first on PATH, which these commands don't depend on). From the repository root, in the default layout (with one shared installation, use `TOOLS` as the [firmware README](../../firmware/cardputer/README.md#worktrees-share-the-core-never-the-libraries) shows):
 
 ```sh
 uv venv --python 3.13.18 .cache/pio-venv
-uv pip install --python .cache/pio-venv/bin/python 'platformio==6.2.0'
+uv pip install --python .cache/pio-venv/bin/python --require-hashes -r firmware/cardputer/requirements-pio.txt
 cd firmware/cardputer
 PLATFORMIO_CORE_DIR="$PWD/../../.cache/platformio" PLATFORMIO_SETTING_ENABLE_TELEMETRY=no ../../.cache/pio-venv/bin/pio run -e cardputer -e cardputer-diag
 ```
