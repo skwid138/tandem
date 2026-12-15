@@ -9,7 +9,9 @@
 #include "tandem/game.hpp"
 
 #include <algorithm>
+#include <cassert>
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <string_view>
 
@@ -20,6 +22,7 @@
 #include "layout.hpp"
 #include "library.hpp"
 #include "loader.hpp"
+#include "role_source.hpp"
 #include "rules.hpp"
 #include "save.hpp"
 #include "text.hpp"
@@ -232,7 +235,7 @@ struct Game::Impl {
     roleIndex = index;
     const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
     chosenRole = info.id;
-    if (!loadRole(content, adventure, info, role, error)) {
+    if (!openRole(info)) {
       showError();
       return;
     }
@@ -250,19 +253,24 @@ struct Game::Impl {
       showUnreadableSaves();
       return;
     }
+    RoleState next = found == SaveSlots::Found::Record ? fromPortable(*role, saved) : freshState(*role);
+    // The scene to play must be resident before the role is playable (a
+    // source that reads storage in play reads it here). The progress is on the card already, so a
+    // failure here only shows the error; Enter opens the slots again.
+    SceneLease first;
+    if (!holdScene(next.scene, first)) {
+      return;
+    }
+    state = std::move(next);
+    current = std::move(first);
     roleLoaded = true;
     switch (found) {
       case SaveSlots::Found::Record:
-        state = fromPortable(role, saved);
-        enterScene(true);
-        break;
       case SaveSlots::Found::Nothing:
-        state = freshState(role);
         enterScene(true);
         break;
       case SaveSlots::Found::Unreadable:
         // ADR-0004: start fresh, and say so, because a save file existed.
-        state = freshState(role);
         showMessage(kUnreadableSave, adventure.title, ScreenId::Scene, true);
         break;
       case SaveSlots::Found::Unavailable:
@@ -435,7 +443,7 @@ struct Game::Impl {
   void leave(MenuEntry entry) {
     roleLoaded = false;
     roleIndex = -1;
-    role = RoleContent{};
+    dropRole();
     chosenRole = options.roleId;
     carried.reset();
     saveFailed = false;
@@ -515,8 +523,12 @@ struct Game::Impl {
   void reload() {
     std::optional<PortableState> keep = carried;
     if (roleLoaded) {
-      keep = toPortable(role, state);
+      keep = toPortable(*role, state);
     }
+    // The role's content goes before anything is read again, so the old
+    // model and a fresh adventure.toml parse are never resident together;
+    // `keep` holds the progress by name.
+    dropRole();
     adventureLoaded = false;
     roleLoaded = false;
     roleIndex = -1;
@@ -578,7 +590,7 @@ struct Game::Impl {
       return;
     }
     roleIndex = index;
-    if (!loadRole(content, adventure, info, role, error)) {
+    if (!openRole(info)) {
       carried = keep;
       showError();
       return;
@@ -587,9 +599,16 @@ struct Game::Impl {
     // bookkeeping stays too: re-reading the slots would only replace what
     // the last verified save established with whatever the card returns now
     // (review round 1, T4), and the next save checks the slots anyway (R2).
+    RoleState next = fromPortable(*role, *keep);
+    SceneLease first;
+    if (!holdScene(next.scene, first)) {
+      carried = keep;  // nothing changed: the next attempt starts from it again
+      return;
+    }
     roleLoaded = true;
     carried.reset();
-    state = fromPortable(role, *keep);
+    state = std::move(next);
+    current = std::move(first);
     enterScene(true);
   }
 
@@ -630,14 +649,26 @@ struct Game::Impl {
       return false;  // no role chosen: nothing to reset
     }
     if (roleLoaded) {
-      const RoleState fresh = freshState(role);
+      const RoleState fresh = freshState(*role);
+      // A restart can come from the platform at any screen (the simulator's
+      // reset): a move's message may still hold its source, and a source with
+      // two scene slots needs that one for the start scene.
+      // Every path below rebuilds the screen, so the message's views die
+      // before anything draws.
+      messageSource.reset();
+      // Acquire before commit: the start scene must be resident before the
+      // slots are written, or a restart could save a state nothing can show.
+      SceneLease startScene;
+      if (!holdScene(fresh.scene, startScene)) {
+        return false;  // nothing written; the error screen says why
+      }
       if (!savesReachable()) {
         savesStale = true;
         notice = kResetFailed;  // nothing was written
-        showMessage(notice, scene().title, ScreenId::Scene, false);
+        showMessage(notice, scene().title(), ScreenId::Scene, false);
         return false;
       }
-      SaveSlots::Restarted restarted = slots.restart(toPortable(role, fresh));
+      SaveSlots::Restarted restarted = slots.restart(toPortable(*role, fresh));
       if (!restarted.done) {
         savesStale = true;  // a write failed: refresh before the next one
         // A record kept that isn't the one this game last saved or loaded
@@ -651,10 +682,12 @@ struct Game::Impl {
         }
         restartText = std::string(kRestartFailed) + slots.unreadablePath() + std::string(kRestartFailedEnd) +
                       std::string(restartTail(restarted, kRestartAsItWas));
-        showMessage(restartText, scene().title, ScreenId::Scene, false);
+        showMessage(restartText, scene().title(), ScreenId::Scene, false);
         return false;
       }
       state = fresh;
+      current = std::move(startScene);
+      messageSource.reset();
       saveFailed = false;
       savesStale = false;
       enterScene(true);
@@ -768,11 +801,60 @@ struct Game::Impl {
   bool savesReachable() { return !savesStale || saves.refresh(); }
 
   void persist() {
-    saveFailed = !(savesReachable() && slots.save(toPortable(role, state)));
+    saveFailed = !(savesReachable() && slots.save(toPortable(*role, state)));
     savesStale = saveFailed;
   }
 
-  const Scene& scene() const { return role.scenes[state.scene]; }
+  // The scene being played: held by `current` while the role is loaded
+  // (never read without the hold).
+  const SceneRef& scene() const {
+    assert(current.held());
+    return current.ref();
+  }
+
+  // ---- the content seam (role_source.hpp) ---------------------------------
+
+  // Every lease first, then the source: a lease never outlives its source.
+  void dropRole() {
+    messageSource.reset();
+    current.reset();
+    role.reset();
+  }
+
+  // Opens the role's content: today, its TOML file parsed into the model.
+  // Loading writes nothing. False with `error` set.
+  bool openRole(const RoleInfo& info) {
+    dropRole();
+    RoleContent model;
+    if (!loadRole(content, adventure, info, model, error)) {
+      return false;
+    }
+    role = std::make_unique<ModelSource>(std::move(model), info.file);
+    if (RoleSourceWrapper wrap = roleSourceWrapperForTests()) {
+      role = wrap(std::move(role));
+    }
+    return true;
+  }
+
+  // Holds `scene` in `out`, before anything changes (acquire before
+  // commit). The TOML model can't fail. A source that reads storage in play
+  // can: then the role stops on the error screen with its progress kept in
+  // memory, exactly as a failed reload keeps it; nothing was applied or
+  // saved, and Enter (refresh, reload) carries on from it.
+  bool holdScene(std::uint16_t scene, SceneLease& out) {
+    std::string why;
+    if (role->acquire(scene, out, why)) {
+      return true;
+    }
+    error = contentPath(adventure.dir, std::string(role->file())) + ": " + why;
+    if (roleLoaded) {
+      carried = toPortable(*role, state);
+    }
+    roleLoaded = false;
+    dropRole();
+    showError();
+    return false;
+  }
 
   // ---- screens ----------------------------------------------------------
 
@@ -783,7 +865,7 @@ struct Game::Impl {
   }
 
   void enterScene(bool reveal) {
-    screen = scene().ending ? ScreenId::Ending : ScreenId::Scene;
+    screen = scene().ending() ? ScreenId::Ending : ScreenId::Scene;
     scroll = 0;
     rebuild();
     if (reveal) {
@@ -794,7 +876,7 @@ struct Game::Impl {
   void openActions(bool keepSelection) {
     screen = ScreenId::Actions;
     scroll = 0;
-    visibleActions(role, state, visible);
+    visibleActions(scene(), state, visible);
     if (!keepSelection) {
       selected = 0;
     }
@@ -962,13 +1044,16 @@ struct Game::Impl {
         enterScene(afterMessageReveal);
         break;
     }
+    // The next screen is built from the current scene: the source of the
+    // message may go now, not before.
+    messageSource.reset();
   }
 
   // ---- actions ----------------------------------------------------------
 
   void choose(std::uint16_t actionIndex) {
-    const Action& action = scene().actions[actionIndex];
-    if (action.isPrompt) {
+    const ActionRef action = scene().action(actionIndex);
+    if (action.isPrompt()) {
       openPrompt(actionIndex);
       return;
     }
@@ -977,31 +1062,47 @@ struct Game::Impl {
 
   // Applies a chosen (or correctly answered) action: its effects, a save if
   // anything changed, then its text, then the move (spec, "Actions").
-  void perform(const Action& action) {
-    const std::string_view title = scene().title;
-    const bool moves = action.gotoScene >= 0;
+  void perform(const ActionRef& action) {
+    const int target = action.gotoScene();
+    const bool moves = target >= 0;
+    // Acquire before commit: the destination is resident before any effect
+    // is applied or saved, so a scene that can't be read never becomes the
+    // newest save's scene.
+    SceneLease destination;
+    if (moves && !holdScene(static_cast<std::uint16_t>(target), destination)) {
+      return;  // nothing applied, nothing saved; the error screen says why
+    }
+    const std::string_view title = scene().title();
+    const std::string_view text = action.text();
     if (applyAction(action, state)) {
       persist();
     }
+    if (moves) {
+      // The message shows the source's text and title after the move: the
+      // source stays held until the message closes.
+      messageSource = std::move(current);
+      current = std::move(destination);
+    }
     // Without a goto the player returns to the scene, which shows any
     // details the action changed; text already seen isn't revealed again.
-    if (!action.text.empty()) {
-      showMessage(action.text, title, ScreenId::Scene, moves);
+    if (!text.empty()) {
+      showMessage(text, title, ScreenId::Scene, moves);
     } else {
       enterScene(moves);
+      messageSource.reset();
     }
   }
 
   // An empty answer never gets here: Enter on it goes back (goesBack).
   void submitAnswer() {
-    const Action& action = scene().actions[static_cast<std::size_t>(promptAction)];
+    const ActionRef action = scene().action(static_cast<std::size_t>(promptAction));
     if (answerAccepted(action, std::string_view(input, inputLength))) {
       cues.push(Cue::Accepted);
       perform(action);
     } else {
       // A wrong answer changes nothing; the prompt comes back, empty.
       cues.push(Cue::Rejected);
-      showMessage(action.wrongText, scene().title, ScreenId::Prompt, false);
+      showMessage(action.wrongText(), scene().title(), ScreenId::Prompt, false);
     }
   }
 
@@ -1130,12 +1231,12 @@ struct Game::Impl {
   }
 
   void onPrompt(Command command, char ch) {
-    const Action& action = scene().actions[static_cast<std::size_t>(promptAction)];
+    const ActionRef action = scene().action(static_cast<std::size_t>(promptAction));
     switch (command) {
       case Command::Type:
         // Spaces are always welcome up to the line's length; max_length
         // limits only the other characters (spec, "max_length").
-        if (inputLength < kMaxInputChars && (ch == ' ' || nonSpaceLength({input, inputLength}) < action.maxLength)) {
+        if (inputLength < kMaxInputChars && (ch == ' ' || nonSpaceLength({input, inputLength}) < action.maxLength())) {
           input[inputLength++] = ch;
           rebuild();
         }
@@ -1310,11 +1411,11 @@ struct Game::Impl {
         break;
       case ScreenId::Scene:
       case ScreenId::Ending:
-        appendText(scene().text, text, lines);
-        for (const Detail& d : scene().details) {
-          if (conditionsHold(state, d.showIf)) {
+        appendText(scene().text(), text, lines);
+        for (std::size_t d = 0; d < scene().detailCount(); ++d) {
+          if (conditionsHold(state, scene().detailShowIf(d))) {
             appendBlank(lines);
-            appendText(d.text, text, lines);
+            appendText(scene().detailText(d), text, lines);
           }
         }
         break;
@@ -1327,12 +1428,11 @@ struct Game::Impl {
           entry.indent = static_cast<std::uint8_t>(numberColumns(visible.size()));
           entry.entry = static_cast<std::int16_t>(k);
           entry.number = static_cast<std::uint8_t>(std::min<std::size_t>(k + 1, 99));
-          appendText(scene().actions[visible[k]].label, entry, lines);
+          appendText(scene().action(visible[k]).label(), entry, lines);
         }
         break;
       case ScreenId::Prompt: {
-        const Action& action = scene().actions[static_cast<std::size_t>(promptAction)];
-        appendText(action.prompt, text, lines);
+        appendText(scene().action(static_cast<std::size_t>(promptAction)).prompt(), text, lines);
         appendBlank(lines);
         // "> " + the answer so far + a cursor.
         std::size_t n = 0;
@@ -1354,7 +1454,7 @@ struct Game::Impl {
         break;
       case ScreenId::Inventory: {
         bool any = false;
-        for (std::size_t i = 0; i < role.items.size(); ++i) {
+        for (std::size_t i = 0; i < role->itemCount(); ++i) {
           if (state.items[i] == 0) {
             continue;
           }
@@ -1364,8 +1464,8 @@ struct Game::Impl {
           any = true;
           Line name;
           name.style = Style::Heading;
-          appendText(role.items[i].name, name, lines);
-          appendText(role.items[i].description, text, lines);
+          appendText(role->itemName(i), name, lines);
+          appendText(role->itemDescription(i), text, lines);
         }
         if (!any) {
           appendText(kCarryingNothing, dim, lines);
@@ -1426,7 +1526,7 @@ struct Game::Impl {
       case ScreenId::Menu:
         return kMenuTitle;
       default:
-        return scene().title;
+        return scene().title();
     }
   }
 
@@ -1604,7 +1704,7 @@ struct Game::Impl {
     s.roleId = chosenRole;
     s.adventureDir = adventureDir;
     if (roleLoaded) {
-      PortableState p = toPortable(role, state);
+      PortableState p = toPortable(*role, state);
       s.sceneId = std::move(p.scene);
       s.flags = std::move(p.flags);
       s.items = std::move(p.items);
@@ -1666,7 +1766,15 @@ struct Game::Impl {
   Adventure adventure;
   bool adventureLoaded = false;
   int roleIndex = -1;
-  RoleContent role;
+  // The role's content through the seam (role_source.hpp); the leases below
+  // are declared after it, so they go first.
+  std::unique_ptr<RoleSource> role;
+  // The scene being played (state.scene), held while the role is loaded.
+  SceneLease current;
+  // An action's source scene while its result message shows: after a goto
+  // the message is the source's text and title. Released once the next
+  // screen is built.
+  SceneLease messageSource;
   bool roleLoaded = false;
   RoleState state;
   // Progress kept across a reload that failed, until a reload succeeds.
