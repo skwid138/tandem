@@ -58,7 +58,7 @@ One firmware can offer every adventure on the card; each adventure and role keep
   - Nothing is allocated per frame or key; scanning allocates like loading.
 - **Platforms:**
   - The simulator gains `--library`; the headless runner's `play` gains `--library`. Existing options and commands are unchanged.
-  - The firmware keeps playing its one adventure until it implements `listDirectories` (opendir/readdir on the SD card) and sets `library`.
+  - The firmware implements `listDirectories` (opendir/readdir on the SD card) and starts in library mode on `/tandem/adventures` (`afa6cc3`) [V code, host tests; HW].
 
 ## Constraints the engine keeps
 
