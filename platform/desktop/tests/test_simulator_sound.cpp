@@ -13,10 +13,13 @@
 #include <string>
 
 #include "simulator.hpp"
+#include "sound_output.hpp"
 
 namespace fs = std::filesystem;
+using tandem::Cue;
 using tandem::desktop::SimOptions;
 using tandem::desktop::Simulator;
+using tandem::desktop::SoundOutput;
 
 namespace {
 
@@ -118,7 +121,12 @@ TEST_CASE("with --sound, cues from either view are queued for playing") {
   sim->handleEvent(keyDown(SDLK_RETURN));
   sim->handleEvent(keyDown(SDLK_F1));
   makeACue(*sim);
-  CHECK(sim->queuedAudioBytes() > 0);
+  // The left view's cue plays in the left view's voice only. A voice moves
+  // on only as frames render it, at most 50 ms a frame, and Select lasts
+  // 80 ms: so this holds however long the machine stalls, unlike the bytes
+  // left in SDL's queue, which the device drains in real time.
+  CHECK(sim->voiceActive(0));
+  CHECK_FALSE(sim->voiceActive(1));
   // The dummy device plays in real time: once the cue is over, the queue
   // runs dry. The wait is bounded by elapsed time, not by a count of polls,
   // so a loaded machine's longer delays can't cut it short. No cue is longer
@@ -136,6 +144,9 @@ TEST_CASE("with --sound, cues from either view are queued for playing") {
     sim->frame(0);
   }
   REQUIRE(sim->queuedAudioBytes() == 0);
+  // The cue was rendered to its end: the queue is empty because it played.
+  REQUIRE_FALSE(sim->voiceActive(0));
+  REQUIRE_FALSE(sim->voiceActive(1));
   // And nothing more is queued while both views are quiet: watched for at
   // least 200 ms, four times the 50 ms between a reveal's cues.
   for (int i = 0; i < 20; ++i) {
@@ -151,7 +162,31 @@ TEST_CASE("with --sound, cues from either view are queued for playing") {
   sim->handleEvent(keyDown(SDLK_RETURN));
   sim->handleEvent(keyDown(SDLK_F1));
   sim->frame(0);
-  CHECK(sim->queuedAudioBytes() > 0);
+  CHECK(sim->voiceActive(1));
+  CHECK_FALSE(sim->voiceActive(0));
+}
+
+TEST_CASE("each view's cues play in its own voice, and only there") {
+  SDL_setenv("SDL_AUDIODRIVER", "dummy", 0);
+  std::string error;
+  auto sound = SoundOutput::open(2, error);
+  INFO("SoundOutput::open failed: ", error);
+  REQUIRE(sound != nullptr);
+  CHECK_FALSE(sound->voiceActive(0));
+  CHECK_FALSE(sound->voiceActive(1));
+  CHECK_FALSE(sound->voiceActive(2));  // no such view: no voice
+  sound->cue(1, Cue::Select);
+  CHECK(sound->voiceActive(1));
+  CHECK_FALSE(sound->voiceActive(0));
+  sound->cue(0, Cue::Back);
+  CHECK(sound->voiceActive(0));
+  sound->cue(2, Cue::Select);  // ignored, as before
+  CHECK_FALSE(sound->voiceActive(2));
+  // Rendering, not time, ends a cue: one update renders at most the 50 ms
+  // queue, less than either 80 ms cue.
+  sound->update();
+  CHECK(sound->voiceActive(0));
+  CHECK(sound->voiceActive(1));
 }
 
 TEST_CASE("when audio can't open, the simulator runs silently and says why") {
