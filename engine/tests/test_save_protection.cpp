@@ -615,3 +615,73 @@ TEST_CASE("the platform's own reset is its consent: it replaces a kept file the 
   CHECK(later.snapshot().screen == "scene");
   CHECK(later.snapshot().items.empty());
 }
+
+TEST_CASE("the game: after a failed restart from the saves error, a newer version's file put on the card since is kept") {
+  // The first restart's remount reads both slots, and its writes fail; the
+  // error says to check the card on a computer. A newer version saves on it
+  // meanwhile. The next Restart's confirmation can't know (it is built from
+  // what the slots held before), so the restart must read the slots again
+  // after its remount, find the file and write nothing; one warned of it then
+  // replaces it. Both kinds of kept file.
+  for (const bool oversized : {false, true}) {
+    CAPTURE(oversized);
+    MemoryStorage content = miniContent();
+    MemoryStorage card;
+    card.files[kSlot0] = encodeSaveRecord(1, "mini", "solo", at("hall", {"lamp"}));
+    card.files[kSlot1] = encodeSaveRecord(2, "mini", "solo", at("out"));
+    RemovableStorage saves(card);
+    saves.pull();
+    saves.insert();  // a stale mount: nothing reads until the remount
+    Game g(content, saves, kMini);
+    REQUIRE(g.snapshot().screen == "error");
+    saves.refuseWrites = true;
+    press(g, Key::Escape);
+    type(g, "2");
+    press(g, Key::Enter);  // the remount reads both slots; the writes fail
+    REQUIRE(g.snapshot().screen == "error");
+    REQUIRE(shows(g, "Check it on a computer"));
+
+    saves.pull();
+    saves.refuseWrites = false;
+    card.files[kSlot1] = oversized ? kOversized : laterRecord(3, at("out", {"lamp"}));
+    saves.insert();
+    const auto before = card.files;
+    press(g, Key::Escape);
+    type(g, "2");
+    REQUIRE_FALSE(shows(g, "That includes"));  // built before the remount
+    press(g, Key::Enter);
+    CHECK(g.snapshot().screen == "error");
+    CHECK(shows(g, "Nothing was done"));
+    CHECK(card.files == before);
+
+    press(g, Key::Escape);
+    type(g, "2");
+    REQUIRE(shows(g, "That includes the save file this version of the game can't read"));
+    press(g, Key::Enter);
+    CHECK(g.snapshot().screen == "scene");
+    CHECK_FALSE(isLaterSaveFormat(card.files[kSlot1]));
+    CHECK(card.files[kSlot1].size() <= kMaxSaveRecordBytes);
+  }
+}
+
+TEST_CASE("the game: a restart confirmed before a remount revealed an oversized file writes nothing") {
+  // As the later-format case above (review B1-2), for the other kind of kept
+  // file: the check after the remount takes both.
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  card.files[kSlot0] = encodeSaveRecord(1, "mini", "solo", at("hall"));
+  card.files[kSlot1] = kOversized;
+  const auto before = card.files;
+  RemovableStorage saves(card);
+  saves.pull();
+  saves.insert();
+  Game g(content, saves, kMini);
+  REQUIRE(g.snapshot().screen == "error");
+  press(g, Key::Escape);
+  type(g, "2");
+  REQUIRE_FALSE(shows(g, "That includes"));
+  press(g, Key::Enter);
+  CHECK(g.snapshot().error.rfind("Save file mini/slot1/solo.sav is too large", 0) == 0);
+  CHECK(shows(g, "Nothing was done"));
+  CHECK(card.files == before);
+}

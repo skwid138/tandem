@@ -675,9 +675,13 @@ struct Game::Impl {
     SaveSlots::Restarted restarted;
     if (index >= 0) {
       const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
-      if (!slots.isFor(adventure.id, info.id)) {
+      // A restart the player confirmed reads the slots again after the
+      // remount: what an earlier open or a failed restart left in problem()
+      // may be stale, the card having changed since. A platform's own reset
+      // only aims the slots at this role.
+      if (warnedOfKept != nullptr || !slots.isFor(adventure.id, info.id)) {
         PortableState ignored;
-        slots.open(adventure.id, info.id, ignored);  // only to aim the slots at this role
+        slots.open(adventure.id, info.id, ignored);  // reads only; writes nothing
       }
       // The restart acts on what the slots hold now, read after the remount.
       // A newer version's file the confirmation didn't warn of wasn't part of
