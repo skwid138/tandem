@@ -95,7 +95,16 @@ TEST_CASE("without --sound the simulator is silent until F10") {
   CHECK(log.text.str().find("sound on") != std::string::npos);
   sim->handleEvent(keyDown(SDLK_ESCAPE));  // back to the scene: Back
   sim->frame(0);
-  CHECK(sim->queuedAudioBytes() > 0);
+  CHECK(sim->voiceActive(0));
+  // The cue reaches SDL's queue. The device drains it in real time, so look
+  // after each frame while the voice plays: a stall would have to empty the
+  // queue after every one of them to miss it.
+  bool queued = sim->queuedAudioBytes() > 0;
+  for (int i = 0; i < 10 && !queued; ++i) {
+    sim->frame(0);
+    queued = sim->queuedAudioBytes() > 0;
+  }
+  CHECK(queued);
 
   sim->handleEvent(keyDown(SDLK_F10));
   CHECK_FALSE(sim->soundOn());
@@ -138,7 +147,8 @@ TEST_CASE("with --sound, cues from either view are queued for playing") {
   const auto start = std::chrono::steady_clock::now();
   const auto cueOver = start + std::chrono::milliseconds(550);
   const auto deadline = start + std::chrono::seconds(5);
-  while ((sim->queuedAudioBytes() > 0 || std::chrono::steady_clock::now() < cueOver) &&
+  while ((sim->queuedAudioBytes() > 0 || sim->voiceActive(0) || sim->voiceActive(1) ||
+          std::chrono::steady_clock::now() < cueOver) &&
          std::chrono::steady_clock::now() < deadline) {
     SDL_Delay(10);
     sim->frame(0);
@@ -187,6 +197,14 @@ TEST_CASE("each view's cues play in its own voice, and only there") {
   sound->update();
   CHECK(sound->voiceActive(0));
   CHECK(sound->voiceActive(1));
+  // Both voices play to their end: each is rendered, not only started.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while ((sound->voiceActive(0) || sound->voiceActive(1)) && std::chrono::steady_clock::now() < deadline) {
+    SDL_Delay(10);
+    sound->update();
+  }
+  CHECK_FALSE(sound->voiceActive(0));
+  CHECK_FALSE(sound->voiceActive(1));
 }
 
 TEST_CASE("when audio can't open, the simulator runs silently and says why") {
