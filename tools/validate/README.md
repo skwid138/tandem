@@ -98,6 +98,7 @@ Errors make the adventure invalid. Warnings do not.
 | `file-symlink` | error | `adventure.toml`, a role file or `walkthrough.toml` is a symbolic link, even a dangling one. The engine opens files inside an adventure without following links, so it could not read it |
 | `toml-too-deep` | error | TOML nested too deeply to parse safely |
 | `toml-too-many-values` | error | More keys, tables and values than the budget: 512 (`adventure.toml`), 1,536 (role file), 8,192 (`walkthrough.toml`) |
+| `save-record-too-large` | error | A role whose largest save record could be over the engine's 4,096 bytes: its longest scene id, every flag its actions set and every item they give, all at once, at the largest sequence number (a bound; flags a save carries from earlier content aren't counted). The size follows the engine's encoder (`engine/tests/data/save-record-sizes.txt` is checked by both test suites) |
 | `file-unlisted` | warning | A `*.toml` file that no role uses |
 | `format-missing`, `format-unsupported` | error | `format` absent, or an integer other than `1` (`1.0`, `true` and `"1"` give `field-type`) |
 | `field-missing` | error | A required field is absent |
