@@ -593,3 +593,25 @@ TEST_CASE("the game: after a restart that failed beside a kept file, the next on
   CHECK(g.snapshot().screen == "scene");
   CHECK_FALSE(isLaterSaveFormat(card.files[kSlot1]));
 }
+
+TEST_CASE("the platform's own reset is its consent: it replaces a kept file the menu's Restart warns of") {
+  // Game::resetProgress is a platform's call (the simulator's developer
+  // reset key), documented as replacing whatever the role's slots hold. The
+  // menu's Restart asks first and warns of the kept file (tests above); this
+  // pins the other side of that boundary, so changing it is deliberate.
+  MemoryStorage content = miniContent();
+  MemoryStorage card;
+  card.files[kSlot0] = encodeSaveRecord(1, "mini", "solo", at("hall", {"lamp"}));
+  card.files[kSlot1] = laterRecord(2, at("out"));
+  Game g(content, card, kMini);
+  REQUIRE(g.snapshot().screen == "error");
+  CHECK(g.resetProgress());
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().sceneId == "hall");
+  CHECK(g.snapshot().items.empty());
+  CHECK_FALSE(isLaterSaveFormat(card.files[kSlot0]));
+  CHECK_FALSE(isLaterSaveFormat(card.files[kSlot1]));
+  Game later(content, card, kMini);
+  CHECK(later.snapshot().screen == "scene");
+  CHECK(later.snapshot().items.empty());
+}
