@@ -32,4 +32,4 @@ TOML 1.0, as specified in [`docs/content-format.md`](../content-format.md). The 
 ## Update (2026-12-14)
 
 - **toml++ is v3.5.1,** not v3.4.0: review round 1 found that v3.4.0 aborts, or has undefined behavior, on some malformed inputs, and the engine was upgraded ([review record](../reviews/2026-12-10-round-1.md), [third_party/PROVENANCE.md](../../third_party/PROVENANCE.md)). v3.5 also accepts TOML 1.1 syntax; content stays TOML 1.0, which the validator enforces ([content-format.md](../content-format.md#size-limits)).
-- **Device cost so far:** toml++'s implementation is 48,071 B of the engine's 107,638 B of flash in the game build's link map at `911f512` ([embedded-platform.md, Sizes](../research/embedded-platform.md#sizes)). Parse-time RAM on the device is still [HW].
+- **Device cost so far:** toml++'s implementation is 48,071 B of the engine's 107,638 B of flash in the game build's link map at `911f512`, plus 20,734 B of libstdc++'s floating-point `from_chars`, which only its number parsing uses [V, link map] ([embedded-platform.md, Sizes](../research/embedded-platform.md#sizes)). Parse-time RAM on the device is still [HW].
