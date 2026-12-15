@@ -222,14 +222,18 @@ class ModelSource final : public RoleSource {
   std::string file_;  // empty when borrowed
 };
 
-// Test seam, not a platform API: when set, Game passes every role source it
-// opens through it (choosing a role, a retry, a reload), so the engine's
-// tests can stand a source that fails or counts in for one that will read
-// storage. Process-wide; null (the default) in every build that isn't a
-// test. It must stay set for the whole life of the Games it serves, and
-// must return a source (Game asserts it does).
+#if defined(TANDEM_TEST_HOOKS)
+// Test seam, not a platform API, compiled only into the desktop build with
+// its tests (TANDEM_TEST_HOOKS, engine/CMakeLists.txt): never into the
+// firmware, nor a desktop build without tests. When set, Game passes every
+// role source it opens through it (choosing a role, a retry, a reload), so
+// the engine's tests can stand a source that fails or counts in for one
+// that will read storage. Process-wide; null by default. It must stay set
+// for the whole life of the Games it serves, and must return a source (Game
+// asserts it does).
 using RoleSourceWrapper = std::unique_ptr<RoleSource> (*)(std::unique_ptr<RoleSource> opened);
 void setRoleSourceWrapperForTests(RoleSourceWrapper wrapper);
 RoleSourceWrapper roleSourceWrapperForTests();
+#endif
 
 }  // namespace tandem::detail

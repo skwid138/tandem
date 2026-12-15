@@ -830,10 +830,12 @@ struct Game::Impl {
       return false;
     }
     role = std::make_unique<ModelSource>(std::move(model), info.file);
+#if defined(TANDEM_TEST_HOOKS)
     if (RoleSourceWrapper wrap = roleSourceWrapperForTests()) {
       role = wrap(std::move(role));
       assert(role && "a test's source wrapper must return a source");
     }
+#endif
     return true;
   }
 

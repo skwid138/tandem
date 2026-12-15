@@ -37,7 +37,7 @@ How `Game` and the rules read a role's content, whatever holds it (`engine/src/r
 - **Acquire before commit:** a move's destination, a restart's start scene and the scene a role resumes in are acquired before any effect, save or slot write. If an acquire fails, nothing has changed: the role stops on the error screen with its progress in memory, as a failed reload does, and Enter carries on from it. The one exception, unchanged: a restart confirmed from the error screen writes the start state while the content isn't loaded.
 - **Representation-neutral views:** the rules take `SceneRef`, `ActionRef`, `ConditionList` and `IndexList`, valid while the lease is held. Errors name the file the source reads (`<dir>/<file>: <problem>`).
 - **A reload lets the content go before it reads anything again,** so the old model and a fresh parse are never resident together.
-- With the TOML model an acquire can't fail, so play is as before. `engine/tests/test_content_seam.cpp` exercises the failure contract through a test-only stand-in source (`detail::setRoleSourceWrapperForTests`), and the mutation check covers its guards (CS1-CS11).
+- With the TOML model an acquire can't fail, so play is as before. `engine/tests/test_content_seam.cpp` exercises the failure contract through a test-only stand-in source (`detail::setRoleSourceWrapperForTests`, compiled only into a desktop build with its tests, never into the firmware), and the mutation check covers its guards (CS1-CS11).
 
 ## Adventure library (issue #2)
 

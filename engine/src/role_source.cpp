@@ -82,6 +82,7 @@ bool ModelSource::hold(std::uint16_t scene, std::uint32_t& slot, SceneRef& ref, 
   return true;
 }
 
+#if defined(TANDEM_TEST_HOOKS)
 // ---- the test seam --------------------------------------------------------------
 
 namespace {
@@ -90,5 +91,6 @@ RoleSourceWrapper gWrapper = nullptr;
 
 void setRoleSourceWrapperForTests(RoleSourceWrapper wrapper) { gWrapper = wrapper; }
 RoleSourceWrapper roleSourceWrapperForTests() { return gWrapper; }
+#endif
 
 }  // namespace tandem::detail
