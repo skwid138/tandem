@@ -79,6 +79,7 @@ if(TANDEM_BUILD_TESTS)
   target_link_libraries(tandem_engine_tests PRIVATE tandem_host doctest)
   target_compile_definitions(tandem_engine_tests PRIVATE
     TANDEM_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../content"
+    TANDEM_ENGINE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
   )
   target_compile_options(tandem_engine_tests PRIVATE
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror

@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "save.hpp"
 #include "support.hpp"
@@ -1692,4 +1693,53 @@ TEST_CASE("a restart over a tie keeps the record open() loads: slot 0, written l
   CHECK(r.kept);
   REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
   CHECK(sameState(loaded, stepState(70)));
+}
+
+TEST_CASE("the worst-case record sizes the validator relies on are the encoder's") {
+  // tests/data/save-record-sizes.txt: for each state, the bytes a record of it
+  // takes at the largest sequence the encoder writes. The validator checks its
+  // own size rule against the same file, so both follow this encoder.
+  std::FILE* f = std::fopen(TANDEM_ENGINE_TEST_DATA "/save-record-sizes.txt", "rb");
+  REQUIRE(f != nullptr);
+  std::string text;
+  char buffer[4096];
+  for (std::size_t n; (n = std::fread(buffer, 1, sizeof buffer, f)) > 0;) {
+    text.append(buffer, n);
+  }
+  std::fclose(f);
+  auto split = [](const std::string& s, char sep) {
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i <= s.size(); ++i) {
+      if (i == s.size() || s[i] == sep) {
+        out.push_back(s.substr(start, i - start));
+        start = i + 1;
+      }
+    }
+    return out;
+  };
+  int checked = 0;
+  bool sawLimit = false;
+  for (const std::string& line : split(text, '\n')) {
+    if (line.empty() || line[0] == '#') {
+      continue;
+    }
+    const std::vector<std::string> field = split(line, ' ');
+    REQUIRE(field.size() == 6);
+    PortableState state;
+    state.scene = field[3];
+    if (field[4] != "-") {
+      state.flags = split(field[4], ',');
+    }
+    if (field[5] != "-") {
+      state.items = split(field[5], ',');
+    }
+    CAPTURE(line.substr(0, 60));
+    const std::string record = encodeSaveRecord(UINT64_MAX, field[1], field[2], state);
+    CHECK(record.size() == std::stoul(field[0]));
+    sawLimit = sawLimit || record.size() == kMaxSaveRecordBytes;
+    ++checked;
+  }
+  CHECK(checked >= 7);
+  CHECK(sawLimit);  // the file covers the limit itself
 }
