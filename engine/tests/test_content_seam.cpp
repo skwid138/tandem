@@ -415,5 +415,6 @@ TEST_CASE("seam: a lease holds a scene until reset or moved from; then it holds 
   CHECK(two.scene() == 1);
   two.reset();
   CHECK_FALSE(two.held());
+  CHECK(two.scene() == 0);  // and no view of it: a stale use reads a null scene
   CHECK(source.held() == 0);
 }

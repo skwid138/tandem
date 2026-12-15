@@ -142,10 +142,14 @@ MUTANTS = [
      "    std::sort(list->begin(), list->end());\n",
      "",
      "save writes lists in the order given"),
+    # The reload acquires its scene before the role is playable (the content
+    # seam), so the anchor is the line that takes the kept state.
     ("M26", "engine/src/game.cpp",
-     "    // (review round 1, T4), and the next save checks the slots anyway (R2).\n    roleLoaded = true;",
      "    // (review round 1, T4), and the next save checks the slots anyway (R2).\n"
-     "    PortableState reread;\n    slots.open(adventure.id, info.id, reread);\n    roleLoaded = true;",
+     "    RoleState next = fromPortable(*role, *keep);",
+     "    // (review round 1, T4), and the next save checks the slots anyway (R2).\n"
+     "    PortableState reread;\n    slots.open(adventure.id, info.id, reread);\n"
+     "    RoleState next = fromPortable(*role, *keep);",
      "reload re-reads the slots and keeps the progress in memory (takes its bearings from a changed card)"),
     ("M27", "engine/src/game.cpp",
      "      if (!restarted.done) {\n        savesStale = true;",
@@ -350,8 +354,8 @@ MUTANTS = [
      "  bool savesReachable() { return !savesStale || (saves.refresh(), true); }",
      "a failed refresh is ignored: the save is written anyway"),
     ("P4", "engine/src/game.cpp",
-     "    saveFailed = !(savesReachable() && slots.save(toPortable(role, state)));",
-     "    saveFailed = !slots.save(toPortable(role, state));",
+     "    saveFailed = !(savesReachable() && slots.save(toPortable(*role, state)));",
+     "    saveFailed = !slots.save(toPortable(*role, state));",
      "saving after a failed save doesn't refresh"),
     ("P5", "engine/src/game.cpp",
      "      if (!savesReachable()) {\n        savesStale = true;\n        notice = kResetFailed;",
@@ -871,6 +875,58 @@ MUTANTS = [
      "        restarted.unknown = restarted.unknown || (restarted.kept && !restarted.keptLatest);\n",
      "",
      "a restart that kept an older record says the progress is as it was"),
+    # The content seam (role_source.hpp): acquire before commit, the
+    # progress kept on a failed read, the message's source held, the
+    # restart releasing it first (engine/tests/test_content_seam.cpp).
+    ("S1", "engine/src/game.cpp",
+     "    SceneLease destination;\n    if (moves && !holdScene(static_cast<std::uint16_t>(target), destination)) {\n"
+     "      return;  // nothing applied, nothing saved; the error screen says why\n    }\n"
+     "    const std::string_view title = scene().title();\n    const std::string_view text = action.text();\n"
+     "    if (applyAction(action, state)) {\n      persist();\n    }",
+     "    SceneLease destination;\n    const std::string_view title = scene().title();\n"
+     "    const std::string_view text = action.text();\n"
+     "    if (applyAction(action, state)) {\n      persist();\n    }\n"
+     "    if (moves && !holdScene(static_cast<std::uint16_t>(target), destination)) {\n"
+     "      return;\n    }",
+     "a move is applied and saved before its destination is acquired"),
+    ("S2", "engine/src/game.cpp",
+     "    if (roleLoaded) {\n      carried = toPortable(*role, state);\n    }\n    roleLoaded = false;\n    dropRole();",
+     "    roleLoaded = false;\n    dropRole();",
+     "a failed acquire in play drops the progress held only in memory"),
+    ("S3", "engine/src/game.cpp",
+     "    if (!holdScene(next.scene, first)) {\n      carried = keep;  // nothing changed: the next attempt starts from it again",
+     "    if (!holdScene(next.scene, first)) {\n      (void)keep;",
+     "a reload whose scene can't be read forgets the progress kept for it"),
+    ("S4", "engine/src/game.cpp",
+     "      // before anything draws.\n      messageSource.reset();\n      // Acquire before commit: the start scene",
+     "      // before anything draws.\n      // Acquire before commit: the start scene",
+     "a restart keeps the message's source held, so two slots no longer suffice"),
+    ("S5", "engine/src/game.cpp",
+     "    // message may go now, not before.\n    messageSource.reset();\n  }",
+     "    // message may go now, not before.\n  }",
+     "a closed message keeps its source held"),
+    ("S6", "engine/src/game.cpp",
+     "      messageSource = std::move(current);\n      current = std::move(destination);",
+     "      current = std::move(destination);",
+     "the message's source is let go while the message still shows it"),
+    ("S7", "engine/src/game.cpp",
+     "      SceneLease startScene;\n      if (!holdScene(fresh.scene, startScene)) {\n"
+     "        return false;  // nothing written; the error screen says why\n      }\n      if (!savesReachable()) {",
+     "      SceneLease startScene;\n      if (!savesReachable()) {",
+     "a restart writes the slots without acquiring the start scene"),
+    ("S8", "engine/src/game.cpp",
+     "    SceneLease first;\n    if (!holdScene(next.scene, first)) {\n      return;\n    }",
+     "    SceneLease first;\n    holdScene(next.scene, first);",
+     "a role whose scene can't be read is played anyway"),
+    ("S9", "engine/src/role_source.cpp",
+     "  if (scene >= sceneCount()) {",
+     "  if (scene > sceneCount()) {",
+     "an acquire's index one past the end is trusted"),
+    ("S10", "engine/src/role_source.cpp",
+     "  ref_ = SceneRef();\n  scene_ = 0;\n}\n\nRoleSource::~RoleSource() {",
+     "}\n\nRoleSource::~RoleSource() {",
+     "a reset lease keeps its scene and view"),
+
 ]
 
 # Mutants shown to be equivalent (no input can tell them apart), with why.
