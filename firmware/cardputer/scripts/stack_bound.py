@@ -47,10 +47,17 @@ from collections import defaultdict
 EDGES = [
     # The content seam: Game and the rules read the role's content through
     # RoleSource's virtual functions (engine/src/role_source.hpp). In the
-    # firmware only ModelSource implements them, beside RoleSource's own
-    # defaults and destructor.
+    # firmware only ModelSource implements them, beside RoleSource's default
+    # release() and its destructor. acquire() and dropped() aren't virtual:
+    # naming them here would make a false loop through SceneLease::reset.
+    # unique_ptr<RoleSource> deletes through the vtable from a std:: function.
     ("ENGINE", "tandem::detail::ModelSource::"),
-    ("ENGINE", "tandem::detail::RoleSource::"),
+    ("ENGINE", "tandem::detail::RoleSource::release("),
+    ("ENGINE", "tandem::detail::RoleSource::~RoleSource("),
+    ("std::__uniq_ptr_impl<tandem::detail::RoleSource, std::default_delete<tandem::detail::RoleSource> >::",
+     "tandem::detail::ModelSource::~ModelSource("),
+    ("std::__uniq_ptr_impl<tandem::detail::RoleSource, std::default_delete<tandem::detail::RoleSource> >::",
+     "tandem::detail::RoleSource::~RoleSource("),
     # The keyboard delivers events through a function pointer to main.cpp's
     # handle(), which can start the game (or the diagnostics).
     ("tandem::cardputer::Keyboard::poll(", "(anonymous namespace)::handle("),
@@ -100,9 +107,10 @@ EDGES = [
 # dropped the engine's retry path from the bound.
 KNOWN_CALLS = [
     # Game's constructor starts the game (game.cpp). objdump lost this call in
-    # the content seam's build, where literal data desynchronised the decoder:
-    # the Game::Game bound fell from 12,640 to 2,272 B without a reason in the
-    # code.
+    # the content seam's build: two bytes of alignment padding, decoded with
+    # the next byte as an ESP32-S3 instruction, desynchronised the decoder,
+    # and the Game::Game bound fell from 12,640 to 2,272 B without a reason
+    # in the code. Decoding again past the padding shows the call.
     ("tandem::Game::Game(", "tandem::Game::Impl::start("),
     ("(anonymous namespace)::handle(", "tandem::Game::handleKey("),
     ("(anonymous namespace)::handle(", "(anonymous namespace)::startGame("),
@@ -152,6 +160,10 @@ DEPTH = {
     "sdCommand(": 2,
     "__sbprintf": 2,
     "_vfprintf_r": 2,
+    # Not a recursion: ModelSource's deleting and complete destructors share a
+    # name, and the seam's EDGES let any engine function with an indirect call
+    # reach both. A destructor never destroys its own type again.
+    "tandem::detail::ModelSource::~ModelSource(": 1,
 }
 
 EXCLUDE_PREFIXES = (
