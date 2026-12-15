@@ -24,6 +24,10 @@
 //   the role then opens, and a failure there leaves the fresh start saved.
 // - A lease never outlives its source: Game resets every lease before it
 //   drops a source.
+// - The medium the content is read from may be remounted between any two
+//   acquires while leases are held (a save refreshes the card, and on the
+//   device content and saves share it). Held scenes must stay valid, and a
+//   source that reads storage in play must reopen its file as needed.
 //
 // For the TOML model a lease costs nothing and acquire() fails only for an
 // index out of range, which validated content never produces.
