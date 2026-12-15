@@ -26,11 +26,13 @@ src/flash_guard.*     keeps the firmware from writing the flash or formatting th
 src/status_report.*   status lines: heap, stack, frame timing (pure C++, host-tested)
 src/diag.*            diagnostics build only (SD self-test, key display)
 src/version.hpp       firmware version string
-scripts/              build hooks: reproducibility, version, image check and audit;
-                      for hardware sessions: device_gate.py (wrong-device gate),
-                      card_check.py (binds the SD erase to the card the
-                      owner inserted), card_manifest.py (SHA-256 manifest
-                      of the card: what the device changed) and
+scripts/              build hooks: engine guard, reproducibility, version,
+                      image check and audit; for hardware sessions:
+                      device_gate.py (wrong-device gate), factory_backup.py
+                      (the verified factory backup every flash write
+                      requires), card_check.py (binds the SD erase to the
+                      card the owner inserted), card_manifest.py (SHA-256
+                      manifest of the card: what the device changed) and
                       status_summary.py (summarises the status lines)
 host-tests/           doctest tests for the pure C++ parts
 ```
@@ -149,11 +151,13 @@ cmake --build build-fw-tests -j
 ctest --test-dir build-fw-tests --output-on-failure
 ```
 
-Tests of the image check, the wrong-device gate (against a fake esptool), the SD card check (against a fake `diskutil`; the tests never reach the real one), the card manifest (scratch folders) and the status-line summary:
+Tests of the engine guard, the image check, the wrong-device gate (against a fake esptool), the factory backup check (a fake esptool and a synthetic 8 MiB flash), the SD card check (against a fake `diskutil`; the tests never reach the real one), the card manifest (scratch folders) and the status-line summary:
 
 ```sh
 python3 -I firmware/cardputer/scripts/test_image_check.py
+python3 -I firmware/cardputer/scripts/test_engine_guard.py
 python3 -I firmware/cardputer/scripts/test_device_gate.py
+python3 -I firmware/cardputer/scripts/test_factory_backup.py
 python3 -I firmware/cardputer/scripts/test_card_check.py
 python3 -I firmware/cardputer/scripts/test_card_manifest.py
 python3 -I firmware/cardputer/scripts/test_status_summary.py
