@@ -652,9 +652,9 @@ The firmware's status lines ([format](../firmware/cardputer/README.md#status-lin
 - instruction cache: 16 KiB of SRAM0 (`CONFIG_ESP32S3_INSTRUCTION_CACHE_16KB`); the rest of SRAM0 is instruction-only and holds the start of the IRAM code;
 - data cache: 32 KiB at the top of SRAM2 (`CONFIG_ESP32S3_DATA_CACHE_32KB`);
 - IRAM code: 67,072 B (code that must run with the flash cache off: interrupt handlers, the flash driver, the flash guard's stubs);
-- static data and BSS: 29,116 B (`.dram0.data` + `.dram0.bss`; size table in [embedded-platform.md](research/embedded-platform.md#sizes)).
+- static data and BSS: 29,196 B in the game build at `911f512` (`.dram0.data` 15,388 + `.dram0.bss` 13,808; 56 B more in the diagnostics build; size table in [embedded-platform.md](research/embedded-platform.md#sizes)).
 
-The ROM's own data area near the top of SRAM1 is handed back to the heap once the app runs ("recycled by heap allocator in app_main task"). The 8 KiB of RTC FAST memory, outside the 512 KiB, is added to the heap (`CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP`). So **`heap_total`, the internal byte-addressable heap, is expected to be about 378 KiB** (387,064 B: from this build's `_heap_start`, 0x3FC9B7C0, to 0x3FCF0000, plus 32 KiB of SRAM2 and the RTC FAST memory) [I], not 512 KiB. `heap_total` is the authority [HW].
+The ROM's own data area near the top of SRAM1 is handed back to the heap once the app runs ("recycled by heap allocator in app_main task"). The 8 KiB of RTC FAST memory, outside the 512 KiB, is added to the heap (`CONFIG_ESP_SYSTEM_ALLOW_RTC_FAST_MEM_AS_HEAP`). So **`heap_total`, the internal byte-addressable heap, is expected to be about 378 KiB** (387,016 B in the game build at `911f512`: 346,096 B from its `_heap_start`, 0x3FC9B810, to 0x3FCF0000, plus 32 KiB of SRAM2, plus the RTC FAST memory less the 40 bytes ESP-IDF keeps out of the heap at its top, `.rtc_reserved`) [I], not 512 KiB. `heap_total` is the authority [HW].
 
 **Before the `boot` line** the heap has already paid for FreeRTOS and its task stacks (the 16 KiB loop task among them), the USB serial buffers (2 KiB transmit), M5Unified, M5GFX and the keyboard driver, and the 64,800-byte frame buffer. The SD mount (about 13 KB: a FatFs window and two file buffers of 4 KB) comes later, when the game starts. Estimate for `heap_free` at `boot`: 230–280 KB [I].
 
