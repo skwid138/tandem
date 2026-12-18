@@ -428,6 +428,46 @@ TEST_CASE("packages: the reader names what is wrong with a package, and keeps no
   CHECK(image.residentBytes() == std::string().capacity());  // no allocation kept
 }
 
+TEST_CASE("packages: every flag, item and scene a scene names must be in range") {
+  // The hall: two actions, one condition (!has:lamp), two effect indices
+  // (give lamp, set door_open), the second action going to the next scene.
+  MemoryStorage content = miniContent();
+  const std::string good = compiledFrom(content.files, "mini/solo.tpk");
+  REQUIRE_FALSE(good.empty());
+  const std::size_t c = chunkAt(good, 0);
+  REQUIRE(le32(good, c + 24) == 2);
+  REQUIRE(le32(good, c + 28) == 1);
+  REQUIRE(le32(good, c + 32) == 2);
+  const std::size_t second = c + 68 + 64;
+  const std::size_t condition = c + 68 + 2 * 64;
+  const std::size_t effects = condition + 4;
+  for (std::size_t at : {condition + 2, effects, effects + 2, second + 56}) {
+    CAPTURE(at - c);
+    std::string b = good;
+    put16(b, at, 999);
+    recrc(b);
+    CHECK(adoptProblem(b) == Problem::BadChunk);
+  }
+}
+
+TEST_CASE("packages: a changed letter that leaves every structure valid is caught by the CRCs") {
+  MemoryStorage content = miniContent();
+  const std::string good = compiledFrom(content.files, "mini/solo.tpk");
+  REQUIRE_FALSE(good.empty());
+  const std::size_t g = le32(good, 20);
+  const std::size_t description = good.find("Bright.");  // the lamp's, in the global section
+  REQUIRE(description > g);
+  REQUIRE(description < g + le32(good, 24));
+  std::string b = good;
+  b[description] = 'C';
+  CHECK(adoptProblem(b) == Problem::BadGlobal);
+  const std::size_t text = good.find("Fresh air.");  // a scene's text, in its chunk
+  REQUIRE(text > g + le32(good, 24));
+  b = good;
+  b[text] = 'G';
+  CHECK(adoptProblem(b) == Problem::BadChunk);
+}
+
 TEST_CASE("packages: the header's largest chunk must be the largest chunk indexed") {
   // A reader that sizes a buffer by the claim (a later bounded-residency
   // source) must never reserve memory no chunk needs.
@@ -533,7 +573,13 @@ TEST_CASE("packages: a package compiled for another role or adventure is refused
   press(g, Key::Enter);
   CHECK(g.snapshot().error == "mini/solo.tpk: the package is for another adventure or role: compile it again");
   CHECK(saves.writes == 0);
+  // adventure.toml now starts the role elsewhere: a package compiled
+  // before that change would start it in the old place.
   card["mini/solo.tpk"] = compiledFrom(source.files, "mini/solo.tpk");
+  card["mini/adventure.toml"] = replaced(adventure, "start = \"hall\"", "start = \"out\"");
+  press(g, Key::Enter);
+  CHECK(g.snapshot().error == "mini/solo.tpk: the package is for another adventure or role: compile it again");
+  card["mini/adventure.toml"] = adventure;
   press(g, Key::Enter);
   CHECK(g.snapshot().screen == "scene");
 }

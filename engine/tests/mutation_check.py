@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Targeted mutation check of the save/load and retry guards (CLAUDE.md, "Engineering").
+"""Targeted mutation check of the save/load and retry guards, the content seam
+and compiled role packages (CLAUDE.md, "Engineering").
 
 Exports the committed tree (git HEAD) into a scratch directory, then breaks
 one guarded condition at a time, rebuilds and runs the engine tests. A
@@ -930,6 +931,106 @@ MUTANTS = [
      "    // `keep` holds the progress by name.\n    dropRole();\n    adventureLoaded = false;",
      "    // `keep` holds the progress by name.\n    adventureLoaded = false;",
      "a reload reads adventure.toml while the old content is still resident"),
+    # Compiled role packages: the device's reader (package.cpp), the
+    # identity check when a role opens (game.cpp), the host compiler's
+    # refusals (package_writer.cpp), the compile-on-read storage and the
+    # TOML-against-package comparison (engine/tests/test_packages.cpp).
+    ("D1", "engine/src/package.cpp",
+     "  if (crcOf(p, 60) != rd32(p + 60) || rd16(p + 14) != kHeaderBytes) {",
+     "  if (rd16(p + 14) != kHeaderBytes) {",
+     "the header's CRC isn't checked"),
+    ("D2", "engine/src/package.cpp",
+     "  if (h.minReader > kReaderVersion) {",
+     "  if (false) {",
+     "a package for a newer reader is read"),
+    ("D3", "engine/src/package.cpp",
+     "  if (h.containerVersion < kContainerVersion) {",
+     "  if (false) {",
+     "a package of an older container is read"),
+    ("D4", "engine/src/package.cpp",
+     "  if (h.fileBytes > limits.maxFileBytes || h.sceneCount > limits.maxScenes) {",
+     "  if (h.sceneCount > limits.maxScenes) {",
+     "the reader's size limit isn't checked"),
+    ("D5", "engine/src/package.cpp",
+     "  if (h.fileBytes != size) {",
+     "  if (h.fileBytes > size) {",
+     "bytes after the stated end are accepted"),
+    ("D6", "engine/src/package.cpp",
+     "  if (size_ < kGlobalHead || crcOf(bytes_, size_) != header_.globalCrc) {",
+     "  if (size_ < kGlobalHead) {",
+     "the global section's CRC isn't checked"),
+    ("D7", "engine/src/package.cpp",
+     "    if (crcOf(data() + c.offset, c.bytes) != c.crc) {",
+     "    if (false) {",
+     "a scene's CRC isn't checked"),
+    ("D8", "engine/src/package.cpp",
+     "  if (std::memcmp(p + 12, global.header().digest, 8) != 0) {",
+     "  if (false) {",
+     "a scene of another compile is read as this package's"),
+    ("D9", "engine/src/package.cpp",
+     "  if (l.records != 0) {",
+     "  if (false) {",
+     "a record type this engine doesn't know is ignored"),
+    ("D10", "engine/src/package.cpp",
+     "  if (largest != header_.maxChunk) {",
+     "  if (largest > header_.maxChunk) {",
+     "a largest-chunk claim larger than any chunk is accepted"),
+    ("D11", "engine/src/package.cpp",
+     "    return static_cast<std::uint32_t>(rd16(p + at)) + rd16(p + at + 2) <= limit && used <= limit;",
+     "    return static_cast<std::uint32_t>(rd16(p + at)) + rd16(p + at + 2) <= limit;",
+     "actions may share one span of a table"),
+    ("D12", "engine/src/package.cpp",
+     "        if (rd16(p + l.effectAt + 2 * (static_cast<std::size_t>(rd16(p + s)) + k)) >= limit) {",
+     "        if (false) {",
+     "a flag or item an action changes may be out of range"),
+    ("D13", "engine/src/package.cpp",
+     "    if ((target != kNoIndex16 && target >= counts.scenes) || (flags & ~1u) != 0 || maxLength < 1 ||",
+     "    if ((flags & ~1u) != 0 || maxLength < 1 ||",
+     "a move may go to a scene out of range"),
+    ("D14", "engine/src/package.cpp",
+     "    if (r[0] > 1 || r[1] > 1 || rd16(r + 2) >= limit) {",
+     "    if (r[0] > 1 || r[1] > 1) {",
+     "a condition may name a flag or item out of range"),
+    ("D15", "engine/src/package.cpp",
+     "    if (shown > kMaxSceneTextBytes) {",
+     "    if (false) {",
+     "a scene's text isn't bounded"),
+    ("D16", "engine/src/package.cpp",
+     "  // A refused package keeps no memory.\n  bytes_.clear();\n  bytes_.shrink_to_fit();",
+     "  // A refused package keeps no memory.",
+     "a refused package stays in memory"),
+    ("D17", "engine/src/game.cpp",
+     "      if (g.adventureId() == adventure.id && g.roleId() == info.id && g.sceneId(g.counts().start) == info.start) {",
+     "      if (g.adventureId() == adventure.id && g.roleId() == info.id) {",
+     "a package that starts the role elsewhere is played"),
+    ("D18", "engine/src/game.cpp",
+     "      if (g.adventureId() == adventure.id && g.roleId() == info.id && g.sceneId(g.counts().start) == info.start) {",
+     "      if (g.roleId() == info.id && g.sceneId(g.counts().start) == info.start) {",
+     "another adventure's package for a role of the same id is played"),
+    ("D19", "platform/host/package_writer.cpp",
+     "  if (package.size() > limits.maxFileBytes) {",
+     "  if (false) {",
+     "the compiler doesn't name the package limit"),
+    ("D20", "platform/host/package_writer.cpp",
+     "  if (record > detail::kMaxSaveRecordBytes) {",
+     "  if (false) {",
+     "the compiler accepts a role whose save may not fit"),
+    ("D21", "platform/host/package_writer.cpp",
+     "      for (std::uint16_t i : a.give) {\n        items.insert(role.items[i].id);\n      }",
+     "      (void)a.give;",
+     "the worst-case save leaves out the items given"),
+    ("D22", "platform/host/compiling_storage.cpp",
+     "    if (it != cache_.end()) {\n      cache_.erase(it);\n    }\n    return Made::Failed;",
+     "    if (it != cache_.end()) {\n      cache_.erase(it);\n    }\n    return Made::NoSource;",
+     "a TOML that doesn't compile falls back to an older package"),
+    ("D23", "platform/host/compiling_storage.cpp",
+     "  if (it != cache_.end() && it->second.sources == sources) {",
+     "  if (it != cache_.end()) {",
+     "an edited TOML plays its stale package"),
+    ("D24", "platform/host/source_comparison.cpp",
+     "  if (a.screenText() != b.screenText()) {",
+     "  if (false) {",
+     "the comparison doesn't compare the screens"),
 
 ]
 
@@ -1032,7 +1133,8 @@ def main() -> int:
         failing.clear()
         if changed is not None:
             discard_objects(build, changed)
-        for stale in (build / "engine" / "libtandem_engine.a", tests):
+        for stale in (build / "engine" / "libtandem_engine.a",
+                      build / "platform" / "host" / "libtandem_package_tools.a", tests):
             stale.unlink(missing_ok=True)
         b = run(["cmake", "--build", str(build), "-j", "--target", "tandem_engine_tests"], scratch)
         if b.returncode != 0:
