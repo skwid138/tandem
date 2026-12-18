@@ -61,7 +61,7 @@ Each stage lists what to do, what should happen, what counts as a failure, and h
   - `roles ...` and `archivist ...` lines for the first adventure listed: load time, heap kept by the loaded game, heap peak;
   - `screen scene` (the archivist's first scene loaded), `after load stack min free ... B`;
   - `frame push avg ... us`.
-- **Record:** the load's heap peak and the stack's minimum free bytes. In the diagnostics build the static bound for this load is 13,584 B of the 16 KB stack, so expect at least about 2.8 KB free (the game build's bound is 13,040 B). The example content needs far less than the bound.
+- **Record:** the load's heap peak and the stack's minimum free bytes. In the diagnostics build the static worst-case bound is 13,888 B of the 16 KB stack, so expect at least about 2.4 KB free (the game build's bound is 13,408 B; both computed by `stack_bound.py` from the `911f512` ELFs, 2026-12-14, as at the closeout's `6bf87de`) [V for the frames; I for the bound]. The example content needs far less than the bound.
 - **Failure:** border missing on an edge or off by a few pixels (panel offsets), wrong colours (byte order), self-test below 6/6, `screen error`, a reboot during the load, less than 1 KB of stack left, frame push far above about 13 ms.
 - **Recovery:** none needed on the device; the card can be reformatted on a computer.
 
@@ -83,7 +83,7 @@ Edit files **on the test card only**, never in the repository:
   k2 = [[[[[[0]]]]]]
   ```
 
-  `k1` nests to the cap with a long float (the deepest parse path); `k2` goes one level past it. With `cardputer-diag`: **expect** `screen error` naming the nesting depth, no reboot, and `after load stack min free` of at least about 3 KB. Record the figure.
+  `k1` nests to the cap with a long float (the deepest parse path); `k2` goes one level past it. With `cardputer-diag`: **expect** `screen error` naming the nesting depth, no reboot, and `after load stack min free` of at least about 2.4 KB (the diagnostics build's static bound, 13,888 B, leaves 2,496 B). Record the figure.
 - **Size limits:** pad `adventure.toml` with comment lines past 8,192 bytes, and separately a role file past 24,576 bytes. With `cardputer`: **expect** the oversized `adventure.toml` to make the library list the adventure as "(can't be loaded)". Choosing it, or the role with the oversized file, shows the engine's error screen naming the file and the limit, with the footer `Enter: try again  Esc: menu  ;/.`. No reboot.
 - **Missing content:** remove `adventure.toml`: **expect** the library entry "example (can't be loaded)". Remove the whole `example` folder: "No adventures: the content folder holds no adventure folders." Remove `/tandem/adventures`: "The content folder is missing." Enter lists again in each case. Remove the card: "No SD card"; Enter tries again.
 - **Restore** the card from `content/example/` afterwards.
