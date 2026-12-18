@@ -441,12 +441,30 @@ TEST_CASE("packages: every flag, item and scene a scene names must be in range")
   const std::size_t second = c + 68 + 64;
   const std::size_t condition = c + 68 + 2 * 64;
   const std::size_t effects = condition + 4;
-  for (std::size_t at : {condition + 2, effects, effects + 2, second + 56}) {
-    CAPTURE(at - c);
+  const std::size_t g = le32(good, 20);
+  const std::uint32_t scenes = le32(good, g);
+  const std::uint32_t items = le32(good, g + 4);
+  const std::uint32_t flags = le32(good, g + 8);
+  REQUIRE(good[condition] == 1);  // has:, an item
+  struct Field {
+    std::size_t at;
+    std::uint32_t count;  // the first index out of range
+  };
+  // The condition's item, the first action's given item, the second's set
+  // flag, the second's destination scene.
+  for (const Field f : {Field{condition + 2, items}, Field{effects, items}, Field{effects + 2, flags},
+                        Field{second + 56, scenes}}) {
+    CAPTURE(f.at - c);
     std::string b = good;
-    put16(b, at, 999);
+    put16(b, f.at, static_cast<std::uint16_t>(f.count - 1));
     recrc(b);
-    CHECK(adoptProblem(b) == Problem::BadChunk);
+    CHECK(adoptProblem(b) == Problem::None);  // the last index is in range
+    for (std::uint32_t bad : {f.count, 999u}) {
+      CAPTURE(bad);
+      put16(b, f.at, static_cast<std::uint16_t>(bad));
+      recrc(b);
+      CHECK(adoptProblem(b) == Problem::BadChunk);
+    }
   }
 }
 
