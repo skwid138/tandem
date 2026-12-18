@@ -35,10 +35,13 @@ real call is lost (optimistic). The calls that matter for the load paths are
 therefore also stated in EDGES.
 
 A reached function objdump shows only as data words, with no OVERRIDES
-entry, is listed as UNDECODED and counts as 0 B (optimistic). A root shown
-that way, or a root that names no function, is an error, never a bound of
-0: the linked property table (.xt.prop) can mark a span of code as data
-(seen for loopTask in a diagnostics build), and decoding a copy without it
+entry, is listed as UNDECODED and counts as 0 B (optimistic); one whose
+instructions decode but whose `entry` doesn't (its head shown as data, or a
+call0 function with no window) is listed as NO ENTRY and counts as 0 B too.
+A root shown either way, or a root that names no function, is an error,
+never a bound of 0: the linked property table (.xt.prop) can mark a span
+of code as data (seen for loopTask in a diagnostics build), and decoding a
+copy without it
 (`xtensa-esp32s3-elf-objcopy --remove-section=.xt.prop`) shows the code.
 """
 
@@ -54,15 +57,20 @@ from collections import defaultdict
 EDGES = [
     # The content seam: Game and the rules read the role's content through
     # RoleSource's virtual functions (engine/src/role_source.hpp). In the
-    # firmware only ModelSource implements them, beside RoleSource's default
-    # release() and its destructor. acquire() and dropped() aren't virtual:
-    # naming them here would make a false loop through SceneLease::reset.
-    # unique_ptr<RoleSource> deletes through the vtable from a std:: function.
+    # firmware ModelSource (a role's TOML) and ImageSource (its compiled
+    # package) implement them, beside RoleSource's default release() and its
+    # destructor; every image links both. acquire() and dropped() aren't
+    # virtual: naming them here would make a false loop through
+    # SceneLease::reset. unique_ptr<RoleSource> deletes through the vtable
+    # from a std:: function.
     ("ENGINE", "tandem::detail::ModelSource::"),
+    ("ENGINE", "tandem::detail::ImageSource::"),
     ("ENGINE", "tandem::detail::RoleSource::release("),
     ("ENGINE", "tandem::detail::RoleSource::~RoleSource("),
     ("std::__uniq_ptr_impl<tandem::detail::RoleSource, std::default_delete<tandem::detail::RoleSource> >::",
      "tandem::detail::ModelSource::~ModelSource("),
+    ("std::__uniq_ptr_impl<tandem::detail::RoleSource, std::default_delete<tandem::detail::RoleSource> >::",
+     "tandem::detail::ImageSource::~ImageSource("),
     ("std::__uniq_ptr_impl<tandem::detail::RoleSource, std::default_delete<tandem::detail::RoleSource> >::",
      "tandem::detail::RoleSource::~RoleSource("),
     # The keyboard delivers events through a function pointer to main.cpp's
@@ -153,24 +161,27 @@ OVERRIDES = {
 # - toml++'s parser: parse_value raises the nesting count on entry and fails
 #   once it exceeds TOML_MAX_NESTED_VALUES (6), so at most 7 frames.
 # - toml++'s update_region_ends follows tree depth: at most 7.
-# - std sorting of at most 1,536 values (the role-file budget): introsort and
-#   stable-sort recursion at most 2 * ceil(log2(1536)) = 22.
+# - std sorting of at most 3,072 names (a compiled package's scenes, items or
+#   flags, engine/src/package.cpp kMaxNames; the role-file budget's 1,536
+#   values sort shallower): introsort and stable-sort recursion at most
+#   2 * ceil(log2(3072)) = 24.
 # - sdCommand re-enters once (CMD55 + ACMDn); _vfprintf_r once through
 #   __sbprintf; the ostream sentry/flush pair once.
 DEPTH = {
     "toml::": 7,
-    "void std::__merge": 22,
-    "void std::__inplace_stable_sort": 22,
-    "void std::__stable_sort": 22,
-    "_ZSt16__introsort_loop": 22,
+    "void std::__merge": 24,
+    "void std::__inplace_stable_sort": 24,
+    "void std::__stable_sort": 24,
+    "_ZSt16__introsort_loop": 24,
     "std::basic_ostream": 2,
     "sdCommand(": 2,
     "__sbprintf": 2,
     "_vfprintf_r": 2,
-    # Not a recursion: ModelSource's deleting and complete destructors share a
-    # name, and the seam's EDGES let any engine function with an indirect call
-    # reach both. A destructor never destroys its own type again.
+    # Not a recursion: each source's deleting and complete destructors share
+    # a name, and the seam's EDGES let any engine function with an indirect
+    # call reach both. A destructor never destroys its own type again.
     "tandem::detail::ModelSource::~ModelSource(": 1,
+    "tandem::detail::ImageSource::~ImageSource(": 1,
 }
 
 EXCLUDE_PREFIXES = (
@@ -185,7 +196,7 @@ CALLX_RE = re.compile(r"\scallx(?:0|4|8|12)\s")
 
 
 def parse(disassembly):
-    frame, raw, start_of, indirect, decoded = {}, defaultdict(set), {}, set(), set()
+    frame, raw, start_of, indirect, decoded, entered = {}, defaultdict(set), {}, set(), set(), set()
     cur, seen_entry = None, False
     for line in disassembly.splitlines():
         m = FN_RE.match(line)
@@ -206,6 +217,7 @@ def parse(disassembly):
             e = ENTRY_RE.search(line)
             if e:
                 frame[cur] = int(e.group(1), 0)
+                entered.add(cur)
                 seen_entry = True
         c = CALL_RE.search(line)
         if c:
@@ -217,7 +229,7 @@ def parse(disassembly):
         for a in addrs:
             if a in start_of:  # otherwise a data word decoded as a call
                 calls[f].add(start_of[a])
-    return frame, calls, indirect, decoded
+    return frame, calls, indirect, decoded, entered
 
 
 def main(argv):
@@ -229,7 +241,7 @@ def main(argv):
     objdump = os.path.join(args.toolchain, "xtensa-esp32s3-elf-objdump")
     cxxfilt = os.path.join(args.toolchain, "xtensa-esp32s3-elf-c++filt")
     dis = subprocess.run([objdump, "-d", args.elf], check=True, capture_output=True, text=True).stdout
-    frame, calls, indirect, decoded = parse(dis)
+    frame, calls, indirect, decoded, entered = parse(dis)
     names = list(frame)
     demangled = subprocess.run([cxxfilt], input="\n".join(names), check=True, capture_output=True, text=True)
     dem = dict(zip(names, demangled.stdout.splitlines()))
@@ -331,13 +343,18 @@ def main(argv):
         return best
 
     weight, notes = {}, []
-    undecoded = sorted(n for n in reach if n not in decoded and n not in OVERRIDES and n != "VFS_LOOKUP")
+    # A function's frame is its `entry`'s operand: one without a decoded
+    # entry counts as 0 B, whether objdump decoded none of it or only its
+    # head is shown as data (the entry among the data words).
+    unknown = sorted(n for n in reach if n not in entered and n not in OVERRIDES and n != "VFS_LOOKUP")
     for r in roots:
-        if r in undecoded:
-            sys.exit(f"stack_bound: objdump decoded no instruction of the root {dem[r]!r}, so it has no bound. "
+        if r in unknown:
+            what = "no instruction" if r not in decoded else "no entry"
+            sys.exit(f"stack_bound: objdump decoded {what} of the root {dem[r]!r}, so it has no bound. "
                      "The property table (.xt.prop) can mark code as data after linking: decode a copy without it "
                      "(xtensa-esp32s3-elf-objcopy --remove-section=.xt.prop ELF COPY)")
-    notes += [f"UNDECODED, counted as 0 B: {dem[n][:80]}" for n in undecoded]
+    notes += [f"UNDECODED, counted as 0 B: {dem[n][:80]}" for n in unknown if n not in decoded]
+    notes += [f"NO ENTRY decoded, counted as 0 B: {dem[n][:80]}" for n in unknown if n in decoded]
     for i, c in enumerate(comps):
         if len(c) > 1 or c[0] in calls.get(c[0], ()):
             depth = next((d for p, d in DEPTH.items() if any(dem[v].startswith(p) or v.startswith(p) for v in c)), None)

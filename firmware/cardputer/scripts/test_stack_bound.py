@@ -69,6 +69,33 @@ Disassembly of section .flash.text:
 42000010:\ta5004136 \t
 """ + KNOWN
 
+# Only the head shown as data, the entry among it: the rest decodes.
+ROOT_HEAD_AS_DATA = """
+Disassembly of section .flash.text:
+
+42000000 <root>:
+42000000:\ta5004136 \t
+42000004:\t0001e5        \tcall8\t42000010 <leaf>
+42000007:\tf01d          \tretw.n
+
+42000010 <leaf>:
+42000010:\t006136        \tentry\ta1, 48
+42000013:\tf01d          \tretw.n
+""" + KNOWN
+
+LEAF_HEAD_AS_DATA = """
+Disassembly of section .flash.text:
+
+42000000 <root>:
+42000000:\t004136        \tentry\ta1, 32
+42000003:\t0001e5        \tcall8\t42000010 <leaf>
+42000006:\tf01d          \tretw.n
+
+42000010 <leaf>:
+42000010:\ta5006136 \t
+42000014:\tf01d          \tretw.n
+""" + KNOWN
+
 
 class StackBoundTest(unittest.TestCase):
     def setUp(self):
@@ -115,6 +142,19 @@ class StackBoundTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertIn("root: 32 bytes", out)
         self.assertIn("UNDECODED, counted as 0 B: leaf", out)
+
+    def test_a_root_whose_entry_is_shown_as_data_is_an_error(self):
+        status, out = self.run_bound(ROOT_HEAD_AS_DATA, "root")
+        self.assertIsInstance(status, str)
+        self.assertIn("decoded no entry of the root 'root'", status)
+        self.assertNotIn("bytes", out)
+
+    def test_a_callee_whose_entry_is_shown_as_data_is_listed(self):
+        status, out = self.run_bound(LEAF_HEAD_AS_DATA, "root")
+        self.assertEqual(status, 0)
+        self.assertIn("root: 32 bytes", out)
+        self.assertIn("NO ENTRY decoded, counted as 0 B: leaf", out)
+        self.assertNotIn("UNDECODED", out)
 
     def test_a_root_that_names_no_function_is_an_error(self):
         status, out = self.run_bound(ROOT_CALLS_LEAF, "nothing")
