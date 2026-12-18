@@ -6,6 +6,7 @@ set(TANDEM_ENGINE_SOURCES
   src/toml_impl.cpp
   src/rules.cpp
   src/role_source.cpp
+  src/package.cpp
   src/walkthrough.cpp
   src/font_6x10.cpp
   src/save.cpp
