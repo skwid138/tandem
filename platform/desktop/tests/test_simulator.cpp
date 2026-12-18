@@ -413,3 +413,41 @@ TEST_CASE("--library: each view starts on the library, and its keys choose an ad
   CHECK(std::equal(expected.data(), expected.data() + tandem::kScreenWidth * tandem::kScreenHeight,
                    sim->viewFrame(0).data()));
 }
+
+TEST_CASE("--compiled plays each role from its package compiled fresh, and logs a compile error once") {
+  TempDir dir;
+  const fs::path content = dir.path / "content";
+  const fs::path source = fs::path(TANDEM_SOURCE_DIR) / "content" / "example";
+  fs::create_directories(content / "example");
+  for (const char* f : {"adventure.toml", "archivist.toml", "gardener.toml"}) {
+    fs::copy_file(source / f, content / "example" / f);
+  }
+  const fs::path roleFile = content / "example" / "archivist.toml";
+  std::ifstream in(roleFile, std::ios::binary);
+  const std::string good((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+
+  auto options = optionsIn(dir);
+  options.contentRoot = content.string();
+  options.roles = {"archivist"};
+  options.compiled = true;
+  CerrCapture log;
+  auto sim = start(options);
+  sim->frame(0);
+  CHECK(log.text.str().find("p1: archivist, roles from compiled packages") != std::string::npos);
+  const tandem::Rgb565 playing = sim->viewFrame(0).pixel(0, 0);
+
+  std::ofstream(roleFile, std::ios::binary) << "[scenes";
+  sim->handleEvent(keyDown(SDLK_F5));
+  sim->frame(0);
+  sim->frame(0);
+  CHECK(sim->viewFrame(0).pixel(0, 0) != playing);
+  const std::string logged = log.text.str();
+  const std::string line = "p1: the compiler: example/archivist.toml, line 1: not valid TOML";
+  CHECK(logged.find(line) != std::string::npos);
+  CHECK(logged.find(line) == logged.rfind(line));  // once, not every frame
+
+  std::ofstream(roleFile, std::ios::binary) << good;
+  sim->handleEvent(keyDown(SDLK_RETURN));
+  sim->frame(0);
+  CHECK(sim->viewFrame(0).pixel(0, 0) == playing);
+}

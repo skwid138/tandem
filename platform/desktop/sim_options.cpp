@@ -11,6 +11,7 @@ Usage:
   tandem-sim [--content <root>] [--adventure <dir> | --library] [--saves <dir>]
              [--screenshots-dir <dir>] [--scale <n>]
              [--role <id> | --roles <left>,<right>] [--frames <n>] [--sound]
+             [--compiled]
   tandem-sim -h | --help
 
 Options (an option's value may also be given as --option=value):
@@ -31,6 +32,13 @@ Options (an option's value may also be given as --option=value):
   --sound                  play the games' sounds from the start (off by
                            default; F10 toggles them). The left player is
                            heard on the left, the right player on the right
+  --compiled               read each role from its compiled package, as the
+                           compiled-content firmware does: compiled fresh
+                           from the role's TOML whenever it changes (F5 or
+                           Enter on an error screen picks up an edit). A
+                           folder staged by tandem-headless compile, with no
+                           role TOML, plays as it is. A compile error is
+                           logged
 
 Controls:
   Game keys go to the active view: printable characters, arrows, Enter,
@@ -108,6 +116,13 @@ SimOptionsResult parseSimOptions(const std::vector<std::string>& args) {
         return usage("option --library takes no value");
       }
       o.library = true;
+      continue;
+    }
+    if (name == "--compiled") {
+      if (eq != std::string::npos) {
+        return usage("option --compiled takes no value");
+      }
+      o.compiled = true;
       continue;
     }
     static const char* const kNames[] = {"--content", "--adventure", "--saves", "--screenshots-dir",

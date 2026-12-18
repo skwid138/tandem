@@ -18,7 +18,7 @@ add_library(tandem_sim_lib STATIC
   view_layout.cpp
 )
 target_include_directories(tandem_sim_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(tandem_sim_lib PUBLIC tandem_host SDL2::SDL2)
+target_link_libraries(tandem_sim_lib PUBLIC tandem_host tandem_package_tools SDL2::SDL2)
 target_compile_options(tandem_sim_lib PRIVATE ${TANDEM_PLATFORM_WARNINGS})
 
 add_executable(tandem-sim main.cpp)

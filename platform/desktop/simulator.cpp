@@ -112,12 +112,17 @@ bool Simulator::initialise(std::string& error, int& exitCode) {
     View view;
     view.player = playerLabel(i);
     view.fixedRole = options_.roles[i];
-    view.content = std::make_unique<host::HostStorage>(options_.contentRoot);
+    view.disk = std::make_unique<host::HostStorage>(options_.contentRoot);
+    if (options_.compiled) {
+      view.compiling = std::make_unique<host::CompilingStorage>(*view.disk);
+    }
     view.saves = std::make_unique<host::HostStorage>(savesRootFor(options_, i));
     view.frame = std::make_unique<Framebuffer>();
-    view.game = std::make_unique<Game>(
-        *view.content, *view.saves,
-        Game::Options{options_.library ? std::string() : options_.adventure, view.fixedRole, options_.library});
+    Game::Options gameOptions{options_.library ? std::string() : options_.adventure, view.fixedRole,
+                              options_.library};
+    gameOptions.compiledRoles = options_.compiled;
+    Storage& content = view.compiling ? static_cast<Storage&>(*view.compiling) : *view.disk;
+    view.game = std::make_unique<Game>(content, *view.saves, gameOptions);
     // RGB565 in host byte order is exactly the engine's framebuffer format,
     // so frames upload without conversion.
     view.texture = SDL_CreateTexture(renderer_, SDL_PIXELFORMAT_RGB565, SDL_TEXTUREACCESS_STREAMING, kScreenWidth,
@@ -139,7 +144,7 @@ bool Simulator::initialise(std::string& error, int& exitCode) {
     const std::string start = options_.library               ? "library"
                               : views_[i].fixedRole.empty() ? "role selection"
                                                             : views_[i].fixedRole;
-    logLine(views_[i].player + ": " + start +
+    logLine(views_[i].player + ": " + start + (options_.compiled ? ", roles from compiled packages" : "") +
             ", saves in " + savesRootFor(options_, i).string());
   }
   exitCode = 0;
@@ -178,6 +183,7 @@ void Simulator::frame(int waitMs) {
     }
   }
   playCues();
+  logCompileErrors();
 
   // A game renders only when it is about to be presented: until then its
   // needsRender() stays true, so the latest state is what gets shown.
@@ -196,6 +202,19 @@ void Simulator::frame(int waitMs) {
   ++presents_;
   chromeDirty_ = false;
   updateTitle();
+}
+
+void Simulator::logCompileErrors() {
+  // The game names the package that couldn't be read; the compiler's own
+  // message (the TOML's file and line) goes to the log, once per change.
+  for (auto& view : views_) {
+    if (view.compiling && view.compiling->lastError() != view.loggedCompileError) {
+      view.loggedCompileError = view.compiling->lastError();
+      if (!view.loggedCompileError.empty()) {
+        logLine(view.player + ": the compiler: " + view.loggedCompileError);
+      }
+    }
+  }
 }
 
 bool Simulator::pending() const {
