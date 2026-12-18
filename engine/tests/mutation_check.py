@@ -1069,6 +1069,22 @@ MUTANTS = [
      "    if (name(order[i - 1]) == name(order[i])) {",
      "    if (false) {",
      "two scenes, items or flags may share a name"),
+    ("D34", "platform/host/package_writer.cpp",
+     "      if (lowercase(name) == lowercase(detail::packageFileFor(adventure.roles[j].file))) {",
+     "      if (name == detail::packageFileFor(adventure.roles[j].file)) {",
+     "package names that differ only by case are accepted"),
+    ("D35", "platform/host/package_writer.cpp",
+     "    if (detail::packageFileFor(r.file) == packageFile) {",
+     "    if (r.file.substr(0, r.file.size() - 5) + \".tpk\" == packageFile) {",
+     "a package is mapped to its role by the TOML file's stem"),
+    ("D36", "platform/host/package_writer.cpp",
+     "    r.source = snapshot.read(",
+     "    r.source = storage.read(",
+     "the recorded source is read again after the compile"),
+    ("D37", "platform/host/compiling_storage.cpp",
+     "    lastError_ = manifestPath + \": the file can't be read\";",
+     "    lastError_ = detail::contentPath(dir, \"solo.toml\") + \": the file can't be read\";",
+     "a failed adventure.toml read names the role file"),
 
 ]
 

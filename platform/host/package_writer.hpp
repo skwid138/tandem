@@ -64,6 +64,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -118,6 +119,33 @@ struct CompiledRole {
   std::string package;
   PackageStats stats;
 };
+
+// Reads each file of the storage it wraps once, and answers later reads of
+// it from that copy: a compile and the record of what it compiled (the
+// sources' SHA-256s, the authoring loop's cache key) see the same bytes even
+// if a file changes meanwhile. Writes nothing.
+class ReadOnce final : public Storage {
+ public:
+  explicit ReadOnce(Storage& from) : from_(from) {}
+  ReadResult read(const std::string& path, std::size_t maxBytes) override;
+  bool write(const std::string&, const std::string&) override { return false; }
+
+ private:
+  struct Read {
+    ReadResult result;
+    std::size_t maxBytes = 0;
+  };
+  Storage& from_;
+  std::map<std::string, Read> files_;
+};
+
+// The role whose package is `packageFile` ("<stem>.tpk"), or null.
+const detail::RoleInfo* roleForPackage(const detail::Adventure& adventure, const std::string& packageFile);
+
+// False, with a message naming both roles, when two roles of <dir> would be
+// staged as the same package: FAT doesn't tell names apart by case, and
+// "a" and "a.toml" both stage as "a.tpk".
+bool packageNamesDistinct(const detail::Adventure& adventure, const std::string& dir, std::string& error);
 
 // Every role of <dir>, compiled with compileRole, in adventure.toml's order,
 // and adventure.toml's own bytes (the device reads it as TOML). All or

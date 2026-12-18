@@ -264,7 +264,8 @@ The compiler uses the engine's own loader, so it accepts exactly the content the
 
 - the package would be over **32,768 bytes**, the most the device reads for one role [HW: provisional, to be confirmed by measurement: the device holds the whole package in one block of memory while the role is loaded];
 - the role's largest save record could be over 4,096 bytes (the same bound as the validator, [Save record size](#size-limits));
-- one scene's text (title, text, details, labels, results, prompts and answers, each counted every time the scene uses it), or all the items' names and descriptions together, would be over 32,768 bytes: the most the device lays out at once.
+- one scene's text (title, text, details, labels, results, prompts and answers, each counted every time the scene uses it), or all the items' names and descriptions together, would be over 32,768 bytes: the most the device lays out at once;
+- two roles would be staged under one package name: the card doesn't tell names apart by case, and `file = "story"` and `file = "story.toml"` both stage as `story.tpk`.
 
 The role TOML it reads may be up to twice the TOML path's limits (48 KB, 3,072 keys, tables and values), because the device never parses it. The validator still applies the TOML limits, so a role over them fails validation even though it compiles [?: whether to add a compiled mode to the validator is an owner decision].
 

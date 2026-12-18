@@ -904,6 +904,100 @@ TEST_CASE("packages: the authoring storage compiles from the TOML first and neve
   CHECK(r.data == "an old package on the medium");
 }
 
+TEST_CASE("packages: the authoring storage compiles again when only adventure.toml changes") {
+  MemoryStorage inner = miniContent();
+  host::CompilingStorage storage(inner);
+  REQUIRE(storage.read("mini/solo.tpk", detail::kMaxPackageBytes).ok());
+  // The start scene is in the package (the identity check), so a package
+  // kept from before this edit would be refused by the device.
+  inner.files["mini/adventure.toml"] = replaced(kMiniAdventure, "start = \"hall\"", "start = \"out\"");
+  const ReadResult r = storage.read("mini/solo.tpk", detail::kMaxPackageBytes);
+  REQUIRE(r.ok());
+  CHECK(storage.compilations() == 2);
+  CHECK(r.data == compiledFrom(inner.files, "mini/solo.tpk"));
+}
+
+TEST_CASE("packages: a source the authoring storage can't read is named, and no package is played") {
+  MemoryStorage backing = miniContent();
+  backing.files["mini/solo.tpk"] = "an old package on the medium";
+  FaultyStorage inner(backing);
+  std::string failing = "mini/adventure.toml";
+  inner.readFilter = [&](const std::string& path, const ReadResult& r) {
+    return path == failing ? statusRead(ReadResult::Status::Failed) : r;
+  };
+  host::CompilingStorage storage(inner);
+  CHECK(storage.read("mini/solo.tpk", detail::kMaxPackageBytes).status == ReadResult::Status::Failed);
+  CHECK(storage.lastError() == "mini/adventure.toml: the file can't be read");
+  failing = "mini/solo.toml";
+  CHECK(storage.read("mini/solo.tpk", detail::kMaxPackageBytes).status == ReadResult::Status::Failed);
+  CHECK(storage.lastError() == "mini/solo.toml: the file can't be read");
+}
+
+TEST_CASE("packages: a role's package is found through adventure.toml, whatever its file is called") {
+  // The device stages "story" as story.tpk (packageFileFor), not story.toml's
+  // ".tpk" twin: the authoring loop finds the role the same way.
+  const std::string adventure = replaced(kMiniAdventure, "file = \"solo.toml\"", "file = \"story\"");
+  std::map<std::string, std::string> files{{"mini/adventure.toml", adventure}, {"mini/story", kMiniRole}};
+  MemoryStorage inner;
+  inner.files = files;
+  host::CompilingStorage storage(inner);
+  const ReadResult r = storage.read("mini/story.tpk", detail::kMaxPackageBytes);
+  REQUIRE(r.ok());
+  CHECK(r.data == compiledFrom(files, "mini/story.tpk"));
+  CHECK(storage.read("mini/story.toml", 1 << 16).status == ReadResult::Status::Missing);
+  // And plays.
+  MemoryStorage saves;
+  Game g(storage, saves, compiled("mini", "solo"));
+  CHECK(g.snapshot().screen == "scene");
+}
+
+TEST_CASE("packages: two roles that would be staged as one package are refused, naming both") {
+  // FAT doesn't tell names apart by case, and "duo" and "duo.toml" both
+  // stage as duo.tpk: each role would find the other's package.
+  for (const char* file : {"SOLO.toml", "solo"}) {
+    CAPTURE(file);
+    const std::string adventure = std::string(kMiniAdventure) +
+                                  "\n[[roles]]\nid = \"duo\"\nname = \"Duo\"\ndescription = \"Plays too.\"\n"
+                                  "start = \"hall\"\nfile = \"" +
+                                  file + "\"\n";
+    MemoryStorage source = miniContent(adventure);
+    source.files[std::string("mini/") + file] = kMiniRole;
+    std::string toml;
+    std::vector<host::CompiledRole> roles;
+    std::string error;
+    CHECK_FALSE(host::compileAdventure(source, "mini", toml, roles, error));
+    CHECK(error == "mini/adventure.toml: the roles 'solo' and 'duo' would both be staged as " +
+                       detail::packageFileFor(file) +
+                       " (the card doesn't tell names apart by case); give each role its own file name");
+    CHECK(roles.empty());
+    std::string package;
+    CHECK_FALSE(host::compilePackageAt(source, "mini/solo.tpk", package, error));
+    CHECK(error.find("would both be staged as") != std::string::npos);
+  }
+}
+
+TEST_CASE("packages: what a compile records as its sources is what it compiled, read once") {
+  // A source changed while the compile runs must not be recorded as what
+  // was compiled: the provenance's SHA-256s would describe other bytes.
+  MemoryStorage backing = miniContent();
+  FaultyStorage inner(backing);
+  int roleReads = 0;
+  inner.readFilter = [&](const std::string& path, const ReadResult& r) {
+    if (path == "mini/solo.toml" && ++roleReads > 1) {
+      return okRead(replaced(kMiniRole, "A hall.", "A long hall."));
+    }
+    return r;
+  };
+  std::string toml;
+  std::vector<host::CompiledRole> roles;
+  std::string error;
+  REQUIRE(host::compileAdventure(inner, "mini", toml, roles, error));
+  REQUIRE(roles.size() == 1);
+  CHECK(roleReads == 1);
+  CHECK(roles[0].source == kMiniRole);
+  CHECK(roles[0].package == compiledFrom(backing.files, "mini/solo.tpk"));
+}
+
 // ---- the comparison and the provenance --------------------------------------
 
 TEST_CASE("packages: every reference walkthrough plays the same from the TOML and from the fresh package") {

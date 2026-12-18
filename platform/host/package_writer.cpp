@@ -491,12 +491,66 @@ bool compileRole(Storage& storage, const std::string& dir, const std::string& ro
   return true;
 }
 
+namespace {
+
+std::string lowercase(std::string s) {
+  for (char& c : s) {
+    if (c >= 'A' && c <= 'Z') {
+      c = static_cast<char>(c - 'A' + 'a');
+    }
+  }
+  return s;
+}
+
+}  // namespace
+
+ReadResult ReadOnce::read(const std::string& path, std::size_t maxBytes) {
+  auto it = files_.find(path);
+  // A file too large for an earlier, smaller limit was never read: read it
+  // under this one.
+  if (it == files_.end() ||
+      (it->second.result.status == ReadResult::Status::TooLarge && maxBytes > it->second.maxBytes)) {
+    it = files_.insert_or_assign(path, Read{from_.read(path, maxBytes), maxBytes}).first;
+  }
+  ReadResult r = it->second.result;
+  if (r.ok() && r.data.size() > maxBytes) {
+    r.status = ReadResult::Status::TooLarge;
+    r.data.clear();
+  }
+  return r;
+}
+
+const detail::RoleInfo* roleForPackage(const detail::Adventure& adventure, const std::string& packageFile) {
+  for (const detail::RoleInfo& r : adventure.roles) {
+    if (detail::packageFileFor(r.file) == packageFile) {
+      return &r;
+    }
+  }
+  return nullptr;
+}
+
+bool packageNamesDistinct(const detail::Adventure& adventure, const std::string& dir, std::string& error) {
+  for (std::size_t i = 0; i < adventure.roles.size(); ++i) {
+    const std::string name = detail::packageFileFor(adventure.roles[i].file);
+    for (std::size_t j = 0; j < i; ++j) {
+      if (lowercase(name) == lowercase(detail::packageFileFor(adventure.roles[j].file))) {
+        error = detail::contentPath(dir, "adventure.toml") + ": the roles '" + adventure.roles[j].id + "' and '" +
+                adventure.roles[i].id + "' would both be staged as " + name +
+                " (the card doesn't tell names apart by case); give each role its own file name";
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
 bool compileAdventure(Storage& storage, const std::string& dir, std::string& adventureToml,
                       std::vector<CompiledRole>& roles, std::string& error, const detail::RoleLimits& limits) {
   roles.clear();
   adventureToml.clear();
+  ReadOnce snapshot(storage);
   detail::Adventure adventure;
-  if (!detail::loadAdventure(storage, dir, adventure, error)) {
+  if (!detail::loadAdventure(snapshot, dir, adventure, error) || !packageNamesDistinct(adventure, dir, error)) {
     return false;
   }
   std::vector<CompiledRole> out;
@@ -505,23 +559,13 @@ bool compileAdventure(Storage& storage, const std::string& dir, std::string& adv
     r.id = info.id;
     r.sourceFile = info.file;
     r.packageFile = detail::packageFileFor(info.file);
-    if (!compileRole(storage, dir, info.id, r.package, error, &r.stats, limits)) {
+    if (!compileRole(snapshot, dir, info.id, r.package, error, &r.stats, limits)) {
       return false;
     }
-    const ReadResult source = storage.read(detail::contentPath(dir, info.file), limits.maxBytes);
-    if (!source.ok()) {
-      error = detail::contentPath(dir, info.file) + ": can't be read again";
-      return false;
-    }
-    r.source = source.data;
+    r.source = snapshot.read(detail::contentPath(dir, info.file), limits.maxBytes).data;
     out.push_back(std::move(r));
   }
-  const ReadResult manifest = storage.read(detail::contentPath(dir, "adventure.toml"), detail::kMaxAdventureFileBytes);
-  if (!manifest.ok()) {
-    error = detail::contentPath(dir, "adventure.toml") + ": can't be read again";
-    return false;
-  }
-  adventureToml = manifest.data;
+  adventureToml = snapshot.read(detail::contentPath(dir, "adventure.toml"), detail::kMaxAdventureFileBytes).data;
   roles = std::move(out);
   return true;
 }
