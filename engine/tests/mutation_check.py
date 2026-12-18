@@ -1071,7 +1071,7 @@ MUTANTS = [
      "two scenes, items or flags may share a name"),
     ("D34", "platform/host/package_writer.cpp",
      "      if (lowercase(name) == lowercase(detail::packageFileFor(adventure.roles[j].file))) {",
-     "      if (name == detail::packageFileFor(adventure.roles[j].file)) {",
+     "      if (name == lowercase(detail::packageFileFor(adventure.roles[j].file))) {",
      "package names that differ only by case are accepted"),
     ("D35", "platform/host/package_writer.cpp",
      "    if (detail::packageFileFor(r.file) == packageFile) {",
