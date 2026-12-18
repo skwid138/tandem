@@ -82,6 +82,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_sound.cpp
     tests/test_library.cpp
     tests/test_content_seam.cpp
+    tests/test_packages.cpp
   )
   # The tests exercise the facade and, for the pure modules (text rules,
   # layout, save records), their internal headers in src/.
