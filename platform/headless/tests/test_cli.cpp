@@ -461,8 +461,58 @@ TEST_CASE("walkthrough --compiled compares each role's package with its TOML") {
   const Run differs = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--compiled",
                            "--packages", out.path.string()});
   CHECK(differs.code == 1);
+  CHECK(contains(differs.err, "first: the staged first.tpk isn't what the TOML compiles to now: compile again"));
+  CHECK(contains(differs.out, "\"staged\": \"differs\""));
   CHECK(contains(differs.err, "first: the package FAILED the comparison"));
   CHECK(contains(differs.out, "the screen text differs"));
+}
+
+TEST_CASE("walkthrough --packages fails a staged folder the TOML no longer compiles to, even if it plays") {
+  // An edit that the walkthrough doesn't reach: the old package plays the
+  // walkthrough just as well, but it isn't the content any more.
+  TempDir dir;
+  writeFixture(dir, true);
+  TempDir out;
+  REQUIRE(run({"compile", "--content", dir.path.string(), "--adventure", "adv", "--out", out.path.string()}).code ==
+          0);
+  const Run same = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--compiled",
+                        "--packages", out.path.string()});
+  CHECK(same.code == 0);
+  CHECK(contains(same.out, "\"staged\": \"same\""));
+  CHECK(contains(same.out, "\"stagedAdventureToml\": \"same\""));
+
+  dir.write("adv/first.toml", readAll(dir.path / "adv" / "first.toml") + "[scenes.c]\ntitle = \"C\"\ntext = \"Unseen.\"\n");
+  const Run stale = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--compiled",
+                         "--packages", out.path.string()});
+  CHECK(stale.code == 1);
+  CHECK(contains(stale.err, "first: the staged first.tpk isn't what the TOML compiles to now: compile again"));
+  CHECK(contains(stale.err, "first: the package plays the same"));
+  CHECK(contains(stale.out, "\"ok\": false"));
+
+  // A staged adventure.toml from other content.
+  writeFixture(dir, true);
+  const fs::path manifest = out.path / "adv" / "adventure.toml";
+  { std::ofstream(manifest, std::ios::binary | std::ios::app) << "# edited\n"; }
+  const Run toml = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--compiled",
+                        "--packages", out.path.string()});
+  CHECK(toml.code == 1);
+  CHECK(contains(toml.err, "the staged adventure.toml isn't the content's: compile again"));
+  CHECK(contains(toml.out, "\"stagedAdventureToml\": \"differs\""));
+}
+
+TEST_CASE("walkthrough --compiled plays a role over the TOML path's limits against the rules") {
+  TempDir dir;
+  writeFixture(dir, true);
+  // A comment past the TOML path's 24 KB: within the compiler's limits.
+  dir.write("adv/first.toml", readAll(dir.path / "adv" / "first.toml") + "# " + std::string(24576, 'c') + "\n");
+  const Run toml = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv"});
+  CHECK(toml.code == 1);
+  CHECK(contains(toml.err, "first: FAILED"));
+  const Run r = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--compiled"});
+  CHECK(r.code == 0);
+  CHECK(contains(r.err, "first: passed (1 steps)"));
+  CHECK(contains(r.err, "first: over the TOML path's limits; the package plays as the rules do (1 resumes checked"));
+  CHECK(contains(r.out, "\"packageOnly\": true"));
 }
 
 TEST_CASE("play --compiled names the compiler's problem when a role doesn't compile") {

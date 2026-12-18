@@ -1095,6 +1095,45 @@ TEST_CASE("packages: the comparison catches a package that plays differently fro
   CHECK_FALSE(c.passed);
 }
 
+TEST_CASE("packages: a role over the TOML path's limits is compared against the rules, its package alone") {
+  if (readsPackages()) {
+    return;
+  }
+  // Over the TOML path's 24 KB, within the compiler's limits: the device
+  // plays only its package, and the TOML Game can't open it.
+  const std::string role = std::string(kMiniRole) + "\n# " + std::string(detail::kMaxRoleFileBytes, 'c') + "\n";
+  MemoryStorage content = miniContent(kMiniAdventure, role);
+  content.files["mini/walkthrough.toml"] =
+      "[roles.solo]\nsteps = [\n  { choose = \"Take the lamp\" },\n"
+      "  { choose = \"Open the door\", answer = \"shut\", wrong = true },\n"
+      "  { choose = \"Open the door\", answer = \"open\" },\n]\n"
+      "end_scene = \"out\"\nflags = [\"door_open\"]\nitems = [\"lamp\"]\n";
+  host::CompilingStorage fresh(content);
+  host::SourceComparison c = host::compareSources(content, fresh, "mini", "solo");
+  CAPTURE(c.message);
+  CHECK(c.passed);
+  CHECK(c.packageOnly);
+  CHECK(c.stepsRun == 3);
+  CHECK(c.resumesCompared == 1);
+  // A package that gives nothing: the rules say the lamp is carried.
+  MemoryStorage changed = content;
+  changed.files["mini/solo.toml"] = replaced(role, "give = [\"lamp\"]", "");
+  MemoryStorage staged;
+  staged.files["mini/adventure.toml"] = kMiniAdventure;
+  staged.files["mini/solo.tpk"] = compiledFrom(changed.files, "mini/solo.tpk");
+  REQUIRE_FALSE(staged.files["mini/solo.tpk"].empty());
+  c = host::compareSources(content, staged, "mini", "solo");
+  CHECK_FALSE(c.passed);
+  CHECK(c.message == "step 1 (\"Take the lamp\"): the package's items aren't the rules'");
+  // A role within them is compared with its TOML Game as before.
+  MemoryStorage small = miniContent();
+  small.files["mini/walkthrough.toml"] = content.files["mini/walkthrough.toml"];
+  host::CompilingStorage smallFresh(small);
+  c = host::compareSources(small, smallFresh, "mini", "solo");
+  CHECK(c.passed);
+  CHECK_FALSE(c.packageOnly);
+}
+
 TEST_CASE("packages: SHA-256 gives the standard's digests") {
   CHECK(host::sha256Hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
   CHECK(host::sha256Hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");

@@ -17,6 +17,7 @@
 #include "key_script.hpp"
 #include "package_writer.hpp"
 #include "png_writer.hpp"
+#include "role_source.hpp"  // packageFileFor
 #include "sha256.hpp"
 #include "source_comparison.hpp"
 #include "terminal_text.hpp"
@@ -351,9 +352,31 @@ int runWalkthroughCommand(const Options& o, std::ostream& out, std::ostream& err
   }
 
   bool noneFailed = true;
+  // A staged folder is what was compiled when it was staged: the TOML may
+  // have changed since. Its files must be what the TOML compiles to now, or
+  // the comparison would vouch for other content than the folder holds.
+  std::unique_ptr<host::CompilingStorage> fresh;
+  if (o.packages) {
+    fresh = std::make_unique<host::CompilingStorage>(content);
+    const std::string manifest = *o.adventure + "/adventure.toml";
+    const ReadResult a = content.read(manifest, detail::kMaxAdventureFileBytes);
+    const ReadResult b = packages->read(manifest, detail::kMaxAdventureFileBytes);
+    if (!b.ok() || b.data != a.data) {
+      noneFailed = false;
+      report.set("stagedAdventureToml", Json::string(b.ok() ? "differs" : "missing"));
+      logLine(err, "the staged adventure.toml isn't the content's: compile again");
+    } else {
+      report.set("stagedAdventureToml", Json::string("same"));
+    }
+  }
   Json results = Json::array();
   for (const auto& role : roles) {
-    const WalkthroughResult r = runWalkthrough(content, *o.adventure, role);
+    // With --compiled, under the compiler's limits: a role over the TOML
+    // path's is played on the device from its package only.
+    const WalkthroughResult r =
+        o.compiled ? runWalkthrough(content, *o.adventure, role, detail::kMaxCompiledRoleFileBytes,
+                                    detail::kMaxCompiledRoleValues)
+                   : runWalkthrough(content, *o.adventure, role);
     // A role without a walkthrough section is skipped: not run, not failed.
     noneFailed = noneFailed && (r.passed || r.skipped);
     Json entry = Json::object();
@@ -373,14 +396,37 @@ int runWalkthroughCommand(const Options& o, std::ostream& out, std::ostream& err
       const host::SourceComparison c = host::compareSources(content, *packages, *o.adventure, role);
       noneFailed = noneFailed && (c.passed || c.skipped);
       Json compiled = Json::object();
+      if (fresh) {
+        // The role's package, as staged and as the TOML compiles now.
+        std::string file;
+        std::string error;
+        detail::Adventure adventure;
+        if (detail::loadAdventure(content, *o.adventure, adventure, error)) {
+          const int i = adventure.findRole(role);
+          file = i < 0 ? std::string() : detail::packageFileFor(adventure.roles[static_cast<std::size_t>(i)].file);
+        }
+        const std::string path = *o.adventure + "/" + file;
+        const ReadResult staged = packages->read(path, detail::kMaxPackageBytes);
+        const ReadResult now = fresh->read(path, detail::kMaxPackageBytes);
+        const char* state = !staged.ok() ? "missing" : (now.ok() && now.data == staged.data ? "same" : "differs");
+        compiled.set("staged", Json::string(state));
+        if (std::string(state) != "same") {
+          noneFailed = false;
+          logLine(err, role + ": the staged " + file + " isn't what the TOML compiles to now: compile again");
+        }
+      }
       compiled.set("passed", Json::boolean(c.passed));
       compiled.set("skipped", Json::boolean(c.skipped));
+      compiled.set("packageOnly", Json::boolean(c.packageOnly));
       compiled.set("stepsRun", Json::number(static_cast<std::int64_t>(c.stepsRun)));
       compiled.set("savesCompared", Json::number(static_cast<std::int64_t>(c.savesCompared)));
       compiled.set("resumesCompared", Json::number(static_cast<std::int64_t>(c.resumesCompared)));
       compiled.set("message", Json::string(c.message));
       entry.set("compiled", std::move(compiled));
-      if (c.passed) {
+      if (c.passed && c.packageOnly) {
+        logLine(err, role + ": over the TOML path's limits; the package plays as the rules do (" +
+                         std::to_string(c.resumesCompared) + " resumes checked, no TOML Game to compare)");
+      } else if (c.passed) {
         logLine(err, role + ": the package plays the same (" + std::to_string(c.savesCompared) + " saves, " +
                          std::to_string(c.resumesCompared) + " resumes compared)");
       } else if (!c.skipped) {

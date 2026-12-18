@@ -260,14 +260,14 @@ build/platform/headless/tandem-headless compile --content content --adventure ex
 # Copy staged/example to /tandem/adventures/example on the card.
 ```
 
-The compiler uses the engine's own loader, so it accepts exactly the content the TOML path accepts, with the same messages. It refuses a role, and writes nothing for the adventure, when:
+The compiler uses the engine's own loader, so it applies the TOML path's rules to the content, with the same messages, under the larger file limits below. It refuses a role, and writes nothing for the adventure, when:
 
 - the package would be over **32,768 bytes**, the most the device reads for one role [HW: provisional, to be confirmed by measurement: the device holds the whole package in one block of memory while the role is loaded];
 - the role's largest save record could be over 4,096 bytes (the same bound as the validator, [Save record size](#size-limits));
 - one scene's text (title, text, details, labels, results, prompts and answers, each counted every time the scene uses it), or all the items' names and descriptions together, would be over 32,768 bytes: the most the device lays out at once;
 - two roles would be staged under one package name: the card doesn't tell names apart by case, and `file = "story"` and `file = "story.toml"` both stage as `story.tpk`.
 
-The role TOML it reads may be up to twice the TOML path's limits (48 KB, 3,072 keys, tables and values), because the device never parses it. The validator still applies the TOML limits, so a role over them fails validation even though it compiles [?: whether to add a compiled mode to the validator is an owner decision].
+The role TOML it reads may be up to twice the TOML path's limits (48 KB, 3,072 keys, tables and values), because the device never parses it. Such a role plays only in the compiled build. The validator still applies the TOML limits, so it fails validation even though it compiles [?: whether to add a compiled mode to the validator is an owner decision], and plain `walkthrough` fails it too; `walkthrough --compiled` checks it (below).
 
 **Saves are the same.** A save names scenes, flags and items by their ids, never by a position in a file, so the TOML build and the compiled build write the same bytes and resume each other's saves. A card can go back and forth between the two builds without losing progress. The tests check this along every reference walkthrough.
 
@@ -288,7 +288,7 @@ The role TOML it reads may be up to twice the TOML path's limits (48 KB, 3,072 k
 | the package's parts don't match: it changed on the card, or was copied only in part | Parts of two different compiles. |
 | the package is for another adventure or role: compile it again | Copied under the wrong name or into the wrong adventure. |
 
-**Checking packages on the desktop.** `tandem-headless walkthrough --compiled` plays each role's walkthrough through the game twice, once from the TOML and once from a package compiled fresh, with the same keys in lockstep. Both must show the same screens and write the same save files after every step, and saves along the way must resume the same way in both. With `--packages <out>` it compares the packages staged by `compile` instead. `tandem-headless play --compiled` and `tandem-sim --compiled` play from packages compiled fresh from the TOML whenever it changes, and show a TOML error as the compiler reports it.
+**Checking packages on the desktop.** `tandem-headless walkthrough --compiled` plays each role's walkthrough through the game twice, once from the TOML and once from a package compiled fresh, with the same keys in lockstep. Both must show the same screens and write the same save files after every step, the package must be where the rules are (scene, flags, items) after every step, and saves along the way must resume the same way in both. A role over the TOML path's limits, which only its package plays, is checked against the rules alone (`"packageOnly": true`): no TOML game can open it. With `--packages <out>` it compares the packages staged by `compile` instead, and first checks that the staged `adventure.toml` and every package are byte for byte what the TOML compiles to now (the compiler is deterministic); if not, it fails with "compile again". `tandem-headless play --compiled` and `tandem-sim --compiled` play from packages compiled fresh from the TOML whenever it changes. When the TOML doesn't compile, the game's error screen says the package can't be read, and the compiler's message goes to the log (`compileError` in the headless report, the simulator's log).
 
 **The layout** is described byte by byte in [`platform/host/package_writer.hpp`](../platform/host/package_writer.hpp) and read by [`engine/src/package.hpp`](../engine/src/package.hpp). It is container version 2, and it is not frozen: a later engine may refuse an older package and ask for it to be compiled again.
 
@@ -298,10 +298,10 @@ The role TOML it reads may be up to twice the TOML path's limits (48 KB, 3,072 k
 |---|---|---|
 | **Structural validation** | Files parse; required fields exist; references resolve (scenes, items, `start`, `goto`, `clue`, `derived_from`); identifiers and lengths are valid; characters are displayable; every scene can be reached; each role has an ending; flags in conditions are set somewhere; clue answers appear where `clue` says. Not whether a derived answer can be worked out | `tools/validate` (Python) |
 | **Deterministic progression** | The walkthrough reaches each role's ending, with the engine's real rules | the headless runner, in the automated tests |
-| **Compiled parity** | A role's package plays its walkthrough exactly as its TOML does: the same screens, the same save bytes, the same resumes | `tandem-headless walkthrough --compiled`, in the automated tests |
+| **Compiled parity** | A role's package plays its walkthrough exactly as its TOML does: the same screens, the same save bytes, the same resumes (for a role only its package plays: as the rules do). With `--packages`, that a staged folder is current | `tandem-headless walkthrough --compiled`, in the automated tests |
 | **Human playtesting** | Whether the puzzles are fair, clear and fun, the clues are findable, derived answers can be worked out, and the pacing works | two people, ideally strangers to the solution |
 
-The first two catch mistakes. Only the third tells you whether the game is good.
+The first three catch mistakes. Only the fourth tells you whether the game is good.
 
 ## Not yet supported
 

@@ -83,29 +83,36 @@ std::string errorOf(Game& g) {
 }
 
 // The two Games, given the same keys in lockstep and compared on every
-// screen they pass through: scenes, actions, messages, prompts.
+// screen they pass through: scenes, actions, messages, prompts. Without a
+// TOML Game (a role over the TOML path's limits) the package Game alone.
 class Pair {
  public:
-  Pair(Game& toml, Game& package) : toml_(toml), package_(package) {}
+  Pair(Game* toml, Game& package) : toml_(toml), package_(package) {}
 
   void press(Key k) {
-    toml_.handleKey(namedKey(k));
+    if (toml_ != nullptr) {
+      toml_->handleKey(namedKey(k));
+    }
     package_.handleKey(namedKey(k));
   }
   void type(char c) {
-    toml_.handleKey(characterKey(c));
+    if (toml_ != nullptr) {
+      toml_->handleKey(characterKey(c));
+    }
     package_.handleKey(characterKey(c));
   }
   void tick() {
-    toml_.tick(kSettleMs);
+    if (toml_ != nullptr) {
+      toml_->tick(kSettleMs);
+    }
     package_.tick(kSettleMs);
   }
-  std::string screen() { return toml_.snapshot().screen; }
+  std::string screen() { return package_.snapshot().screen; }
 
   // "" while both show the same; else the first difference, kept.
   const std::string& compare() {
-    if (why_.empty()) {
-      why_ = difference(toml_, package_);
+    if (why_.empty() && toml_ != nullptr) {
+      why_ = difference(*toml_, package_);
     }
     return why_;
   }
@@ -158,10 +165,27 @@ class Pair {
   }
 
  private:
-  Game& toml_;
+  Game* toml_;
   Game& package_;
   std::string why_;
 };
+
+// "" when `g` is where the rules are, with the same flags and items; else
+// what differs, `who` naming the Game.
+std::string againstRules(Game& g, const RoleContent& role, const RoleState& state, const std::string& who) {
+  const GameSnapshot s = g.snapshot();
+  const PortableState rules = toPortable(role, state);
+  if (s.sceneId != rules.scene) {
+    return who + " is in scene '" + s.sceneId + "', the rules in '" + rules.scene + "'";
+  }
+  if (s.flags != rules.flags) {
+    return who + "'s flags aren't the rules'";
+  }
+  if (s.items != rules.items) {
+    return who + "'s items aren't the rules'";
+  }
+  return "";
+}
 
 }  // namespace
 
@@ -181,11 +205,17 @@ SourceComparison compareSources(Storage& toml, Storage& packages, const std::str
     return result;
   }
   // The compiler's limits: a role may be larger than the TOML path takes on
-  // the device, and then only its package plays (below, the TOML Game says so).
-  if (!loadRole(toml, adventure, adventure.roles[static_cast<std::size_t>(roleIndex)], role, error,
-                compiledRoleLimits())) {
+  // the device, and then only its package plays. Its package is then played
+  // against the rules alone, with no TOML Game to compare it with.
+  const RoleInfo& info = adventure.roles[static_cast<std::size_t>(roleIndex)];
+  if (!loadRole(toml, adventure, info, role, error, compiledRoleLimits())) {
     result.message = error;
     return result;
+  }
+  {
+    RoleContent check;
+    std::string why;
+    result.packageOnly = !loadRole(toml, adventure, info, check, why);
   }
   switch (loadWalkthrough(toml, dir, roleId, spec, error)) {
     case WalkthroughLoad::Loaded:
@@ -201,12 +231,15 @@ SourceComparison compareSources(Storage& toml, Storage& packages, const std::str
 
   MapStorage tomlSaves;
   MapStorage packageSaves;
-  Game fromToml(toml, tomlSaves, optionsFor(dir, roleId, false));
+  std::unique_ptr<Game> fromToml;
+  if (!result.packageOnly) {
+    fromToml = std::make_unique<Game>(toml, tomlSaves, optionsFor(dir, roleId, false));
+  }
   Game fromPackage(packages, packageSaves, optionsFor(dir, roleId, true));
-  Pair both(fromToml, fromPackage);
+  Pair both(fromToml.get(), fromPackage);
   both.tick();
-  if (fromToml.snapshot().screen != "scene") {
-    result.message = "the TOML doesn't start" + errorOf(fromToml);
+  if (fromToml && fromToml->snapshot().screen != "scene") {
+    result.message = "the TOML doesn't start" + errorOf(*fromToml);
     return result;
   }
   if (fromPackage.snapshot().screen != "scene") {
@@ -241,7 +274,7 @@ SourceComparison compareSources(Storage& toml, Storage& packages, const std::str
     }
     const Action& action = scene.actions[visible[position]];
     if (!both.choose(position, visible.size())) {
-      result.message = where + (both.compare().empty() ? "the Games show no actions" + errorOf(fromToml)
+      result.message = where + (both.compare().empty() ? "the Games show no actions" + errorOf(fromPackage)
                                                        : both.compare());
       return result;
     }
@@ -253,11 +286,10 @@ SourceComparison compareSources(Storage& toml, Storage& packages, const std::str
     }
     both.settle();
     std::string why = both.compare();
-    if (why.empty() && fromToml.snapshot().sceneId != role.scenes[state.scene].id) {
-      why = "the Games are in scene '" + fromToml.snapshot().sceneId + "', the rules in '" +
-            role.scenes[state.scene].id + "'";
+    if (why.empty()) {
+      why = againstRules(fromPackage, role, state, "the package");
     }
-    if (why.empty() && tomlSaves.files != packageSaves.files) {
+    if (why.empty() && fromToml && tomlSaves.files != packageSaves.files) {
       why = "the save files differ";
     }
     if (!why.empty()) {
@@ -268,18 +300,23 @@ SourceComparison compareSources(Storage& toml, Storage& packages, const std::str
     result.stepsRun = i + 1;
 
     if (i % 7 == 6 || i + 1 == spec.steps.size()) {
+      // The TOML Game's saves, resumed by a fresh Game of each kind; with
+      // no TOML Game, the package's own.
+      const std::map<std::string, std::string>& saved = fromToml ? tomlSaves.files : packageSaves.files;
       MapStorage a;
-      a.files = tomlSaves.files;
+      a.files = saved;
       MapStorage b;
-      b.files = tomlSaves.files;
-      Game resumedToml(toml, a, optionsFor(dir, roleId, false));
+      b.files = saved;
+      std::unique_ptr<Game> resumedToml;
+      if (fromToml) {
+        resumedToml = std::make_unique<Game>(toml, a, optionsFor(dir, roleId, false));
+      }
       Game resumedPackage(packages, b, optionsFor(dir, roleId, true));
-      Pair resumed(resumedToml, resumedPackage);
+      Pair resumed(resumedToml.get(), resumedPackage);
       resumed.settle();
       why = resumed.compare();
-      if (why.empty() && resumedPackage.snapshot().sceneId != fromToml.snapshot().sceneId) {
-        why = "the package resumes in scene '" + resumedPackage.snapshot().sceneId + "', not '" +
-              fromToml.snapshot().sceneId + "'";
+      if (why.empty()) {
+        why = againstRules(resumedPackage, role, state, "the resumed package");
       }
       if (why.empty() && (a.writes != 0 || b.writes != 0)) {
         why = "resuming wrote a save";

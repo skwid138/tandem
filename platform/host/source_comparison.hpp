@@ -17,6 +17,10 @@ namespace tandem::host {
 struct SourceComparison {
   bool passed = false;
   bool skipped = false;           // the role has no walkthrough: not a failure
+  // The role is over the TOML path's limits (only its package plays on the
+  // device): its package was played against the rules alone, with no TOML
+  // Game or TOML saves to compare.
+  bool packageOnly = false;
   std::size_t stepsRun = 0;       // walkthrough steps checked, hidden ones included
   std::size_t savesCompared = 0;  // steps after which both sets of save files were compared
   std::size_t resumesCompared = 0;
@@ -37,6 +41,9 @@ struct SourceComparison {
 // seventh step and the last, the TOML Game's saves are resumed by a fresh
 // Game of each kind, which must show the same screen and write nothing. At
 // the end both must be on the walkthrough's ending with its flags and items.
+// After every step, and on every resume, the package Game must also be in the
+// rules' scene with the rules' flags and items: the only comparison for a role
+// over the TOML path's limits (packageOnly), which the TOML Game can't open.
 SourceComparison compareSources(Storage& toml, Storage& packages, const std::string& dir, const std::string& roleId);
 
 }  // namespace tandem::host

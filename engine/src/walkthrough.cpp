@@ -71,6 +71,11 @@ std::string checkExpectations(const RoleContent& role, const WalkthroughSpec& sp
 }  // namespace
 
 WalkthroughResult runWalkthrough(Storage& content, const std::string& adventureDir, const std::string& roleId) {
+  return runWalkthrough(content, adventureDir, roleId, kMaxRoleFileBytes, kMaxRoleValues);
+}
+
+WalkthroughResult runWalkthrough(Storage& content, const std::string& adventureDir, const std::string& roleId,
+                                 std::size_t maxRoleBytes, std::size_t maxRoleValues) {
   WalkthroughResult result;
   Adventure adventure;
   RoleContent role;
@@ -85,7 +90,8 @@ WalkthroughResult runWalkthrough(Storage& content, const std::string& adventureD
     result.message = "adventure.toml has no role '" + roleId + "'";
     return result;
   }
-  if (!loadRole(content, adventure, adventure.roles[static_cast<std::size_t>(roleIndex)], role, error)) {
+  if (!loadRole(content, adventure, adventure.roles[static_cast<std::size_t>(roleIndex)], role, error,
+                RoleLimits{maxRoleBytes, maxRoleValues})) {
     result.message = error;
     return result;
   }
