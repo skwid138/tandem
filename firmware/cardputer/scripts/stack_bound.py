@@ -33,6 +33,13 @@ that objdump decodes as calls can add spurious (pessimistic) edges, and
 literal data inside a function can also desynchronise the decoder so that a
 real call is lost (optimistic). The calls that matter for the load paths are
 therefore also stated in EDGES.
+
+A reached function objdump shows only as data words, with no OVERRIDES
+entry, is listed as UNDECODED and counts as 0 B (optimistic). A root shown
+that way, or a root that names no function, is an error, never a bound of
+0: the linked property table (.xt.prop) can mark a span of code as data
+(seen for loopTask in a diagnostics build), and decoding a copy without it
+(`xtensa-esp32s3-elf-objcopy --remove-section=.xt.prop`) shows the code.
 """
 
 import argparse
@@ -178,7 +185,7 @@ CALLX_RE = re.compile(r"\scallx(?:0|4|8|12)\s")
 
 
 def parse(disassembly):
-    frame, raw, start_of, indirect = {}, defaultdict(set), {}, set()
+    frame, raw, start_of, indirect, decoded = {}, defaultdict(set), {}, set(), set()
     cur, seen_entry = None, False
     for line in disassembly.splitlines():
         m = FN_RE.match(line)
@@ -190,6 +197,11 @@ def parse(disassembly):
             continue
         if cur is None:
             continue
+        # "addr:\tbytes \tmnemonic operands" for an instruction; a data word
+        # ends after its bytes.
+        parts = line.split("\t")
+        if len(parts) >= 3 and parts[2].strip():
+            decoded.add(cur)
         if not seen_entry:
             e = ENTRY_RE.search(line)
             if e:
@@ -205,7 +217,7 @@ def parse(disassembly):
         for a in addrs:
             if a in start_of:  # otherwise a data word decoded as a call
                 calls[f].add(start_of[a])
-    return frame, calls, indirect
+    return frame, calls, indirect, decoded
 
 
 def main(argv):
@@ -217,7 +229,7 @@ def main(argv):
     objdump = os.path.join(args.toolchain, "xtensa-esp32s3-elf-objdump")
     cxxfilt = os.path.join(args.toolchain, "xtensa-esp32s3-elf-c++filt")
     dis = subprocess.run([objdump, "-d", args.elf], check=True, capture_output=True, text=True).stdout
-    frame, calls, indirect = parse(dis)
+    frame, calls, indirect, decoded = parse(dis)
     names = list(frame)
     demangled = subprocess.run([cxxfilt], input="\n".join(names), check=True, capture_output=True, text=True)
     dem = dict(zip(names, demangled.stdout.splitlines()))
@@ -253,7 +265,12 @@ def main(argv):
     for f in list(calls):
         calls[f] -= excluded
 
-    roots = [n for r in args.roots for n in names if matches(n, r)]
+    roots = []
+    for r in args.roots:
+        found = [n for n in names if matches(n, r)]
+        if not found:
+            sys.exit(f"stack_bound: the root {r!r} names no function")
+        roots += found
     reach, todo = set(), list(roots)
     while todo:
         n = todo.pop()
@@ -314,6 +331,13 @@ def main(argv):
         return best
 
     weight, notes = {}, []
+    undecoded = sorted(n for n in reach if n not in decoded and n not in OVERRIDES and n != "VFS_LOOKUP")
+    for r in roots:
+        if r in undecoded:
+            sys.exit(f"stack_bound: objdump decoded no instruction of the root {dem[r]!r}, so it has no bound. "
+                     "The property table (.xt.prop) can mark code as data after linking: decode a copy without it "
+                     "(xtensa-esp32s3-elf-objcopy --remove-section=.xt.prop ELF COPY)")
+    notes += [f"UNDECODED, counted as 0 B: {dem[n][:80]}" for n in undecoded]
     for i, c in enumerate(comps):
         if len(c) > 1 or c[0] in calls.get(c[0], ()):
             depth = next((d for p, d in DEPTH.items() if any(dem[v].startswith(p) or v.startswith(p) for v in c)), None)
