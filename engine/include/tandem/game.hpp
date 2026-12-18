@@ -51,6 +51,13 @@ class Game {
     // another one shares is refused, so no two ever share saves. False: the
     // one adventure in adventureDir, as before.
     bool library = false;
+    // Read each role from its compiled package ("<stem>.tpk" beside the
+    // role's "<stem>.toml", made by the host compiler from that TOML),
+    // instead of parsing the TOML: the device then never parses a role.
+    // adventure.toml is read as TOML either way. Saves are the same in both:
+    // they name scenes, flags and items, never positions in a file. False:
+    // the TOML files, as before.
+    bool compiledRoles = false;
   };
 
   Game(Storage& content, Storage& saves, Options options);

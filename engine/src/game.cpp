@@ -821,15 +821,31 @@ struct Game::Impl {
     role.reset();
   }
 
-  // Opens the role's content: today, its TOML file parsed into the model.
+  bool readsPackages() const {
+#if defined(TANDEM_TEST_HOOKS)
+    if (compiledRolesForTests()) {
+      return true;
+    }
+#endif
+    return options.compiledRoles;
+  }
+
+  // Opens the role's content: its TOML file parsed into the model, or with
+  // Options::compiledRoles its compiled package read whole (ImageSource).
   // Loading writes nothing. False with `error` set.
   bool openRole(const RoleInfo& info) {
     dropRole();
-    RoleContent model;
-    if (!loadRole(content, adventure, info, model, error)) {
-      return false;
+    if (readsPackages()) {
+      if (!openPackage(info)) {
+        return false;
+      }
+    } else {
+      RoleContent model;
+      if (!loadRole(content, adventure, info, model, error)) {
+        return false;
+      }
+      role = std::make_unique<ModelSource>(std::move(model), info.file);
     }
-    role = std::make_unique<ModelSource>(std::move(model), info.file);
 #if defined(TANDEM_TEST_HOOKS)
     if (RoleSourceWrapper wrap = roleSourceWrapperForTests()) {
       role = wrap(std::move(role));
@@ -837,6 +853,26 @@ struct Game::Impl {
     }
 #endif
     return true;
+  }
+
+  // The role's compiled package, "<stem>.tpk" beside its "<stem>.toml". Its
+  // identity must be what adventure.toml says the role is: a package
+  // compiled for another adventure, role or start would play the wrong
+  // content and file its saves under the wrong ids.
+  bool openPackage(const RoleInfo& info) {
+    const std::string file = packageFileFor(info.file);
+    auto image = std::make_unique<ImageSource>();
+    pkg::Problem why = pkg::Problem::None;
+    if (image->open(content, adventure.dir, file, pkg::Limits{}, why)) {
+      const pkg::Global& g = image->global();
+      if (g.adventureId() == adventure.id && g.roleId() == info.id && g.sceneId(g.counts().start) == info.start) {
+        role = std::move(image);
+        return true;
+      }
+      why = pkg::Problem::WrongRole;
+    }
+    error = contentPath(adventure.dir, file) + ": " + pkg::describe(why);
+    return false;
   }
 
   // Holds `scene` in `out`, before anything changes (acquire before

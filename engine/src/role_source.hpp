@@ -29,8 +29,9 @@
 //   device content and saves share it). Held scenes must stay valid, and a
 //   source that reads storage in play must reopen its file as needed.
 //
-// For the TOML model a lease costs nothing and acquire() fails only for an
-// index out of range, which validated content never produces.
+// For the TOML model and a compiled package held whole (ImageSource) a
+// lease costs nothing and acquire() fails only for an index out of range,
+// which checked content never produces.
 
 #include <cstddef>
 #include <cstdint>
@@ -40,81 +41,106 @@
 #include <vector>
 
 #include "content.hpp"
+#include "package.hpp"
+#include "tandem/storage.hpp"
 
 namespace tandem::detail {
 
-// A list of conditions. Today a view of the model's vector; a compiled
-// representation would read its own records behind the same interface.
+// A list of conditions in either representation: the TOML model's vector,
+// or a compiled package's 4-byte records.
 class ConditionList {
  public:
   ConditionList() = default;
   ConditionList(const std::vector<Condition>& owned)  // NOLINT: implicit, so today's callers compile
       : owned_(owned.data()), count_(owned.size()) {}
+  static ConditionList packed(const std::uint8_t* records, std::size_t count) {
+    ConditionList l;
+    l.packed_ = records;
+    l.count_ = count;
+    return l;
+  }
   std::size_t size() const { return count_; }
-  Condition operator[](std::size_t k) const { return owned_[k]; }
+  Condition operator[](std::size_t k) const;
 
  private:
   const Condition* owned_ = nullptr;
+  const std::uint8_t* packed_ = nullptr;
   std::size_t count_ = 0;
 };
 
-// A list of flag or item indices.
+// A list of flag or item indices in either representation.
 class IndexList {
  public:
   IndexList() = default;
   IndexList(const std::vector<std::uint16_t>& owned)  // NOLINT: implicit
       : owned_(owned.data()), count_(owned.size()) {}
+  static IndexList packed(const std::uint8_t* indices, std::size_t count) {
+    IndexList l;
+    l.packed_ = indices;
+    l.count_ = count;
+    return l;
+  }
   std::size_t size() const { return count_; }
-  std::uint16_t operator[](std::size_t k) const { return owned_[k]; }
+  std::uint16_t operator[](std::size_t k) const;
   bool contains(std::uint16_t value) const;
 
  private:
   const std::uint16_t* owned_ = nullptr;
+  const std::uint8_t* packed_ = nullptr;
   std::size_t count_ = 0;
 };
 
-// One action. A view: valid while the lease of its scene is held.
+// One action, in either representation. A view: valid while the lease of
+// its scene is held.
 class ActionRef {
  public:
   ActionRef(const Action& a) : owned_(&a) {}  // NOLINT: implicit
+  ActionRef(const pkg::SceneView& v, std::uint32_t index) : view_(v), index_(index) {}
 
-  std::string_view label() const { return owned_->label; }
-  std::string_view text() const { return owned_->text; }
-  std::string_view prompt() const { return owned_->prompt; }
-  std::string_view wrongText() const { return owned_->wrongText; }
-  ConditionList showIf() const { return owned_->showIf; }
-  IndexList clear() const { return owned_->clear; }
-  IndexList set() const { return owned_->set; }
-  IndexList take() const { return owned_->take; }
-  IndexList give() const { return owned_->give; }
-  std::size_t answerCount() const { return owned_->answers.size(); }
-  std::string_view answer(std::size_t k) const { return owned_->answers[k]; }
-  int gotoScene() const { return owned_->gotoScene; }
-  bool isPrompt() const { return owned_->isPrompt; }
-  std::uint8_t maxLength() const { return owned_->maxLength; }
+  std::string_view label() const;
+  std::string_view text() const;
+  std::string_view prompt() const;
+  std::string_view wrongText() const;
+  ConditionList showIf() const;
+  IndexList clear() const;
+  IndexList set() const;
+  IndexList take() const;
+  IndexList give() const;
+  std::size_t answerCount() const;
+  std::string_view answer(std::size_t k) const;
+  int gotoScene() const;
+  bool isPrompt() const;
+  std::uint8_t maxLength() const;
 
  private:
-  const Action* owned_;
+  IndexList indices(pkg::SceneView::List list) const;
+  const Action* owned_ = nullptr;
+  pkg::SceneView view_;
+  std::uint32_t index_ = 0;
 };
 
-// One scene. A view: valid while its lease is held. Default-constructed (a
-// reset lease's), it holds nothing and must not be read.
+// One scene, in either representation. A view: valid while its lease is
+// held. Default-constructed (a reset lease's), it holds nothing and must
+// not be read.
 class SceneRef {
  public:
   SceneRef() = default;
   explicit SceneRef(const Scene& s) : owned_(&s) {}
+  explicit SceneRef(const pkg::SceneView& v) : view_(v), packed_(true) {}
 
-  std::string_view title() const { return owned_->title; }
-  std::string_view text() const { return owned_->text; }
-  bool ending() const { return owned_->ending; }
-  std::size_t detailCount() const { return owned_->details.size(); }
-  ConditionList detailShowIf(std::size_t d) const { return owned_->details[d].showIf; }
-  std::string_view detailText(std::size_t d) const { return owned_->details[d].text; }
-  std::size_t actionCount() const { return owned_->actions.size(); }
-  ActionRef action(std::size_t a) const { return ActionRef(owned_->actions[a]); }
+  std::string_view title() const;
+  std::string_view text() const;
+  bool ending() const;
+  std::size_t detailCount() const;
+  ConditionList detailShowIf(std::size_t d) const;
+  std::string_view detailText(std::size_t d) const;
+  std::size_t actionCount() const;
+  ActionRef action(std::size_t a) const;
 
  private:
   const Scene* owned_ = nullptr;
+  pkg::SceneView view_;
+  bool packed_ = false;
 };
 
 class RoleSource;
@@ -226,6 +252,52 @@ class ModelSource final : public RoleSource {
   std::string file_;  // empty when borrowed
 };
 
+// A compiled role package held whole (package.hpp, WholeImage): the
+// package is read and checked once when the role opens, kept in one block,
+// and scenes are views into it. Global data and scenes are always resident,
+// so a lease costs nothing and an acquire can't fail. The block is the
+// package's size for the role's life: no TOML parse, no per-scene
+// allocation.
+class ImageSource final : public RoleSource {
+ public:
+  ~ImageSource() override;
+  // Reads `<dir>/<file>` from `storage` and checks it whole. False with
+  // `why` if it can't be played; then nothing is kept.
+  bool open(Storage& storage, const std::string& dir, const std::string& file, const pkg::Limits& limits,
+            pkg::Problem& why);
+  const pkg::Global& global() const { return image_.global(); }
+  std::size_t residentBytes() const { return image_.residentBytes(); }
+
+  std::size_t sceneCount() const override { return global().counts().scenes; }
+  std::string_view sceneId(std::size_t i) const override { return global().sceneId(static_cast<std::uint32_t>(i)); }
+  std::size_t flagCount() const override { return global().counts().flags; }
+  std::string_view flagName(std::size_t i) const override { return global().flagName(static_cast<std::uint32_t>(i)); }
+  std::size_t itemCount() const override { return global().counts().items; }
+  std::string_view itemId(std::size_t i) const override { return global().itemId(static_cast<std::uint32_t>(i)); }
+  std::string_view itemName(std::size_t i) const override {
+    return global().itemName(static_cast<std::uint32_t>(i));
+  }
+  std::string_view itemDescription(std::size_t i) const override {
+    return global().itemDescription(static_cast<std::uint32_t>(i));
+  }
+  std::uint16_t start() const override { return static_cast<std::uint16_t>(global().counts().start); }
+  int findScene(std::string_view id) const override { return global().findScene(id); }
+  int findFlag(std::string_view name) const override { return global().findFlag(name); }
+  int findItem(std::string_view id) const override { return global().findItem(id); }
+  std::string_view file() const override { return file_; }
+
+ protected:
+  bool hold(std::uint16_t scene, std::uint32_t& slot, SceneRef& ref, std::string& error) override;
+
+ private:
+  pkg::WholeImage image_;
+  std::string file_;
+};
+
+// "<stem>.tpk" for a role file "<stem>.toml" (or "<file>.tpk" for any other
+// name): where a role's compiled package sits, beside adventure.toml.
+std::string packageFileFor(const std::string& roleFile);
+
 #if defined(TANDEM_TEST_HOOKS)
 // Test seam, not a platform API, compiled only into the desktop build with
 // its tests (TANDEM_TEST_HOOKS, engine/CMakeLists.txt): never into the
@@ -238,6 +310,12 @@ class ModelSource final : public RoleSource {
 using RoleSourceWrapper = std::unique_ptr<RoleSource> (*)(std::unique_ptr<RoleSource> opened);
 void setRoleSourceWrapperForTests(RoleSourceWrapper wrapper);
 RoleSourceWrapper roleSourceWrapperForTests();
+// When on, Game reads every role from its compiled package whatever its
+// Options say, so the whole suite also runs against the compiled path (the
+// tests' storage compiles each package from its TOML on every read). Off by
+// default.
+void setCompiledRolesForTests(bool on);
+bool compiledRolesForTests();
 #endif
 
 }  // namespace tandem::detail
