@@ -79,6 +79,17 @@ constexpr const char* kContentRoot = "tandem/adventures";
 constexpr const char* kSavesRoot = "tandem/saves";
 constexpr const char* kDiagSavesRoot = "tandem/saves/_diag";  // no adventure id starts with '_'
 
+// The compiled-content build (env:cardputer-d2): every role is read from its
+// compiled package ("<stem>.tpk", staged by `tandem-headless compile`), one
+// contiguous block per loaded role, and the device never parses a role's
+// TOML. The default build reads the TOML as before; both keep the same
+// saves, so a card can go back and forth between the two builds.
+#if defined(TANDEM_COMPILED_ROLES)
+constexpr bool kCompiledRoles = true;
+#else
+constexpr bool kCompiledRoles = false;
+#endif
+
 // Idle between loop passes. Each pass drains the keyboard controller's whole
 // FIFO (10 events), so a key is lost only if more than 10 events arrive
 // during one pass, which takes a long blocking step (a content load); then
@@ -251,6 +262,7 @@ void measureContentLoad() {
   {
     tandem::Game::Options library;
     library.library = true;
+    library.compiledRoles = kCompiledRoles;
     tandem::Game game(*app.content, diagSaves, library);  // the scan: every adventure.toml
     const std::uint32_t ms = millis() - t0;
     app.diagReport += heapLine("library", before, heap_caps_get_free_size(MALLOC_CAP_8BIT), minBefore, ms);
@@ -277,6 +289,7 @@ void measureContentLoad() {
   tandem::Game::Options options;
   options.adventureDir = dir;
   options.roleId = roles.front();
+  options.compiledRoles = kCompiledRoles;  // the load measured is the build's own
   before = heap_caps_get_free_size(MALLOC_CAP_8BIT);
   minBefore = heap_caps_get_minimum_free_size(MALLOC_CAP_8BIT);
   t0 = millis();
@@ -362,6 +375,7 @@ void startGame() {
   // (Game::Options::library, Storage::listDirectories).
   tandem::Game::Options options;
   options.library = true;
+  options.compiledRoles = kCompiledRoles;
   app.game = std::make_unique<tandem::Game>(*app.content, *app.saves, options);
   app.mode = Mode::Playing;
   app.lastTickMs = millis();

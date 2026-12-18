@@ -13,7 +13,7 @@ Building never touches a device. Uploading, monitoring or anything else that ope
 ## Layout
 
 ```text
-platformio.ini        pinned platform, packages, libraries; two environments
+platformio.ini        pinned platform, packages, libraries; four environments
 src/main.cpp          setup, loop, error and notice screens, SD mount, radio NSS
 src/keyboard.*        polls the keyboard controller, delivers KeyEvents
 src/tca8418.*         keyboard controller: decode, drain, recover (pure C++, host-tested)
@@ -100,6 +100,10 @@ An incremental build over objects from another commit can differ. The commit tim
 |---|---|
 | `cardputer` (default) | the firmware |
 | `cardputer-diag` | hardware validation, after a key press: SD self-test, a measured library scan and content load (time, heap, stack), frame-push timing, a screen showing every key event and the keyboard reader's recoveries; typing `reset` and Enter restarts in software (no game) |
+| `cardputer-d2` | **candidate, opt-in:** the game, reading each role from its compiled package (`<stem>.tpk`) instead of parsing its TOML (`-D TANDEM_COMPILED_ROLES=1`, `Game::Options::compiledRoles`). Version `X.Y.Z-d2+g<commit>`. The same saves as `cardputer`. Not hardware-validated [HW] |
+| `cardputer-d2-diag` | the diagnostics build of `cardputer-d2`: measures the library scan and a role's load from its package |
+
+`cardputer` and `cardputer-diag` read TOML, as before; they contain the package reader too, unused (the engine compiles every source file), and the d2 environments differ from them only by the one define. Building all four: `pio run -e cardputer -e cardputer-diag -e cardputer-d2 -e cardputer-d2-diag`.
 
 Outputs, in `firmware/cardputer/.pio/build/<environment>/` (git-ignored; never commit them):
 
@@ -162,6 +166,8 @@ python3 -I firmware/cardputer/scripts/test_status_summary.py
 ## SD card
 
 FAT32 (FAT12/16 also work; exFAT does not). Copy each adventure's directory to `/tandem/adventures/<directory>/`.
+
+- **For `cardputer-d2`:** copy what `tandem-headless compile --content content --adventure <dir> --out <staged>` staged in `<staged>/<dir>` instead (`adventure.toml` and one `.tpk` per role), and compile again after every content edit. A card may hold both the TOML and the packages, so it plays under either build; each build reads only its own. See [content-format.md, Compiled role packages](../../docs/content-format.md#compiled-role-packages).
 
 - **The library:** the game opens on the engine's library screen (`Game::Options::library`). It lists every directory in `/tandem/adventures` by title, in directory-name order: up to 16, hidden names (`.…`) skipped. A directory whose `adventure.toml` doesn't load is listed as unplayable. Two directories with the same `id` are both refused, because they would share saves. A card with one adventure shows a one-entry library.
 - **Saves:** each adventure keeps its saves under its own `id`, in `/tandem/saves/<id>/slot0/<role>.sav` and `slot1/`; the firmware creates those folders. Choosing another adventure and coming back resumes where each one was.
