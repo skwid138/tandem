@@ -57,6 +57,9 @@ constexpr std::size_t kChunkHead = 68;
 constexpr std::size_t kDetailRecord = 12;
 constexpr std::size_t kActionRecord = 64;
 constexpr std::uint32_t kMaxIndexed = 65535;
+// Scenes, items and flags a package may name: each is named by at least one
+// TOML value, and the compiler accepts at most kMaxCompiledRoleValues.
+constexpr std::uint32_t kMaxNames = static_cast<std::uint32_t>(kMaxCompiledRoleValues);
 
 std::uint16_t rd16(const std::uint8_t* p) { return static_cast<std::uint16_t>(p[0] | (p[1] << 8)); }
 std::uint32_t rd32(const std::uint8_t* p) {
@@ -117,9 +120,21 @@ bool answerForm(std::string_view s) {
 }
 
 // No two equal names: saves and resume find scenes, items and flags by name.
-bool unique(std::vector<std::string_view>& names) {
-  std::sort(names.begin(), names.end());
-  return std::adjacent_find(names.begin(), names.end()) == names.end();
+// Sorts positions rather than views: 2 bytes a name of transient memory,
+// at most 6 KB at kMaxNames, beside the package being checked.
+template <typename Name>
+bool unique(std::uint32_t count, Name name, std::vector<std::uint16_t>& order) {
+  order.clear();
+  for (std::uint32_t i = 0; i < count; ++i) {
+    order.push_back(static_cast<std::uint16_t>(i));
+  }
+  std::sort(order.begin(), order.end(), [&](std::uint16_t a, std::uint16_t b) { return name(a) < name(b); });
+  for (std::size_t i = 1; i < order.size(); ++i) {
+    if (name(order[i - 1]) == name(order[i])) {
+      return false;
+    }
+  }
+  return true;
 }
 
 }  // namespace
@@ -204,8 +219,8 @@ bool Global::check(Problem& why) {
   counts_.flags = rd32(bytes_ + 8);
   counts_.start = rd32(bytes_ + 12);
   counts_.stringBytes = rd32(bytes_ + 16);
-  if (counts_.scenes != header_.sceneCount || counts_.start >= counts_.scenes || counts_.items > kMaxIndexed ||
-      counts_.flags > kMaxIndexed) {
+  if (counts_.scenes != header_.sceneCount || counts_.start >= counts_.scenes || counts_.scenes > kMaxNames ||
+      counts_.items > kMaxNames || counts_.flags > kMaxNames) {
     return false;
   }
   // Counts are at most 65535 each, so these sums can't overflow 64 bits.
@@ -229,19 +244,41 @@ bool Global::check(Problem& why) {
       !isIdentifier(ref(28)) || ref(28).size() > kMaxSaveIdChars) {
     return false;
   }
-  const std::uint64_t chunksStart = static_cast<std::uint64_t>(header_.globalOffset) + header_.globalBytes;
-  std::uint32_t largest = 0;
-  for (std::uint32_t i = 0; i < counts_.scenes; ++i) {
-    const std::size_t at = index_ + kSceneEntry * i;
+  // Ids share the pool's bytes, so their lengths aren't bounded by the
+  // package's size; every id is written out at least once in the role's
+  // TOML, so a compiled role's ids add up to less than that file.
+  std::uint64_t idBytes = 0;
+  auto idOk = [&](std::size_t at) {
     if (!refOk(at) || !isIdentifier(ref(at))) {
       return false;
     }
+    idBytes += ref(at).size();
+    if (idBytes > kMaxCompiledRoleFileBytes) {
+      why = Problem::TooLarge;
+      return false;
+    }
+    return true;
+  };
+  // The chunks follow the global section in index order, each where the one
+  // before ends, and the last ends the file: chunks can't overlap, so the
+  // CRCs below read each byte once.
+  std::uint64_t next = static_cast<std::uint64_t>(header_.globalOffset) + header_.globalBytes;
+  std::uint32_t largest = 0;
+  for (std::uint32_t i = 0; i < counts_.scenes; ++i) {
+    const std::size_t at = index_ + kSceneEntry * i;
+    if (!idOk(at)) {
+      return false;
+    }
     const ChunkEntry c = chunk(i);
-    if (c.offset < chunksStart || !within(c.offset, c.bytes, header_.fileBytes) || c.bytes > header_.maxChunk ||
+    if (c.offset != next || !within(c.offset, c.bytes, header_.fileBytes) || c.bytes > header_.maxChunk ||
         c.bytes < kChunkHead) {
       return false;
     }
+    next += c.bytes;
     largest = c.bytes > largest ? c.bytes : largest;
+  }
+  if (next != header_.fileBytes) {
+    return false;
   }
   // The header's largest chunk must be the largest chunk indexed, as the
   // compiler writes it: a reader that sizes a buffer by it (a future
@@ -257,38 +294,21 @@ bool Global::check(Problem& why) {
       why = Problem::TooLarge;
       return false;
     }
-    if (!refOk(at) || !refOk(at + 8) || !refOk(at + 16) || !isIdentifier(ref(at)) ||
-        !oneLine(ref(at + 8), kMaxItemNameChars) || !normalized(ref(at + 8), false) ||
-        !normalized(ref(at + 16), true)) {
+    if (!idOk(at) || !refOk(at + 8) || !refOk(at + 16) || !oneLine(ref(at + 8), kMaxItemNameChars) ||
+        !normalized(ref(at + 8), false) || !normalized(ref(at + 16), true)) {
       return false;
     }
   }
   for (std::uint32_t i = 0; i < counts_.flags; ++i) {
-    const std::size_t at = flags_ + kFlagEntry * i;
-    if (!refOk(at) || !isIdentifier(ref(at))) {
+    if (!idOk(flags_ + kFlagEntry * i)) {
       return false;
     }
   }
-  std::vector<std::string_view> names;
-  names.reserve(std::max({counts_.scenes, counts_.items, counts_.flags}));
-  for (std::uint32_t i = 0; i < counts_.scenes; ++i) {
-    names.push_back(sceneId(i));
-  }
-  if (!unique(names)) {
-    return false;
-  }
-  names.clear();
-  for (std::uint32_t i = 0; i < counts_.items; ++i) {
-    names.push_back(itemId(i));
-  }
-  if (!unique(names)) {
-    return false;
-  }
-  names.clear();
-  for (std::uint32_t i = 0; i < counts_.flags; ++i) {
-    names.push_back(flagName(i));
-  }
-  if (!unique(names)) {
+  std::vector<std::uint16_t> order;
+  order.reserve(std::max({counts_.scenes, counts_.items, counts_.flags}));
+  if (!unique(counts_.scenes, [&](std::uint32_t i) { return sceneId(i); }, order) ||
+      !unique(counts_.items, [&](std::uint32_t i) { return itemId(i); }, order) ||
+      !unique(counts_.flags, [&](std::uint32_t i) { return flagName(i); }, order)) {
     return false;
   }
   why = Problem::None;
@@ -300,6 +320,14 @@ bool Global::adopt(const Header& header, const std::uint8_t* bytes, std::size_t 
   bytes_ = bytes;
   size_ = n;
   return check(why);
+}
+
+void Global::clear() {
+  header_ = Header();
+  counts_ = Counts();
+  bytes_ = nullptr;
+  size_ = 0;
+  index_ = items_ = flags_ = pool_ = 0;
 }
 
 std::string_view Global::adventureId() const { return ref(20); }
@@ -625,7 +653,7 @@ bool WholeImage::adopt(std::string bytes, const Limits& limits, Problem& why) {
   // A refused package keeps no memory.
   bytes_.clear();
   bytes_.shrink_to_fit();
-  global_ = Global();
+  global_.clear();
   return false;
 }
 
@@ -655,6 +683,39 @@ bool WholeImage::check(const Limits& limits, Problem& why) {
     if (!SceneView::check(data() + c.offset, c.bytes, s, global_, why)) {
       return false;
     }
+  }
+  // The longest save record play can make, from below: the compiler's
+  // bound (package_writer.cpp, worstCaseSaveRecordBytes) counts every flag
+  // an action sets and every item one gives, by name, in the longest scene
+  // id. Saving copies those names before it checks the record's size
+  // (rules.cpp toPortable, save.cpp encodeSaveRecord), and names that share
+  // the pool's bytes could otherwise add up to megabytes.
+  const Counts& counts = global_.counts();
+  std::vector<std::uint8_t> named(static_cast<std::size_t>(counts.flags) + counts.items, 0);
+  std::uint64_t record = 0;
+  std::size_t longestScene = 0;
+  for (std::uint32_t s = 0; s < counts.scenes; ++s) {
+    longestScene = std::max(longestScene, global_.sceneId(s).size());
+    SceneView v;
+    scene(s, v);
+    for (std::uint32_t a = 0; a < v.actionCount(); ++a) {
+      for (const SceneView::List list : {SceneView::List::Set, SceneView::List::Give}) {
+        const std::uint8_t* indices = v.actionIndices(a, list);
+        for (std::uint32_t k = 0; k < v.actionCount(a, list); ++k) {
+          const std::uint16_t i = SceneView::index(indices, k);
+          const bool flag = list == SceneView::List::Set;
+          std::uint8_t& seen = named[flag ? i : counts.flags + i];
+          if (seen == 0) {
+            seen = 1;
+            record += (flag ? global_.flagName(i) : global_.itemId(i)).size() + 1;  // and a separator
+          }
+        }
+      }
+    }
+  }
+  if (record + longestScene > kMaxSaveRecordBytes) {
+    why = Problem::TooLarge;
+    return false;
   }
   why = Problem::None;
   return true;

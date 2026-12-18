@@ -8,7 +8,9 @@
 // The engine reads a package whole into one block and keeps it for the
 // role's life (WholeImage, played through ImageSource in role_source.hpp):
 // no TOML parse on the device, so a role costs about its package's size in
-// RAM instead of the parse's peak.
+// RAM instead of the parse's peak: the package, kept, and while it is
+// checked at most 2 bytes a name to find duplicate names and 1 byte a flag
+// and item to bound a save (6 KB each at most, one after the other).
 //
 // A CRC detects damage, not malice: the structural checks are what make a
 // damaged or hostile package harmless. Every offset and length is checked in
@@ -91,8 +93,14 @@ struct ChunkEntry {
 // names. A view into bytes the caller keeps (a WholeImage's).
 class Global {
  public:
+  Global() = default;
+  // A copy would point into the original's bytes.
+  Global(const Global&) = delete;
+  Global& operator=(const Global&) = delete;
   // Checks a global section; `bytes` must outlive this.
   bool adopt(const Header& header, const std::uint8_t* bytes, std::size_t n, Problem& why);
+  // Points at nothing again.
+  void clear();
 
   const Header& header() const { return header_; }
   const Counts& counts() const { return counts_; }
@@ -173,6 +181,10 @@ class SceneView {
 // checked once, every chunk included, before any of it is used.
 class WholeImage {
  public:
+  WholeImage() = default;
+  // Its views point into its own buffer: neither copied nor moved.
+  WholeImage(const WholeImage&) = delete;
+  WholeImage& operator=(const WholeImage&) = delete;
   bool load(Storage& storage, const std::string& path, const Limits& limits, Problem& why);
   // The same for bytes already in memory (the compiler's self-check).
   bool adopt(std::string bytes, const Limits& limits, Problem& why);

@@ -320,6 +320,125 @@ TEST_CASE("packages: the worst-case save record is the encoder's bytes for every
   CHECK_FALSE(worst.flags.empty());
 }
 
+namespace {
+
+// A one-scene role naming `flags`, its one action setting `set`, as the
+// writer lays it out (the compiler would refuse some of these; the reader
+// is what's tested).
+std::string packageWithFlags(const std::vector<std::string>& flags, const std::vector<std::uint16_t>& set) {
+  detail::Adventure adventure;
+  adventure.id = "mini";
+  detail::RoleInfo info;
+  info.id = "solo";
+  info.start = "hall";
+  detail::RoleContent role;
+  detail::Scene scene;
+  scene.id = "hall";
+  scene.title = "Hall";
+  scene.text = "A hall.";
+  detail::Action pull;
+  pull.label = "Pull the lever";
+  pull.set = set;
+  scene.actions.push_back(pull);
+  role.scenes.push_back(scene);
+  role.flags = flags;
+  return host::writePackage(adventure, info, role);
+}
+
+// Flag `i`'s entry in the global section: its name's pool offset, then length.
+std::size_t flagEntry(const std::string& b, std::size_t i) {
+  const std::size_t g = le32(b, 20);
+  return g + 36 + 20 * le32(b, g) + 24 * le32(b, g + 4) + 8 * i;
+}
+
+// Points flag `i` at the suffix of flag 0's name that starts `skip` bytes in.
+void suffixOfFirst(std::string& b, std::size_t i, std::uint32_t skip) {
+  put32(b, flagEntry(b, i), le32(b, flagEntry(b, 0)) + skip);
+  put32(b, flagEntry(b, i) + 4, le32(b, flagEntry(b, 0) + 4) - skip);
+}
+
+}  // namespace
+
+TEST_CASE("packages: ids that share bytes can't add up to more than a compiled role's TOML") {
+  // Ids are written out in the TOML, so a role's ids are fewer bytes than
+  // its file. In a package three suffixes of one run share it: 16 KB of
+  // pool, 48 KB of names, each distinct.
+  const std::string run(16384, 'a');
+  std::string b = packageWithFlags({run, "b", "c"}, {});
+  REQUIRE(adoptProblem(b) == Problem::None);
+  suffixOfFirst(b, 1, 1);
+  suffixOfFirst(b, 2, 3);
+  recrc(b);
+  // 16,384 + 16,383 + 16,381 + "hall": exactly the 49,152-byte limit.
+  CHECK(adoptProblem(b) == Problem::None);
+  suffixOfFirst(b, 2, 2);
+  recrc(b);
+  CHECK(adoptProblem(b) == Problem::TooLarge);  // one byte over
+}
+
+TEST_CASE("packages: the names a save copies are bounded, even when they share bytes") {
+  // Saving copies the name of every flag set and every item held before it
+  // checks the record's size; the reader bounds what play could set or give.
+  // One flag set: its name and a separator, with the longest scene id.
+  CHECK(adoptProblem(packageWithFlags({std::string(4091, 'a')}, {0})) == Problem::None);  // 4,096 B
+  CHECK(adoptProblem(packageWithFlags({std::string(4092, 'a')}, {0})) == Problem::TooLarge);
+  // Four names set by one action, sharing one 2 KB run: 8 KB to copy.
+  std::string b = packageWithFlags({std::string(2000, 'a'), "b", "c", "d"}, {0, 1, 2, 3});
+  REQUIRE(adoptProblem(b) == Problem::None);
+  for (std::uint32_t i = 1; i < 4; ++i) {
+    suffixOfFirst(b, i, i);
+  }
+  recrc(b);
+  CHECK(adoptProblem(b) == Problem::TooLarge);
+  // The same names, set by nothing: no save holds them.
+  std::string unset = packageWithFlags({std::string(2000, 'a'), "b", "c", "d"}, {});
+  for (std::uint32_t i = 1; i < 4; ++i) {
+    suffixOfFirst(unset, i, i);
+  }
+  recrc(unset);
+  CHECK(adoptProblem(unset) == Problem::None);
+}
+
+TEST_CASE("packages: two flags can't share a name") {
+  std::string b = packageWithFlags({"bell", "door"}, {});
+  REQUIRE(adoptProblem(b) == Problem::None);
+  put32(b, flagEntry(b, 1), le32(b, flagEntry(b, 0)));
+  put32(b, flagEntry(b, 1) + 4, le32(b, flagEntry(b, 0) + 4));
+  recrc(b);
+  CHECK(adoptProblem(b) == Problem::BadGlobal);
+}
+
+TEST_CASE("packages: a table names at most as many entries as a compiled role has values") {
+  // Every scene, item and flag is named by a TOML value at least once.
+  std::vector<std::string> flags;
+  for (std::size_t i = 0; i <= detail::kMaxCompiledRoleValues; ++i) {
+    flags.push_back("f" + std::to_string(i));
+  }
+  detail::pkg::Limits roomy;
+  roomy.maxFileBytes = 1u << 20;
+  const std::string over = packageWithFlags(flags, {});
+  flags.pop_back();
+  CHECK(adoptProblem(packageWithFlags(flags, {}), roomy) == Problem::None);
+  CHECK(adoptProblem(over, roomy) == Problem::BadGlobal);
+}
+
+TEST_CASE("packages: each scene starts where the one before ends, and the last ends the file") {
+  MemoryStorage content = miniContent();
+  const std::string good = compiledFrom(content.files, "mini/solo.tpk");
+  REQUIRE_FALSE(good.empty());
+  // Scene 1 indexed at scene 0's bytes: chunks that overlap would let a
+  // small package make the CRCs read it many times over.
+  std::string b = good;
+  put32(b, le32(good, 20) + 36 + 20 + 8, static_cast<std::uint32_t>(chunkAt(good, 0)));
+  recrc(b);
+  CHECK(adoptProblem(b) == Problem::BadGlobal);
+  // Four bytes after the last scene, counted in the header's file size.
+  b = good + std::string(4, '\0');
+  put32(b, 16, static_cast<std::uint32_t>(b.size()));
+  recrc(b);
+  CHECK(adoptProblem(b) == Problem::BadGlobal);
+}
+
 TEST_CASE("packages: shared string refs can't make a small package show megabytes of text") {
   // The writer deduplicates: 1,000 details with one 20 KB text make a small
   // package that would lay out 20 MB of lines.
