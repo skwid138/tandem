@@ -256,8 +256,9 @@ The compiled-content firmware build (`env:cardputer-d2`, see [firmware/cardputer
 
 ```sh
 # Stage an adventure for the card: <out>/<dir>/adventure.toml and one .tpk per role.
-build/platform/headless/tandem-headless compile --content content --adventure example --out staged
-# Copy staged/example to /tandem/adventures/example on the card.
+# out/ is git-ignored: a package holds the role's whole text.
+build/platform/headless/tandem-headless compile --content content --adventure example --out out/staged
+# Copy out/staged/example to /tandem/adventures/example on the card.
 ```
 
 The compiler uses the engine's own loader, so it applies the TOML path's rules to the content, with the same messages, under the larger file limits below. It refuses a role, and writes nothing for the adventure, when:
@@ -269,7 +270,9 @@ The compiler uses the engine's own loader, so it applies the TOML path's rules t
 
 The role TOML it reads may be up to twice the TOML path's limits (48 KB, 3,072 keys, tables and values), because the device never parses it. Such a role plays only in the compiled build. The validator still applies the TOML limits, so it fails validation even though it compiles [?: whether to add a compiled mode to the validator is an owner decision], and plain `walkthrough` fails it too; `walkthrough --compiled` checks it (below).
 
-**Saves are the same.** A save names scenes, flags and items by their ids, never by a position in a file, so the TOML build and the compiled build write the same bytes and resume each other's saves. A card can go back and forth between the two builds without losing progress. The tests check this along every reference walkthrough.
+**Saves are the same.** A save names scenes, flags and items by their ids, never by a position in a file, so the TOML build and the compiled build write the same bytes and resume each other's saves, as long as the packages were compiled from the same TOML. The tests check this along every reference walkthrough.
+
+**A package doesn't know its TOML changed.** The device checks only that a package is for this adventure, role and start scene. A package compiled before an edit plays the content as it was, and a save from newer content is resumed under [ADR-0004's rule for content that changed](adr/0004-save-slots.md): items it doesn't know are dropped, and a scene it doesn't know goes back to the start. Its next save keeps only what it knows, so going back to the TOML build afterwards doesn't bring them back. So, for the compiled build: stage only what `compile` writes (`adventure.toml` and the packages, no role TOML), compile again after every edit, and don't switch one card between the builds while its TOML and packages differ. `walkthrough --compiled --packages` tells you whether a staged folder is still what the TOML compiles to (below).
 
 **The same content gives the same bytes.** A package is a pure function of the content: reformatting the TOML (comments, spacing, quoting, table style) doesn't change it, and nothing in it depends on time, paths or the machine. `compile` reports each role's sizes and the SHA-256 of its TOML and its package, for provenance.
 
@@ -278,7 +281,7 @@ The role TOML it reads may be up to twice the TOML path's limits (48 KB, 3,072 k
 | Message (after `<dir>/<stem>.tpk:`) | Meaning |
 |---|---|
 | the package is missing | No package beside `adventure.toml` for this role: compile and copy it. |
-| the package can't be read | The card couldn't be read. |
+| the package can't be read | The card couldn't be read. On the desktop with `--compiled`: the TOML beside it doesn't compile, and the compiler's message is in the log. |
 | the package is cut short | Copied only in part. |
 | not a Tandem package | Some other file has the name. |
 | the package needs a newer engine | Compiled by a newer compiler, or for a newer content format. |

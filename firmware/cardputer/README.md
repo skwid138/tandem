@@ -103,7 +103,7 @@ An incremental build over objects from another commit can differ. The commit tim
 | `cardputer-d2` | **candidate, opt-in:** the game, reading each role from its compiled package (`<stem>.tpk`) instead of parsing its TOML (`-D TANDEM_COMPILED_ROLES=1`, `Game::Options::compiledRoles`). Version `X.Y.Z-d2+g<commit>`. The same saves as `cardputer`. Not hardware-validated [HW] |
 | `cardputer-d2-diag` | the diagnostics build of `cardputer-d2`: measures the library scan and a role's load from its package |
 
-`cardputer` and `cardputer-diag` read TOML, as before; they contain the package reader too, unused (the engine compiles every source file), and the d2 environments differ from them only by the one define. Building all four: `pio run -e cardputer -e cardputer-diag -e cardputer-d2 -e cardputer-d2-diag`.
+`cardputer` and `cardputer-diag` read TOML, as before; they contain the package reader too, unused (the engine compiles every source file), and the d2 environments differ from them only by the one define and the `-d2` version suffix. Building all four: `pio run -e cardputer -e cardputer-diag -e cardputer-d2 -e cardputer-d2-diag`.
 
 Outputs, in `firmware/cardputer/.pio/build/<environment>/` (git-ignored; never commit them):
 
@@ -167,7 +167,7 @@ python3 -I firmware/cardputer/scripts/test_status_summary.py
 
 FAT32 (FAT12/16 also work; exFAT does not). Copy each adventure's directory to `/tandem/adventures/<directory>/`.
 
-- **For `cardputer-d2`:** copy what `tandem-headless compile --content content --adventure <dir> --out <staged>` staged in `<staged>/<dir>` instead (`adventure.toml` and one `.tpk` per role), and compile again after every content edit. A card may hold both the TOML and the packages, so it plays under either build; each build reads only its own. See [content-format.md, Compiled role packages](../../docs/content-format.md#compiled-role-packages).
+- **For `cardputer-d2`:** copy what `tandem-headless compile --content content --adventure <dir> --out <staged>` staged in `<staged>/<dir>` instead (`adventure.toml` and one `.tpk` per role), and compile again after every content edit. Each build reads only its own files, and both write the same saves, but only while the packages are compiled from the TOML beside them: the device doesn't notice a package compiled before an edit, and progress the older content doesn't know is dropped from the next save (ADR-0004's rule for content that changed). Stage only the compile's output, and check a staged folder with `walkthrough --compiled --packages` before copying it. See [content-format.md, Compiled role packages](../../docs/content-format.md#compiled-role-packages).
 
 - **The library:** the game opens on the engine's library screen (`Game::Options::library`). It lists every directory in `/tandem/adventures` by title, in directory-name order: up to 16, hidden names (`.…`) skipped. A directory whose `adventure.toml` doesn't load is listed as unplayable. Two directories with the same `id` are both refused, because they would share saves. A card with one adventure shows a one-entry library.
 - **Saves:** each adventure keeps its saves under its own `id`, in `/tandem/saves/<id>/slot0/<role>.sav` and `slot1/`; the firmware creates those folders. Choosing another adventure and coming back resumes where each one was.
