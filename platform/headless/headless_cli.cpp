@@ -631,13 +631,21 @@ int runCompileCommand(const Options& o, std::ostream& out, std::ostream& err) {
   if (!fs::create_directories(target, ec) || ec) {
     return fail(report, kExitIo, "cannot create " + target.string(), out, err);
   }
+  // All or nothing, as the compile is: a folder with only some of the
+  // packages would stage some roles and leave the others' old packages.
+  // The folder is new (checked above), so removing it removes only this.
+  auto abandon = [&](const fs::path& file) {
+    std::error_code ignored;
+    fs::remove_all(target, ignored);
+    return fail(report, kExitIo, "cannot write " + file.string() + "; nothing was staged", out, err);
+  };
   if (!writeFile(target / "adventure.toml", adventureToml)) {
-    return fail(report, kExitIo, "cannot write " + (target / "adventure.toml").string(), out, err);
+    return abandon(target / "adventure.toml");
   }
   Json list = Json::array();
   for (const host::CompiledRole& r : roles) {
     if (!writeFile(target / r.packageFile, r.package)) {
-      return fail(report, kExitIo, "cannot write " + (target / r.packageFile).string(), out, err);
+      return abandon(target / r.packageFile);
     }
     Json entry = Json::object();
     entry.set("role", Json::string(r.id));

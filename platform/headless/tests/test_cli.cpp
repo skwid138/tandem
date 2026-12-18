@@ -439,6 +439,26 @@ TEST_CASE("compile writes nothing when a role doesn't compile, and says which") 
   CHECK_FALSE(fs::exists(out.path / "adv"));
 }
 
+TEST_CASE("compile removes the folder it made when a package can't be written") {
+  // A 252-byte role file name is a file name on the host; its package's
+  // 256 bytes are one byte past what the file system takes.
+  TempDir dir;
+  writeFixture(dir, true);
+  const std::string longName(252, 'r');
+  dir.write("adv/adventure.toml",
+            "format = 1\nid = \"adv\"\ntitle = \"Fixture\"\n"
+            "[[roles]]\nid = \"first\"\nname = \"First\"\ndescription = \"One.\"\nstart = \"a\"\nfile = \"first.toml\"\n"
+            "[[roles]]\nid = \"second\"\nname = \"Second\"\ndescription = \"Two.\"\nstart = \"a\"\nfile = \"" +
+                longName + "\"\n");
+  dir.write("adv/" + longName, readAll(dir.path / "adv" / "second.toml"));
+  TempDir out;
+  const Run r = run({"compile", "--content", dir.path.string(), "--adventure", "adv", "--out", out.path.string()});
+  CHECK(r.code == 5);  // kExitIo
+  CHECK(contains(r.err, longName + ".tpk; nothing was staged"));
+  CHECK_FALSE(fs::exists(out.path / "adv"));
+  CHECK(fs::exists(out.path));  // the --out folder itself stays
+}
+
 TEST_CASE("walkthrough --compiled compares each role's package with its TOML") {
   TempDir dir;
   writeFixture(dir, true);
