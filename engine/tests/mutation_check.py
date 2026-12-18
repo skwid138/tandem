@@ -1024,7 +1024,7 @@ MUTANTS = [
      "    if (it != cache_.end()) {\n      cache_.erase(it);\n    }\n    return Made::NoSource;",
      "a TOML that doesn't compile falls back to an older package"),
     ("D23", "platform/host/compiling_storage.cpp",
-     "  if (it != cache_.end() && it->second.sources == sources) {",
+     "  if (it != cache_.end() && it->second.sources == key) {",
      "  if (it != cache_.end()) {",
      "an edited TOML plays its stale package"),
     ("D24", "platform/host/source_comparison.cpp",
