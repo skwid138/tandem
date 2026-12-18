@@ -584,6 +584,11 @@ TEST_CASE("a card that never takes a save can't trap the player: leave anyway, i
 }
 
 TEST_CASE("progress too large to save is blamed on the adventure, not the card") {
+  if (readsPackages()) {
+    // The compiler refuses a role whose worst-case save can't fit
+    // (test_packages.cpp), so compiled content can't reach this state.
+    return;
+  }
   std::string flags;
   for (int i = 0; i < 150; ++i) {
     flags += std::string(flags.empty() ? "" : ", ") + "\"flag_with_a_rather_long_name_" + std::to_string(100 + i) + "\"";

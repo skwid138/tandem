@@ -75,12 +75,12 @@ TEST_CASE("corrupt content, then corrected: the saved progress resumes and the s
 
   Game g(content, saves, kMini);  // switched on with the broken file
   REQUIRE(onError(g));
-  CHECK(g.snapshot().error.find("mini/solo.toml, line 1:") == 0);
+  CHECK(g.snapshot().error.find(roleError("mini/solo.toml, line 1:")) == 0);
   for (int i = 0; i < 3; ++i) {
     press(g, Key::Enter);
   }
   CHECK(onError(g));
-  CHECK(g.snapshot().error.find("mini/solo.toml, line 1:") == 0);
+  CHECK(g.snapshot().error.find(roleError("mini/solo.toml, line 1:")) == 0);
   CHECK(saves.files == saved);
   CHECK(saves.writes == writes);
 
@@ -106,8 +106,8 @@ TEST_CASE("a failed retry stays on the error screen with the problem as it is no
   content.files["mini/solo.toml"] = "[scenes]\n";
   press(g, Key::Enter);
   CHECK(onError(g));
-  CHECK(g.snapshot().error.find("mini/solo.toml") == 0);
-  CHECK(shows(g, "mini/solo.toml"));
+  CHECK(g.snapshot().error.find(roleFile("mini/solo.toml")) == 0);
+  CHECK(shows(g, roleFile("mini/solo.toml")));
   CHECK_FALSE(shows(g, "unsupported format"));
   CHECK(shows(g, "Still failing after 1 retry."));
   CHECK(g.screenText().find("Fix it, then Enter: try again") != std::string::npos);
@@ -726,7 +726,7 @@ TEST_CASE("the menu on an unreadable-saves error offers no other role, and a con
   content.files["example/archivist.toml"] = "x = [";
   press(g, Key::Enter);
   REQUIRE(onError(g));
-  CHECK(g.snapshot().error.find("example/archivist.toml") == 0);
+  CHECK(g.snapshot().error.find(roleFile("example/archivist.toml")) == 0);
   press(g, Key::Escape);
   CHECK(onError(g));
   CHECK(g.screenText().find("Esc: menu") == std::string::npos);
@@ -943,7 +943,7 @@ TEST_CASE("the save that can still be read is offered only on a saves error, not
   content.files["mini/solo.toml"] = "[";
   press(g, Key::Enter);  // a retry: now the role file is broken
   REQUIRE(onError(g));
-  REQUIRE(g.snapshot().error.find("mini/solo.toml") == 0);
+  REQUIRE(g.snapshot().error.find(roleFile("mini/solo.toml")) == 0);
   press(g, Key::Escape);
   CHECK(menuNumber(g, "Use the save that can still be read") == 0);
   CHECK(menuNumber(g, "Choose another adventure") > 0);

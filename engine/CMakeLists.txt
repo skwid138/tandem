@@ -88,7 +88,7 @@ if(TANDEM_BUILD_TESTS)
   target_include_directories(tandem_engine_tests PRIVATE src)
   # HostStorage reads the reference adventure in content/example from disk;
   # tandem_host links the engine itself.
-  target_link_libraries(tandem_engine_tests PRIVATE tandem_host doctest)
+  target_link_libraries(tandem_engine_tests PRIVATE tandem_host tandem_package_tools doctest)
   target_compile_definitions(tandem_engine_tests PRIVATE
     TANDEM_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../content"
     TANDEM_ENGINE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
@@ -98,12 +98,15 @@ if(TANDEM_BUILD_TESTS)
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
   )
   add_test(NAME tandem_engine_tests COMMAND tandem_engine_tests)
+  # The same suite with every role read from its compiled package.
+  add_test(NAME tandem_engine_tests_packages COMMAND tandem_engine_tests)
+  set_tests_properties(tandem_engine_tests_packages PROPERTIES ENVIRONMENT "TANDEM_ROLE_SOURCE=package")
 
   # Seeded fuzz smoke test over mutated copies of content/example: must not
   # crash. Run the binary by hand with more iterations for a deeper search.
   add_executable(tandem_engine_fuzz tests/fuzz_smoke.cpp)
   target_include_directories(tandem_engine_fuzz PRIVATE src)
-  target_link_libraries(tandem_engine_fuzz PRIVATE tandem_host)
+  target_link_libraries(tandem_engine_fuzz PRIVATE tandem_host tandem_package_tools)
   target_compile_definitions(tandem_engine_fuzz PRIVATE
     TANDEM_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../content"
   )

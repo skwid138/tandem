@@ -39,17 +39,18 @@ struct Flaky {
 };
 Flaky gFlaky;
 
-// A source with `slots` scene slots in front of the TOML model: a slot
-// holds its own copy of a scene while some lease holds it, and frees that
-// copy when the last one goes, as a bounded source frees or refills a slot.
-// So a view used after its lease reads freed memory, which AddressSanitizer
-// reports (a review found that views into the model itself would stay
-// valid and hide it).
+// A source with `slots` scene slots in front of the source Game opened: a
+// slot holds its own copy of a scene while some lease holds it, and frees
+// that copy when the last one goes, as a bounded source frees or refills a
+// slot. So a view used after its lease reads freed memory, which
+// AddressSanitizer reports (a review found that views into the model itself
+// would stay valid and hide it). In front of a compiled package (the suite
+// run with TANDEM_ROLE_SOURCE=package) a slot holds a lease of the package's
+// own scene instead: the same slots, counts and failures, without the copy.
 class FlakySource final : public RoleSource {
  public:
   explicit FlakySource(std::unique_ptr<RoleSource> inner)
-      // Game opens only the TOML model, so the wrapped source is one.
-      : inner_(std::move(inner)), model_(static_cast<const detail::ModelSource&>(*inner_).model()),
+      : inner_(std::move(inner)), model_(dynamic_cast<const detail::ModelSource*>(inner_.get())),
         slots_(gFlaky.slots) {
     gFlaky.live = this;
   }
@@ -80,7 +81,7 @@ class FlakySource final : public RoleSource {
       if (slots_[k].refs > 0 && slots_[k].scene == scene) {
         ++slots_[k].refs;  // resident already: no read
         slot = k;
-        ref = SceneRef(*slots_[k].copy);
+        ref = slots_[k].copy ? SceneRef(*slots_[k].copy) : slots_[k].lease.ref();
         noteHeld();
         return true;
       }
@@ -91,11 +92,18 @@ class FlakySource final : public RoleSource {
     }
     for (std::uint32_t k = 0; k < slots_.size(); ++k) {
       if (slots_[k].refs == 0) {
-        slots_[k].copy = std::make_unique<detail::Scene>(model_.scenes[scene]);
+        if (model_ != nullptr) {
+          slots_[k].copy = std::make_unique<detail::Scene>(model_->model().scenes[scene]);
+          ref = SceneRef(*slots_[k].copy);
+        } else {
+          if (!inner_->acquire(scene, slots_[k].lease, error)) {
+            return false;
+          }
+          ref = slots_[k].lease.ref();
+        }
         slots_[k].scene = scene;
         slots_[k].refs = 1;
         slot = k;
-        ref = SceneRef(*slots_[k].copy);
         noteHeld();
         return true;
       }
@@ -107,6 +115,7 @@ class FlakySource final : public RoleSource {
   void release(std::uint32_t slot) override {
     if (--slots_[slot].refs == 0) {
       slots_[slot].copy.reset();  // freed at once: a stale view reads freed memory
+      slots_[slot].lease.reset();
       slots_[slot].scene = -1;
     }
   }
@@ -116,11 +125,12 @@ class FlakySource final : public RoleSource {
 
   struct Slot {
     std::unique_ptr<detail::Scene> copy;
+    SceneLease lease;  // in front of a compiled package
     std::int32_t scene = -1;
     std::uint16_t refs = 0;
   };
   std::unique_ptr<RoleSource> inner_;
-  const detail::RoleContent& model_;
+  const detail::ModelSource* model_;  // null in front of a compiled package
   std::vector<Slot> slots_;
 };
 
@@ -222,7 +232,7 @@ TEST_CASE("seam: a destination that can't be read changes nothing and saves noth
   gFlaky.unreadable = {"b"};
   REQUIRE(chooseAction(g, "Walk to B"));
   CHECK(onError(g));
-  CHECK(g.snapshot().error == "walk/walker.toml: the scene can't be read");
+  CHECK(g.snapshot().error == roleFile("walk/walker.toml") + ": the scene can't be read");
   CHECK(saves.writes == 0);  // never a save that points at a scene nobody could read
   CHECK(saves.files.empty());
   CHECK(held() == 0);  // the role and its leases went with the error
@@ -305,7 +315,7 @@ TEST_CASE("seam: one slot can't hold a source and its destination: the move is r
   REQUIRE(g.snapshot().sceneId == "a");
   REQUIRE(chooseAction(g, "Walk to B"));
   CHECK(onError(g));
-  CHECK(g.snapshot().error == "walk/walker.toml: no scene slot is free");
+  CHECK(g.snapshot().error == roleFile("walk/walker.toml") + ": no scene slot is free");
   CHECK(saves.writes == 0);
 }
 
@@ -322,7 +332,7 @@ TEST_CASE("seam: resuming into a scene that can't be read shows the error and wr
   gFlaky.unreadable = {"b"};
   Game g(content, saves, kWalk);
   CHECK(onError(g));
-  CHECK(g.snapshot().error == "walk/walker.toml: the scene can't be read");
+  CHECK(g.snapshot().error == roleFile("walk/walker.toml") + ": the scene can't be read");
   CHECK(saves.files == saved);
   CHECK(saves.writes == writes);
   press(g, Key::Enter);

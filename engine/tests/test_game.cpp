@@ -86,7 +86,7 @@ TEST_CASE("a missing adventure, an unknown role and a broken role file are error
 
   Play broken(miniContent(kMiniAdventure, "[scenes]\n"));
   CHECK(broken.screen() == "error");
-  CHECK(broken.snap().error.find("mini/solo.toml") == 0);
+  CHECK(broken.snap().error.find(roleFile("mini/solo.toml")) == 0);
   CHECK(broken.snap().roleId == "solo");  // chosen, though its file failed
   CHECK(broken.snap().sceneId.empty());
 }
@@ -518,7 +518,7 @@ TEST_CASE("a reload that fails shows the error and keeps the progress for the ne
   p.g().reloadContent();
   CHECK(p.screen() == "error");
   CHECK(p.snap().roleId == "solo");
-  CHECK(p.snap().error.find("mini/solo.toml, line 1: not valid TOML") == 0);
+  CHECK(p.snap().error.find(roleError("mini/solo.toml, line 1: not valid TOML")) == 0);
   p.content.files["mini/solo.toml"] = good;
   p.g().reloadContent();
   CHECK(p.screen() == "ending");
