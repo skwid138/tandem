@@ -12,8 +12,9 @@ add_library(tandem_headless_lib STATIC
 target_include_directories(tandem_headless_lib PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 # No toml++ here: the engine compiles its own configuration of it, and the
 # runner asks the engine for role ids (tandem::adventureRoleIds) instead of
-# parsing content itself.
-target_link_libraries(tandem_headless_lib PUBLIC tandem_host)
+# parsing content itself. The package tools (compile, --compiled) use the
+# engine's own loader too.
+target_link_libraries(tandem_headless_lib PUBLIC tandem_host tandem_package_tools)
 target_compile_options(tandem_headless_lib PRIVATE ${TANDEM_PLATFORM_WARNINGS})
 
 add_executable(tandem-headless main.cpp)
