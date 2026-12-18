@@ -35,6 +35,16 @@ bool loadAdventure(Storage& storage, const std::string& dir, Adventure& out, std
 bool loadRole(Storage& storage, const Adventure& adventure, const RoleInfo& role, RoleContent& out,
               std::string& error);
 
+// The same with other file limits, for the host compiler of role packages
+// (platform/host/package_writer.hpp): a device that plays the package never
+// parses the TOML, so the package's own cap binds there instead.
+struct RoleLimits {
+  std::size_t maxBytes = kMaxRoleFileBytes;
+  std::size_t maxValues = kMaxRoleValues;
+};
+bool loadRole(Storage& storage, const Adventure& adventure, const RoleInfo& role, RoleContent& out,
+              std::string& error, const RoleLimits& limits);
+
 // One walkthrough step (spec, "walkthrough.toml"): choose an action, maybe
 // with an answer that must be accepted or, with `wrong`, rejected; or check
 // that a label is hidden.
