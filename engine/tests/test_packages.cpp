@@ -751,6 +751,44 @@ TEST_CASE("packages: a package damaged on the card stops the role with its progr
   CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});
 }
 
+TEST_CASE("packages: a package too large to read, or a failed read, is named; the role resumes once it reads") {
+  if (readsPackages()) {
+    return;
+  }
+  MemoryStorage source = miniContent();
+  const std::string good = compiledFrom(source.files, "mini/solo.tpk");
+  MemoryStorage card;
+  card.files = {{"mini/adventure.toml", kMiniAdventure}, {"mini/solo.tpk", good}};
+  FaultyStorage content(card);
+  bool failing = false;
+  content.readFilter = [&](const std::string& path, const ReadResult& r) {
+    return failing && path == "mini/solo.tpk" ? statusRead(ReadResult::Status::Failed) : r;
+  };
+  MemoryStorage saves;
+  Game g(content, saves, compiled("mini", "solo"));
+  REQUIRE(chooseAction(g, "Take the lamp"));
+  g.tick(1000000);
+  const std::map<std::string, std::string> saved = saves.files;
+  const int writes = saves.writes;
+  // One byte over the device's limit: not read at all.
+  card.files["mini/solo.tpk"] = std::string(detail::kMaxPackageBytes + 1, 'x');
+  g.reloadContent();
+  CHECK(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error == "mini/solo.tpk: the package is larger than this engine allows");
+  CHECK(card.lastMaxBytes == detail::kMaxPackageBytes);
+  card.files["mini/solo.tpk"] = good;
+  failing = true;
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "error");
+  CHECK(g.snapshot().error == "mini/solo.tpk: the package can't be read");
+  CHECK(saves.files == saved);
+  CHECK(saves.writes == writes);
+  failing = false;
+  press(g, Key::Enter);
+  CHECK(g.snapshot().screen == "scene");
+  CHECK(g.snapshot().items == std::vector<std::string>{"lamp"});
+}
+
 TEST_CASE("packages: a card with adventure.toml and packages alone plays, in the library too") {
   if (readsPackages()) {
     return;

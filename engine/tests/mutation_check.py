@@ -1085,6 +1085,14 @@ MUTANTS = [
      "    lastError_ = manifestPath + \": the file can't be read\";",
      "    lastError_ = detail::contentPath(dir, \"solo.toml\") + \": the file can't be read\";",
      "a failed adventure.toml read names the role file"),
+    ("D38", "engine/src/package.cpp",
+     "    case ReadResult::Status::TooLarge:\n      why = Problem::TooLarge;",
+     "    case ReadResult::Status::TooLarge:\n      why = Problem::Unreadable;",
+     "a package over the limit is reported as unreadable"),
+    ("D39", "engine/src/package.cpp",
+     "      why = Problem::Unreadable;",
+     "      why = Problem::Missing;",
+     "a failed package read is reported as missing"),
 
 ]
 
