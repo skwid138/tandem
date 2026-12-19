@@ -6,7 +6,7 @@ import errno
 from pathlib import Path
 from typing import Any
 
-from . import crosscheck, walkthrough
+from . import crosscheck, save_record, walkthrough
 from .findings import Finding, Sink
 from .model import Role
 from .reader import Reader, join
@@ -60,6 +60,8 @@ def validate(root: Path) -> list[Finding]:
             walkthrough.check_walkthrough(walk, roles, sink)
 
     crosscheck.check_roles(roles, sink)
+    if adventure is not None:
+        save_record.check_save_records(adventure.get("id"), roles, sink)
     return humanize(_sorted(sink.findings), roles)
 
 
