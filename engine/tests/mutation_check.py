@@ -1109,6 +1109,18 @@ MUTANTS = [
      "  const std::uint64_t largest = std::numeric_limits<std::uint64_t>::max();",
      "  const std::uint64_t largest = 1;",
      "the save bound counts a short sequence number"),
+    ("D44", "engine/src/package.cpp",
+     "for (const SceneView::List list : {SceneView::List::Set, SceneView::List::Give}) {",
+     "for (const SceneView::List list : {SceneView::List::Set}) {",
+     "the save bound leaves out the items actions give"),
+    ("D45", "engine/src/package.cpp",
+     "          if (seen == 0) {",
+     "          if (true) {",
+     "the save bound counts a name once per action that names it"),
+    ("D46", "engine/src/package.cpp",
+     "    longestScene = std::max(longestScene, global_.sceneId(s).size());",
+     "    longestScene = global_.sceneId(counts.start).size();",
+     "the save bound counts the start scene's id, not the longest"),
 
 ]
 

@@ -433,6 +433,64 @@ TEST_CASE("packages: the reader refuses a role whose largest save can't fit exac
   CHECK(adoptProblem(packageOf(miniModel({std::string(room + 1, 'a')}, {}))) == Problem::None);
 }
 
+TEST_CASE("packages: the reader's save bound counts given items, each name once, and the longest scene") {
+  const auto worst = [](const MiniModel& m) { return host::worstCaseSaveRecordBytes(m.adventure, m.info, m.role); };
+  const auto problem = [](const MiniModel& m) { return adoptProblem(packageOf(m)); };
+  detail::Action push;
+  push.label = "Push the lever";
+
+  SUBCASE("an item an action gives") {
+    const auto given = [](std::size_t length) {
+      MiniModel m = miniModel({}, {});
+      detail::Item item;
+      item.id = std::string(length, 'i');
+      item.name = "Lamp";
+      item.description = "A lamp.";
+      m.role.items.push_back(item);
+      m.role.scenes[0].actions[0].give = {0};
+      return m;
+    };
+    const std::size_t length = detail::kMaxSaveRecordBytes - worst(given(1)) + 1;
+    REQUIRE(worst(given(length)) == detail::kMaxSaveRecordBytes);
+    CHECK(problem(given(length)) == Problem::None);
+    CHECK(problem(given(length + 1)) == Problem::TooLarge);
+  }
+
+  SUBCASE("a flag two actions set is in a record once") {
+    const auto twice = [&push](std::size_t length) {
+      MiniModel m = miniModel({std::string(length, 'a')}, {0});
+      detail::Action again = push;
+      again.set = {0};
+      m.role.scenes[0].actions.push_back(again);
+      return m;
+    };
+    const std::size_t length = detail::kMaxSaveRecordBytes - worst(twice(1)) + 1;
+    REQUIRE(worst(twice(length)) == detail::kMaxSaveRecordBytes);
+    CHECK(problem(twice(length)) == Problem::None);
+    CHECK(problem(twice(length + 1)) == Problem::TooLarge);
+  }
+
+  SUBCASE("the longest scene id, not the start's") {
+    const auto longer = [&push](std::size_t length) {
+      MiniModel m = miniModel({std::string(length, 'a')}, {0});
+      detail::Scene far;
+      far.id = "hall_at_the_far_end_of_the_house";
+      far.title = "Far hall";
+      far.text = "Further on.";
+      detail::Action back = push;
+      back.label = "Go back";
+      back.gotoScene = 0;
+      far.actions.push_back(back);
+      m.role.scenes.push_back(far);
+      return m;
+    };
+    const std::size_t length = detail::kMaxSaveRecordBytes - worst(longer(1)) + 1;
+    REQUIRE(worst(longer(length)) == detail::kMaxSaveRecordBytes);
+    CHECK(problem(longer(length)) == Problem::None);
+    CHECK(problem(longer(length + 1)) == Problem::TooLarge);
+  }
+}
+
 TEST_CASE("packages: two flags can't share a name") {
   std::string b = packageWithFlags({"bell", "door"}, {});
   REQUIRE(adoptProblem(b) == Problem::None);
