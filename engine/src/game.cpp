@@ -103,6 +103,16 @@ constexpr std::string_view kUnsavedExhausted =
 constexpr std::string_view kLeaveWithout = " Leave without it? It will be lost.";
 constexpr std::string_view kConfirmRestart =
     "Start this role over from the beginning? All of its progress will be lost.";
+// From the saves error over a file this version can't read but a newer one
+// may have written (SaveSlots::Problem): the restart replaces it too, and
+// the player should know before agreeing.
+constexpr std::string_view kConfirmRestartKept =
+    " That includes the save file this version of the game can't read, which may hold newer progress.";
+// A restart confirmed without that warning, which then found such a file
+// (a remount made it readable only then, or the card changed): not what the
+// player agreed to, so nothing is written (review B1-2).
+constexpr std::string_view kRestartNotWarned =
+    "Nothing was done: the restart's confirmation didn't say it would replace this file.";
 // Then the file that can't be read, then the end.
 // It may go back: the save that can't be read may be the newer one.
 constexpr std::string_view kConfirmPlayReadable =
@@ -438,6 +448,24 @@ struct Game::Impl {
   }
 
   void showUnreadableSaves() {
+    // What would help: a retry once the card reads again, or a newer
+    // version of the game for a file this one keeps but can't read
+    // (ADR-0004, amendment of 2026-12-13).
+    switch (slots.problem()) {
+      case SaveSlots::Problem::LaterFormat:
+        showSavesError("Save file " + slots.unreadablePath() +
+                       " is from a newer version of the game, which may be needed to play on from it. Your saved "
+                       "progress is left untouched.");
+        return;
+      case SaveSlots::Problem::TooLarge:
+        showSavesError("Save file " + slots.unreadablePath() +
+                       " is too large for this version of the game. It may be from a newer version, which may be "
+                       "needed to play on from it. Your saved progress is left untouched.");
+        return;
+      case SaveSlots::Problem::None:
+      case SaveSlots::Problem::ReadFailed:
+        break;
+    }
     showSavesError("Save file " + slots.unreadablePath() +
                    " can't be read. Your saved progress is left untouched until it can be.");
   }
@@ -593,7 +621,10 @@ struct Game::Impl {
   // player's consent to lose this role's progress on this card, whatever
   // the slots hold, so it writes over them even after a change or a read
   // that failed (SaveSlots::restart, review round 5, P3).
-  bool resetProgress() {
+  // `warnedOfKept`: from the menu's confirmation, whether it warned of a file
+  // a newer version may have written (kConfirmRestartKept); null for a reset
+  // the platform asks for itself (Game::resetProgress).
+  bool resetProgress(const bool* warnedOfKept = nullptr) {
     dirty = true;
     if (chosenRole.empty()) {
       return false;  // no role chosen: nothing to reset
@@ -644,9 +675,23 @@ struct Game::Impl {
     SaveSlots::Restarted restarted;
     if (index >= 0) {
       const RoleInfo& info = adventure.roles[static_cast<std::size_t>(index)];
-      if (!slots.isFor(adventure.id, info.id)) {
+      // A restart the player confirmed reads the slots again after the
+      // remount: what an earlier open or a failed restart left in problem()
+      // may be stale, the card having changed since. A platform's own reset
+      // only aims the slots at this role.
+      if (warnedOfKept != nullptr || !slots.isFor(adventure.id, info.id)) {
         PortableState ignored;
-        slots.open(adventure.id, info.id, ignored);  // only to aim the slots at this role
+        slots.open(adventure.id, info.id, ignored);  // reads only; writes nothing
+      }
+      // The restart acts on what the slots hold now, read after the remount.
+      // A newer version's file the confirmation didn't warn of wasn't part of
+      // the player's consent (ADR-0004, amendment of 2026-12-13; review B1-2).
+      if (warnedOfKept != nullptr && !*warnedOfKept &&
+          (slots.problem() == SaveSlots::Problem::LaterFormat || slots.problem() == SaveSlots::Problem::TooLarge)) {
+        showUnreadableSaves();
+        errorNotice = kRestartNotWarned;
+        rebuild();
+        return false;
       }
       PortableState fresh;
       fresh.scene = info.start;
@@ -830,7 +875,7 @@ struct Game::Impl {
         leave(confirmEntry);  // without the progress that couldn't be saved
       } else if (command == Command::Confirm) {
         confirming = false;
-        resetProgress();  // enters the start scene, or says why it couldn't
+        resetProgress(&restartWarnedOfKept);  // enters the start scene, or says why it couldn't
       } else if (command == Command::Back) {
         confirming = false;
         rebuild();
@@ -876,6 +921,13 @@ struct Game::Impl {
         // Losing progress takes a second, deliberate key press.
         confirming = true;
         confirmEntry = MenuEntry::Restart;
+        confirmText = std::string(kConfirmRestart);
+        restartWarnedOfKept =
+            menuReturn == ScreenId::Error && savesError &&
+            (slots.problem() == SaveSlots::Problem::LaterFormat || slots.problem() == SaveSlots::Problem::TooLarge);
+        if (restartWarnedOfKept) {
+          confirmText += kConfirmRestartKept;
+        }
         rebuild();
         break;
       case MenuEntry::ChooseRole:
@@ -1322,8 +1374,7 @@ struct Game::Impl {
       }
       case ScreenId::Menu:
         if (confirming) {
-          appendText(confirmEntry == MenuEntry::Restart ? kConfirmRestart : std::string_view(confirmText), text,
-                     lines);
+          appendText(confirmText, text, lines);
           break;
         }
         for (int k = 0; k < menuCount; ++k) {
@@ -1630,6 +1681,7 @@ struct Game::Impl {
   bool confirming = false;  // the menu asks to confirm a restart or a leave
   MenuEntry confirmEntry = MenuEntry::Restart;  // what is being confirmed
   std::string confirmText;  // a leave's question, with the reason the save failed
+  bool restartWarnedOfKept = false;  // the Restart confirmation shown warned of a kept file
   // What the player is asked to agree to by "Use the save that can still be read".
   SaveSlots::Consent consent;
   int selected = 0;

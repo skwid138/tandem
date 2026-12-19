@@ -203,6 +203,8 @@ Real content uses about 30 per KB, so a 24 KB role file stays well under its bud
 
 **Adventure ids:** an adventure `id` is an identifier of at most 32 characters (`[a-z][a-z0-9_]{0,31}`), because it names the adventure's save directory. Saves are kept per adventure `id`. So two adventures with the same `id` share saves and overwrite each other's progress. Give every adventure its own `id`; the validator warns about the example's `id` used anywhere else.
 
+**Save record size.** A role's progress is saved as one record of at most 4,096 bytes ([ADR-0004](adr/0004-save-slots.md)): the scene, every flag that is set and every item held, each by its id, plus the adventure and role ids. The validator refuses a role whose largest record could be over that: it counts the longest scene id, every flag some action sets and every item some action gives, all at once, at the largest sequence number a save can carry. That is a bound, not a search: play may never hold all of them together, and flags that are only read or cleared, or items never given, don't count. With ids of about ten characters a role can set a few hundred flags. A save from an earlier version of the content may also hold flags this content no longer mentions; the engine keeps them, the validator can't count them, and they take room in the same record. If a record doesn't fit in play, saving fails and the game says so; the previous save stays as it was.
+
 ### TOML pitfalls
 
 - **Quotes inside text:** in a `"..."` string, write `\"` for a quote, or use single quotes on the outside (`'She said "no".'`), or a `"""` multi-line string. An unescaped quote is the most common syntax error.

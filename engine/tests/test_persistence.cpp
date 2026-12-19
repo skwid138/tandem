@@ -268,6 +268,10 @@ TEST_CASE("another role's, another adventure's or a newer format's record is not
     CHECK(g.snapshot().sceneId == "reading_room");
   }
   SUBCASE("a newer engine's record with a higher sequence") {
+    // Not loaded, and not played past either: the older record beside it
+    // would go back, and its next save would replace the newer progress.
+    // The role waits on the saves error (ADR-0004, amendment of 2026-12-13;
+    // before, it played on from the older record).
     detail::PortableState s;
     s.scene = "drawer";
     std::string newer = detail::encodeSaveRecord(99, "example", "archivist", s);
@@ -276,8 +280,12 @@ TEST_CASE("another role's, another adventure's or a newer format's record is not
     char hex[9];
     std::snprintf(hex, sizeof hex, "%08x", static_cast<unsigned>(detail::crc32(body)));
     card.files[slot(1)] = body + "crc " + hex + "\n";
+    const auto before = card.files;
     Game g(content, card, kOptions);
-    CHECK(g.snapshot().sceneId == "stacks");
+    CHECK(g.snapshot().screen == "error");
+    CHECK(g.snapshot().sceneId.empty());
+    CHECK(g.snapshot().error.find("is from a newer version of the game") != std::string::npos);
+    CHECK(card.files == before);
   }
 }
 

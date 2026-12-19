@@ -5,6 +5,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <vector>
 
 #include "save.hpp"
 #include "support.hpp"
@@ -403,7 +404,8 @@ TEST_CASE("an invalid slot is ignored; with no valid slot the role starts fresh"
       {"newer slot corrupt", good, true, corrupt, true, SaveSlots::Found::Record, 1},
       {"newer slot empty", good, true, "", true, SaveSlots::Found::Record, 1},
       {"newer slot truncated", good, true, newerGood.substr(0, 30), true, SaveSlots::Found::Record, 1},
-      {"newer slot an unknown format", good, true, newerFormat, true, SaveSlots::Found::Record, 1},
+      // Kept, not ignored: a later format's record (amendment of 2026-12-13).
+      {"newer slot a later format", good, true, newerFormat, true, SaveSlots::Found::Unavailable, -1},
       {"newer slot another role's", good, true, otherRole, true, SaveSlots::Found::Record, 1},
       {"newer slot another adventure's", otherAdventure, true, good, true, SaveSlots::Found::Record, 1},
       {"both invalid", corrupt, true, "garbage", true, SaveSlots::Found::Unreadable, -1},
@@ -559,7 +561,9 @@ TEST_CASE("bad bytes at start fall back to the other slot or a fresh start") {
   const Filter garbageBoth = [](const std::string&, const ReadResult&) { return okRead("tandem-save 1\nseq 9\n"); };
   // A newest slot that can't be read at all is another matter (review
   // round 4, R1): see "a slot that can't be read beside a readable one".
-  for (const Filter& f : {truncateNewest, corruptNewest, garbageNewest, missingNewest, tooLargeNewest}) {
+  // So is an oversized one since 2026-12-13: kept as possibly a later
+  // version's record (test_save_protection.cpp).
+  for (const Filter& f : {truncateNewest, corruptNewest, garbageNewest, missingNewest}) {
     FaultyStorage storage(card);
     storage.readFilter = f;
     SaveSlots slots(storage);
@@ -572,13 +576,19 @@ TEST_CASE("bad bytes at start fall back to the other slot or a fresh start") {
   SaveSlots slots(storage);
   PortableState loaded;
   CHECK(slots.open("mini", "solo", loaded) == SaveSlots::Found::Unreadable);
-  // An oversized slot still counts as a save file that existed, and isn't
-  // ours. A slot that couldn't be read at all may be perfectly good: see the
-  // next test.
+  // An oversized newest slot holds the role (amendment of 2026-12-13): it
+  // may be a later version's record, and isn't read.
+  FaultyStorage s1(card);
+  s1.readFilter = tooLargeNewest;
+  SaveSlots slots1(s1);
+  CHECK(slots1.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
+  CHECK(slots1.problem() == SaveSlots::Problem::TooLarge);
+  // Both oversized: likewise, where before the role started fresh
+  // (Unreadable) and soon wrote over both.
   FaultyStorage s2(card);
   s2.readFilter = [](const std::string&, const ReadResult&) { return statusRead(ReadResult::Status::TooLarge); };
   SaveSlots slots2(s2);
-  CHECK(slots2.open("mini", "solo", loaded) == SaveSlots::Found::Unreadable);
+  CHECK(slots2.open("mini", "solo", loaded) == SaveSlots::Found::Unavailable);
 }
 
 TEST_CASE("slots that can't be read, with no valid record, are unavailable: nothing is saved over them") {
@@ -1596,17 +1606,21 @@ TEST_CASE("equal sequences in both slots don't block saving: the one open() didn
   CHECK(sameState(loaded, stepState(3)));
 }
 
-TEST_CASE("an oversized file in the slot a save replaces holds nothing to keep: the save goes ahead") {
-  // Oversized files stay overwritable (review round 4, R1); the check
-  // before a save must treat them so too (round 5, P6).
+TEST_CASE("an oversized file in the slot a save replaces is kept: the save is refused as a change") {
+  // Superseded 2026-12-13 (ADR-0004 amendment): oversized files were
+  // overwritable (review round 4, R1; round 5, P6). Now one may be a later
+  // version's record, so the check before a save keeps it, as open() does,
+  // and says the slots changed rather than blaming the card.
   MemoryStorage card = twoSaves();  // slot 1 newest: the next save replaces slot 0
   SaveSlots slots(card);
   PortableState loaded;
   REQUIRE(slots.open("mini", "solo", loaded) == SaveSlots::Found::Record);
   card.files[kSlot0] = std::string(kMaxSaveRecordBytes + 1, 'x');
-  CHECK(slots.save(stepState(3)));
-  REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
-  CHECK(sameState(loaded, stepState(3)));
+  const auto before = card.files;
+  CHECK_FALSE(slots.save(stepState(3)));
+  CHECK(slots.lastFailure() == SaveSlots::Failure::Changed);
+  CHECK(card.files == before);
+  CHECK(reopen(card, loaded) == SaveSlots::Found::Unavailable);
 }
 
 TEST_CASE("after a restart, the slot the player had agreed to replace is checked like any other") {
@@ -1679,4 +1693,53 @@ TEST_CASE("a restart over a tie keeps the record open() loads: slot 0, written l
   CHECK(r.kept);
   REQUIRE(reopen(card, loaded) == SaveSlots::Found::Record);
   CHECK(sameState(loaded, stepState(70)));
+}
+
+TEST_CASE("the worst-case record sizes the validator relies on are the encoder's") {
+  // tests/data/save-record-sizes.txt: for each state, the bytes a record of it
+  // takes at the largest sequence the encoder writes. The validator checks its
+  // own size rule against the same file, so both follow this encoder.
+  std::FILE* f = std::fopen(TANDEM_ENGINE_TEST_DATA "/save-record-sizes.txt", "rb");
+  REQUIRE(f != nullptr);
+  std::string text;
+  char buffer[4096];
+  for (std::size_t n; (n = std::fread(buffer, 1, sizeof buffer, f)) > 0;) {
+    text.append(buffer, n);
+  }
+  std::fclose(f);
+  auto split = [](const std::string& s, char sep) {
+    std::vector<std::string> out;
+    std::size_t start = 0;
+    for (std::size_t i = 0; i <= s.size(); ++i) {
+      if (i == s.size() || s[i] == sep) {
+        out.push_back(s.substr(start, i - start));
+        start = i + 1;
+      }
+    }
+    return out;
+  };
+  int checked = 0;
+  bool sawLimit = false;
+  for (const std::string& line : split(text, '\n')) {
+    if (line.empty() || line[0] == '#') {
+      continue;
+    }
+    const std::vector<std::string> field = split(line, ' ');
+    REQUIRE(field.size() == 6);
+    PortableState state;
+    state.scene = field[3];
+    if (field[4] != "-") {
+      state.flags = split(field[4], ',');
+    }
+    if (field[5] != "-") {
+      state.items = split(field[5], ',');
+    }
+    CAPTURE(line.substr(0, 60));
+    const std::string record = encodeSaveRecord(UINT64_MAX, field[1], field[2], state);
+    CHECK(record.size() == std::stoul(field[0]));
+    sawLimit = sawLimit || record.size() == kMaxSaveRecordBytes;
+    ++checked;
+  }
+  CHECK(checked >= 7);
+  CHECK(sawLimit);  // the file covers the limit itself
 }
