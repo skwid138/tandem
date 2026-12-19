@@ -394,6 +394,12 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(v["missing"])
         self.assertTrue(any("flash_refused" in p for p in v["problems"]), v["problems"])
 
+    def test_a_session_with_the_right_display_is_complete(self):
+        lines = [l.replace(" boot=", " disp_w=240 disp_h=135 boot=") for l in session_1_lines()]
+        s = status_summary.summarise(lines)
+        self.assertEqual(s["display"], ["240x135"])
+        self.assertEqual(status_summary.session_verdict(s, 1)["verdict"], "complete")
+
     def test_a_wrong_display_is_a_session_1_problem(self):
         lines = [l.replace(" boot=", " disp_w=135 disp_h=240 boot=") for l in session_1_lines()]
         v = status_summary.session_verdict(status_summary.summarise(lines), 1)

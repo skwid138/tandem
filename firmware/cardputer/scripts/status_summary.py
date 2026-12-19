@@ -55,7 +55,9 @@ Lines from firmware that reports the display's size (`disp_w`, `disp_h`,
 appended after `reset`) are checked against the engine's 240 x 135 frame:
 any other size is a problem, because the picture is then turned or clipped
 (a portrait panel shows the frame 135 pixels wide). Older lines without the
-keys aren't judged.
+keys aren't judged, and --session 1 doesn't require them: session 1 also
+runs on firmware that predates them, and its stage 5 checks the screen by
+eye.
 
 Exit codes: 0 summary without problems (with --session: complete), 1
 problems found (listed in the JSON, also on stderr; with --session: problems

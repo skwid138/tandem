@@ -522,7 +522,8 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
 
 - **Expect, on screen:** "No SD card" with two lines of help and "Enter: try again.", in a 6 × 8 font, right way up, not mirrored; the version line at the bottom equals `fw=` and the build. Photograph it. The text is readable at arm's length [HW].
 - **Expect, on serial:** `[tandem] status v=1 ev=boot ...` with `flash_refused=0 formats_refused=0`, a `boot=` id and `reset=poweron` (or `usb`), and, from firmware that reports the display, `disp_w=240 disp_h=135`; then `ev=ask`. Record `heap_total`, `heap_free`, `heap_largest` from the `boot` line.
-- **Failure:** a blank, white or garbled screen; wrong orientation or colours, or `disp_w`/`disp_h` other than 240/135; a reboot loop (repeated `ev=boot` lines whose `up_ms` restarts near zero); `flash_refused` or `formats_refused` above 0. Then stop, keep the log and a photo, and use [Recovery](#recovery-path).
+- **Upside down, but otherwise right** (landscape, nothing clipped, `disp_w=240 disp_h=135`): the rotation the firmware sets (0) is not yet confirmed on a device, and 2 is the same landscape turned 180°. Stop, record it with a photo, and report it: the fix is a rebuild with rotation 2, and no recovery is needed.
+- **Failure:** a blank, white or garbled screen; wrong orientation (other than upside down, above) or colours, or `disp_w`/`disp_h` other than 240/135; a reboot loop (repeated `ev=boot` lines whose `up_ms` restarts near zero); `flash_refused` or `formats_refused` above 0. Then stop, keep the log and a photo, and use [Recovery](#recovery-path).
 
 ### Stage 6: SD access and content loading — **Approval** (covers stages 6–9)
 
