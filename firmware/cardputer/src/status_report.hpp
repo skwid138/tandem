@@ -74,6 +74,12 @@ struct StatusSample {
   std::uint32_t bootId = 0;
   // Why the chip last reset (esp_reset_reason: poweron, sw, panic, ...).
   const char* reset = "unknown";
+  // The display's size once its rotation is set, as the panel driver reports
+  // it; 0 until the firmware sets it. The engine draws 240 x 135, so any other
+  // size means the picture is turned or clipped. 16 bits keep the longest
+  // possible line within kLineCapacity.
+  std::uint16_t displayWidth = 0;
+  std::uint16_t displayHeight = 0;
 };
 
 // Writes the line for `s`, ending in '\n', into `buf`. Returns its length,
@@ -111,6 +117,13 @@ class StatusReporter {
     reset_ = reset;
   }
 
+  // The display's size after its rotation is set, for every line from now on.
+  // Called once, before boot().
+  void setDisplay(std::uint16_t width, std::uint16_t height) {
+    displayWidth_ = width;
+    displayHeight_ = height;
+  }
+
   // A Boot line; kept for replay.
   void boot(std::uint32_t nowMs);
   // A Start line; kept for replay. Starts a new window and period.
@@ -137,6 +150,8 @@ class StatusReporter {
   const char* firmware_;
   std::uint32_t bootId_ = 0;
   const char* reset_ = "unknown";
+  std::uint16_t displayWidth_ = 0;
+  std::uint16_t displayHeight_ = 0;
   DurationWindow render_;
   DurationWindow push_;
   std::uint32_t keyMaxUs_ = 0;

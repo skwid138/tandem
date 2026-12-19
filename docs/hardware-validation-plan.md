@@ -49,7 +49,7 @@ Each stage lists what to do, what should happen, what counts as a failure, and h
 
 - **Do:** write `cardputer-diag`, remove the SD card, switch on. Optionally open the USB serial console (115200). The diagnostics build first shows "Diagnostics: writes test files to the SD card ... Press any key to start"; press a key.
 - **Expect:** a "No SD card" screen in a 6 × 8 font, readable, right way up, the version line at the bottom matching the build. Serial: `[tandem] tandem-adventure 0.1.0+g...` and a status line `[tandem] status v=1 ev=boot ...` with `flash_refused=0` and `formats_refused=0` (format: [firmware/cardputer/README.md](../firmware/cardputer/README.md#status-lines); if the console opened too late, press Enter in it to get the `boot` line again). It is sampled after the frame is allocated: **record its `heap_total`, `heap_free` and `heap_largest`**, the figures the engine's content-size limits depend on (estimate 230–280 KB free).
-- **Failure:** repeated boot banners (reboot loop), a blank or white screen, wrong orientation, `flash_refused` above 0.
+- **Failure:** repeated boot banners (reboot loop), a blank or white screen, wrong orientation (on firmware that reports it, `disp_w`/`disp_h` other than 240/135), `flash_refused` above 0.
 - **Recovery:** switch off; reflash the previous firmware in download mode.
 
 ### Stage 2: SD, content load and frame (`cardputer-diag`, SD card in)
@@ -62,7 +62,7 @@ Each stage lists what to do, what should happen, what counts as a failure, and h
   - `screen scene` (the archivist's first scene loaded), `after load stack min free ... B`;
   - `frame push avg ... us`.
 - **Record:** the load's heap peak and the stack's minimum free bytes. In the diagnostics build the static worst-case bound is 13,888 B of the 16 KB stack, so expect at least about 2.4 KB free (the game build's bound is 13,408 B; both computed by `stack_bound.py` from the `911f512` ELFs, 2026-12-14, as at the closeout's `6bf87de`) [V for the frames; I for the bound]. The example content needs far less than the bound.
-- **Failure:** border missing on an edge or off by a few pixels (panel offsets), wrong colours (byte order), self-test below 6/6, `screen error`, a reboot during the load, less than 1 KB of stack left, frame push far above about 13 ms.
+- **Failure:** border missing on an edge or off by a few pixels (panel offsets), wrong colours (byte order), self-test below 6/6, `screen error`, a reboot during the load, less than 1 KB of stack left, frame push far above about 13 ms, or far below it (less than a full frame reached the panel: check `disp_w` and `disp_h`).
 - **Recovery:** none needed on the device; the card can be reformatted on a computer.
 
 ### Stage 3: keyboard (`cardputer-diag`)
