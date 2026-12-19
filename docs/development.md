@@ -8,7 +8,7 @@ How the project is built and checked, how to run each CI job on your own machine
 |---|---|---|
 | [`ci.yml`](../.github/workflows/ci.yml) (**CI**) | every pull request; pushes to `main` | engine, host storage, headless runner and desktop simulator (Linux and macOS), sanitizers, firmware host tests, the content validator on three Python versions, and the workflows themselves |
 | [`secret-scan.yml`](../.github/workflows/secret-scan.yml) | every pull request; pushes to `main` | gitleaks over the new commits, through the maintainer's shared reusable workflow |
-| [`firmware.yml`](../.github/workflows/firmware.yml) (**firmware**) | every pull request and push to `main`; manual dispatch | a change classification; when the change can affect the firmware, the PlatformIO firmware build, its image and symbol gates, a byte-identical rebuild and the engine guard's negative test; always, the `firmware gate` verdict (see [Firmware in CI](#firmware-in-ci)) |
+| [`firmware.yml`](../.github/workflows/firmware.yml) (**firmware**) | every pull request and push to `main`; manual dispatch | a change classification; when the change can affect the firmware, the PlatformIO firmware build of all four environments (game, diagnostics and their compiled-content counterparts), its image and symbol gates, a byte-identical rebuild and the engine guard's negative test; always, the `firmware gate` verdict (see [Firmware in CI](#firmware-in-ci)) |
 
 ### Check names
 
@@ -26,7 +26,7 @@ These are the exact names GitHub shows, for use as required status checks. Since
 | `CI tooling (actionlint, gate tests)` | `ci.yml` `tooling` | actionlint (with shellcheck) on every workflow, and the test gate's own tests |
 | `gitleaks / gitleaks` | `secret-scan.yml` | the secret scan |
 | `firmware changes` | `firmware.yml` `changes` | [`firmware_gate.py`](../.github/scripts/firmware_gate.py) `classify`: build or skip, with the reason and every changed path in the summary |
-| `firmware build (PlatformIO, Linux)` | `firmware.yml` `build` | the firmware build, only when `firmware changes` decided to build; **not** for a required check, because it is skipped otherwise |
+| `firmware build (PlatformIO, Linux)` | `firmware.yml` `build` | the firmware build of `cardputer`, `cardputer-diag`, `cardputer-d2` and `cardputer-d2-diag`, only when `firmware changes` decided to build; **not** for a required check, because it is skipped otherwise |
 | `firmware gate` | `firmware.yml` `gate` | always: passes only if the classification succeeded and was honoured (a required build succeeded, or an unneeded one was skipped). **This is the firmware check to require**, and the ruleset has required it since 2026-12-12, after it had passed on pull requests and on `main` |
 
 **Why the gate job exists.** A required check from a workflow filtered by path never reports on a pull request that doesn't touch those paths, so GitHub would wait for it forever. So the firmware workflow has no path filter. It runs on every pull request, decides for itself, and reports one stable check, `firmware gate`, that is always there.
@@ -142,6 +142,12 @@ The owner turned on GitHub's CodeQL **default setup** on 2026-12-12. It is a rep
 - `firmware gate` always reports, so it can be required ([Check names](#check-names)).
 - Each build also proves the engine guard (closeout N3). With the libraries installed, it points the engine link at a copy of `engine/` outside the checkout, and the build must refuse it before compiling.
 - The build itself stays unrequired.
+
+**Amended (2026-12-19, compiled role packages):**
+- The same job also builds the compiled-content environments, `cardputer-d2` and `cardputer-d2-diag`, so their image and symbol gates run on every change that can affect the firmware. They differ from the default environments only by `TANDEM_COMPILED_ROLES` and the `-d2` version suffix ([firmware README](../firmware/cardputer/README.md)).
+- The engine guard's pre-link check must have run four times. The report lists the four images.
+- Not added, to keep the job small: a second clean build of the `cardputer-d2` image (the reproducibility settings are the same for every environment, and `cardputer` is rebuilt), another runner, or a job of its own. Job and check names are unchanged, so the required checks stay as they are.
+- Two more environments compile the framework and the engine twice more; the packages and the cache are shared. Expect a few more minutes per build [I; the first runs will tell].
 
 Why build it at all:
 

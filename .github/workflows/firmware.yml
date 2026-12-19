@@ -8,7 +8,9 @@
 # then. The `firmware gate` job always runs and passes only if the decision
 # was made and honoured: a required build succeeded, or an unneeded one was
 # skipped. That job is the stable check to require (docs/development.md,
-# "Firmware in CI"). Every build runs the firmware's own gates (scripts/post_build.py): the
+# "Firmware in CI"). The build covers all four environments: the game and
+# diagnostics images, and their compiled-content counterparts (cardputer-d2,
+# cardputer-d2-diag). Every build runs the firmware's own gates (scripts/post_build.py): the
 # app-only image check, the Launcher slot budget and the flash-write symbol
 # audit; a failed gate fails the build. The cardputer image is then built a
 # second time from clean on the same runner and the two must be byte-identical.
@@ -126,7 +128,7 @@ jobs:
 
       - name: Install the pinned platform, packages and libraries
         working-directory: firmware/cardputer
-        run: ../../.cache/pio-venv/bin/pio pkg install -e cardputer -e cardputer-diag
+        run: ../../.cache/pio-venv/bin/pio pkg install -e cardputer -e cardputer-diag -e cardputer-d2 -e cardputer-d2-diag
 
       - name: Save the PlatformIO packages
         if: steps.restore.outputs.cache-hit != 'true'
@@ -137,14 +139,17 @@ jobs:
             .cache/platformio/platforms
           key: ${{ steps.restore.outputs.cache-primary-key }}
 
-      - name: Build both environments (runs the image and symbol gates)
+      # The compiled-content environments differ from the default ones only
+      # by TANDEM_COMPILED_ROLES and the -d2 version suffix; they are built
+      # here so their gates run on every firmware change.
+      - name: Build all four environments (runs the image and symbol gates)
         working-directory: firmware/cardputer
         run: |
-          ../../.cache/pio-venv/bin/pio run -e cardputer -e cardputer-diag 2>&1 | tee "$RUNNER_TEMP/build.log"
+          ../../.cache/pio-venv/bin/pio run -e cardputer -e cardputer-diag -e cardputer-d2 -e cardputer-d2-diag 2>&1 | tee "$RUNNER_TEMP/build.log"
           # The engine guard's check of what was compiled runs as a pre-link
-          # action; make sure it did, for both environments (closeout N3).
-          if [ "$(grep -c '^engine_guard: tandem-engine compiled from ' "$RUNNER_TEMP/build.log")" -ne 2 ]; then
-            echo "::error title=firmware::the engine guard's pre-link check didn't run for both environments"
+          # action; make sure it did, for every environment (closeout N3).
+          if [ "$(grep -c '^engine_guard: tandem-engine compiled from ' "$RUNNER_TEMP/build.log")" -ne 4 ]; then
+            echo "::error title=firmware::the engine guard's pre-link check didn't run for all four environments"
             exit 1
           fi
           # A CI build must come from a clean tree, as the hardware plan requires.
@@ -217,7 +222,7 @@ jobs:
             echo
             echo "| Environment | Image bytes | SHA-256 | Gates |"
             echo "|---|---|---|---|"
-            for env_name in cardputer cardputer-diag; do
+            for env_name in cardputer cardputer-diag cardputer-d2 cardputer-d2-diag; do
               dir=.pio/build/$env_name
               if [ -f "$dir/firmware.bin" ]; then
                 bytes=$(wc -c <"$dir/firmware.bin" | tr -d ' ')
