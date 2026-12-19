@@ -268,7 +268,7 @@ The compiler uses the engine's own loader, so it applies the TOML path's rules t
 - one scene's text (title, text, details, labels, results, prompts and answers, each counted every time the scene uses it), or all the items' names and descriptions together, would be over 32,768 bytes: the most the device lays out at once;
 - two roles would be staged under one package name: the card doesn't tell names apart by case, and `file = "story"` and `file = "story.toml"` both stage as `story.tpk`.
 
-The role TOML it reads may be up to twice the TOML path's limits (48 KB, 3,072 keys, tables and values), because the device never parses it. Such a role plays only in the compiled build. The validator still applies the TOML limits, so it fails validation even though it compiles [?: whether to add a compiled mode to the validator is an owner decision], and plain `walkthrough` fails it too; `walkthrough --compiled` checks it (below).
+The role TOML it reads may be up to twice the TOML path's limits (48 KB, 3,072 keys, tables and values), because the device never parses it. Such a role plays only in the compiled build. The validator still applies the TOML limits, so it fails validation even though it compiles (a compiled mode for the validator is deferred until a role needs one: owner decision, 2026-12-19), and plain `walkthrough` fails it too; `walkthrough --compiled` checks it (below).
 
 **Saves are the same.** A save names scenes, flags and items by their ids, never by a position in a file, so the TOML build and the compiled build write the same bytes and resume each other's saves, as long as the packages were compiled from the same TOML. The tests check this along every reference walkthrough.
 
@@ -276,7 +276,7 @@ The role TOML it reads may be up to twice the TOML path's limits (48 KB, 3,072 k
 
 **The same content gives the same bytes.** A package is a pure function of the content: reformatting the TOML (comments, spacing, quoting, table style) doesn't change it, and nothing in it depends on time, paths or the machine. `compile` reports each role's sizes and the SHA-256 of its TOML and its package, for provenance.
 
-**What the device checks.** On loading a role the device checks the package before using any of it: its size against the limit, the header, the index and every scene against their CRC-32s, every offset, count and span against the bounds of the file, the digest that ties every scene to one compile, and the role's largest save record by the compiler's own bound, so a package that could make a save too large to write is refused on loading, not at its first save. Then it checks that the package was compiled for this adventure, this role and this start scene. A package that fails shows the error screen, names the file, and changes no save; Enter tries again, so a corrected card plays on:
+**What the device checks.** On loading a role the device checks the package before using any of it: its size against the limit, the header, the index and every scene against their CRC-32s, every offset, count and span against the bounds of the file, the digest that ties every scene to one compile, and the role's largest save record by the compiler's own bound, so a package the compiler wouldn't write is refused on loading, not at its first save. (Progress resumed from an earlier version of the content can still hold more than this content's bound: see [Save record size](#size-limits).) Then it checks that the package was compiled for this adventure, this role and this start scene. A package that fails shows the error screen, names the file, and changes no save; Enter tries again, so a corrected card plays on:
 
 | Message (after `<dir>/<stem>.tpk:`) | Meaning |
 |---|---|
@@ -287,7 +287,7 @@ The role TOML it reads may be up to twice the TOML path's limits (48 KB, 3,072 k
 | the package needs a newer engine | Compiled by a newer compiler, or for a newer content format. |
 | the package was made for an older engine: compile it again | Compiled by an older compiler. |
 | the package header is damaged, the package index is damaged, a scene in the package is damaged | Damaged on the card, or not made by the compiler. |
-| the package is larger than this engine allows | Over the size limit, or its largest save record could be over 4,096 bytes (a package the compiler didn't make). |
+| the package is larger than this engine allows | Over one of this engine's limits: its size, its number of scenes or names, the total length of its ids, a scene's or the items' text, or its largest save record. A package from this compiler is always within them. |
 | the package's parts don't match: it changed on the card, or was copied only in part | Parts of two different compiles. |
 | the package is for another adventure or role: compile it again | Copied under the wrong name or into the wrong adventure. |
 

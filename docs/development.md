@@ -38,7 +38,7 @@ These are the exact names GitHub shows, for use as required status checks. Since
 - **What fails the gate:** a git failure (an error, not a decision); a failed or cancelled classification; a required build that failed, was cancelled or was skipped.
 - **When it runs again:** a pull request is classified again when it is opened, pushed, reopened or edited. Editing covers retargeting to another base; editing only the description re-runs it too.
 - **No merge queue support:** the workflow has no `merge_group` trigger. If a merge queue ever requires `firmware gate`, add one first, or the queue will wait for a check that never comes.
-- **The build also asserts the engine guard's pre-link check ran** for both environments, by finding its line in the build log, so a PlatformIO change that dropped the action would fail the build.
+- **The build also asserts the engine guard's pre-link check ran** for every environment it builds (four since the compiled-content environments joined), by finding its line in the build log, so a PlatformIO change that dropped the action would fail the build.
 
 ### Nothing is reported as passed that didn't run
 

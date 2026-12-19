@@ -80,7 +80,7 @@ Don't set these, on the command line or in `platformio.ini`:
 
 Before linking, it checks that the one `tandem-engine` library actually compiled came from this checkout's `engine/`. It prints `engine_guard: tandem-engine compiled from <path>`. If it refuses a link, delete the file it names; the next build links the right engine.
 
-**It can't stop everything.** PlatformIO installs libraries and creates the build folder before any `pre:` script runs. So with a shared `PLATFORMIO_LIBDEPS_DIR`, `pio run` can still write a link into the other checkout's folder before the guard refuses. Then both checkouts refuse to build until you delete it, which fails safe. CI checks that the pre-link check actually ran in both environments.
+**It can't stop everything.** PlatformIO installs libraries and creates the build folder before any `pre:` script runs. So with a shared `PLATFORMIO_LIBDEPS_DIR`, `pio run` can still write a link into the other checkout's folder before the guard refuses. Then both checkouts refuse to build until you delete it, which fails safe. CI checks that the pre-link check actually ran in every environment it builds (all four).
 
 **Building another checkout or a worktree:** one installation, wherever its one-time setup ran, serves every checkout. `TOOLS` is the `.cache` folder that holds it (`platformio/` and `pio-venv/`): the main checkout's after the setup above, or whichever checkout's `.cache` the setup actually ran in. Don't download a second copy, and don't move a working one; check what exists first (`"$TOOLS/pio-venv/bin/pio" --version` prints 6.2.0). Set `TOOLS`, and `WT` to the checkout to build, as absolute paths:
 
