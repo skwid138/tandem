@@ -466,7 +466,7 @@ class Model {
     std::string record = encodeSaveRecord(next, who.adventure, who.role, stateOf(l));
     // Sometimes a newer version of the game: a later format's record (the
     // same lines under "tandem-save 2", resealed), or one over the limit.
-    const unsigned version = rng_() % 6;
+    const auto version = static_cast<unsigned>(rng_() % 6);
     if (version == 0) {
       std::string body = record.substr(0, record.rfind("crc "));
       body.replace(0, 13, "tandem-save 2");
