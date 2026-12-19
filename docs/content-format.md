@@ -256,7 +256,7 @@ The compiled-content firmware build (`env:cardputer-d2`, see [firmware/cardputer
 
 ```sh
 # Stage an adventure for the card: <out>/<dir>/adventure.toml and one .tpk per role.
-# out/ is git-ignored: a package holds the role's whole text.
+# out/ and every *.tpk are git-ignored: a package holds the role's whole text.
 build/platform/headless/tandem-headless compile --content content --adventure example --out out/staged
 # Copy out/staged/example to /tandem/adventures/example on the card.
 ```

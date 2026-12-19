@@ -22,6 +22,11 @@ __pycache__/
 *.elf
 *.map
 
+# Compiled role packages are build products that hold a role's whole text,
+# wherever they are staged. A neutral test fixture that must be tracked is
+# added deliberately, with its own exception here.
+*.tpk
+
 # Personal content: only the README is tracked
 /private/*
 !/private/README.md
