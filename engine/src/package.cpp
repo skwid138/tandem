@@ -694,11 +694,12 @@ bool WholeImage::check(const Limits& limits, Problem& why) {
   // otherwise add up to megabytes. The bound is the compiler's exactly, so
   // a package it wouldn't write is refused here, not at the first save.
   // The fixed lines are the encoder's own, at the largest sequence (ids are
-  // at most kMaxSaveIdChars, checked by Global::adopt).
+  // at most kMaxSaveIdChars, checked by Global::adopt). They are counted
+  // before the table below exists, so the two never take memory at once.
   const Counts& counts = global_.counts();
-  std::vector<std::uint8_t> named(static_cast<std::size_t>(counts.flags) + counts.items, 0);
   const std::uint64_t largest = std::numeric_limits<std::uint64_t>::max();
   std::uint64_t record = encodeSaveRecord(largest, global_.adventureId(), global_.roleId(), PortableState{}).size();
+  std::vector<std::uint8_t> named(static_cast<std::size_t>(counts.flags) + counts.items, 0);
   std::size_t longestScene = 0;
   for (std::uint32_t s = 0; s < counts.scenes; ++s) {
     longestScene = std::max(longestScene, global_.sceneId(s).size());
