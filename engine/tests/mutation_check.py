@@ -1093,6 +1093,22 @@ MUTANTS = [
      "      why = Problem::Unreadable;",
      "      why = Problem::Missing;",
      "a failed package read is reported as missing"),
+    ("D40", "engine/src/package.cpp",
+     "  std::uint64_t record = encodeSaveRecord(largest, global_.adventureId(), global_.roleId(), PortableState{}).size();",
+     "  std::uint64_t record = 0;\n  (void)largest;",
+     "the save bound leaves out the record's fixed lines and ids"),
+    ("D41", "engine/src/package.cpp",
+     "encodeSaveRecord(largest, global_.adventureId(), global_.roleId(), PortableState{})",
+     "encodeSaveRecord(largest, std::string_view(), global_.roleId(), PortableState{})",
+     "the save bound leaves out the adventure id"),
+    ("D42", "engine/src/package.cpp",
+     "encodeSaveRecord(largest, global_.adventureId(), global_.roleId(), PortableState{})",
+     "encodeSaveRecord(largest, global_.adventureId(), std::string_view(), PortableState{})",
+     "the save bound leaves out the role id"),
+    ("D43", "engine/src/package.cpp",
+     "  const std::uint64_t largest = std::numeric_limits<std::uint64_t>::max();",
+     "  const std::uint64_t largest = 1;",
+     "the save bound counts a short sequence number"),
 
 ]
 

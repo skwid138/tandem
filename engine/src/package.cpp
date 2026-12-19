@@ -5,10 +5,11 @@
 
 #include <algorithm>
 #include <cstring>
+#include <limits>
 #include <utility>
 #include <vector>
 
-#include "save.hpp"  // crc32
+#include "save.hpp"  // crc32, encodeSaveRecord
 #include "text.hpp"  // isIdentifier
 
 namespace tandem::detail::pkg {
@@ -684,15 +685,20 @@ bool WholeImage::check(const Limits& limits, Problem& why) {
       return false;
     }
   }
-  // The longest save record play can make, from below: the compiler's
-  // bound (package_writer.cpp, worstCaseSaveRecordBytes) counts every flag
-  // an action sets and every item one gives, by name, in the longest scene
-  // id. Saving copies those names before it checks the record's size
-  // (rules.cpp toPortable, save.cpp encodeSaveRecord), and names that share
-  // the pool's bytes could otherwise add up to megabytes.
+  // The longest save record play can make, as the compiler counts it
+  // (package_writer.cpp, worstCaseSaveRecordBytes): every flag an action
+  // sets and every item one gives, by name, in the longest scene id, with
+  // the record's fixed lines and both ids. Saving copies those names before
+  // it checks the record's size (rules.cpp toPortable, save.cpp
+  // encodeSaveRecord), and names that share the pool's bytes could
+  // otherwise add up to megabytes. The bound is the compiler's exactly, so
+  // a package it wouldn't write is refused here, not at the first save.
+  // The fixed lines are the encoder's own, at the largest sequence (ids are
+  // at most kMaxSaveIdChars, checked by Global::adopt).
   const Counts& counts = global_.counts();
   std::vector<std::uint8_t> named(static_cast<std::size_t>(counts.flags) + counts.items, 0);
-  std::uint64_t record = 0;
+  const std::uint64_t largest = std::numeric_limits<std::uint64_t>::max();
+  std::uint64_t record = encodeSaveRecord(largest, global_.adventureId(), global_.roleId(), PortableState{}).size();
   std::size_t longestScene = 0;
   for (std::uint32_t s = 0; s < counts.scenes; ++s) {
     longestScene = std::max(longestScene, global_.sceneId(s).size());

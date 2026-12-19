@@ -322,16 +322,19 @@ TEST_CASE("packages: the worst-case save record is the encoder's bytes for every
 
 namespace {
 
-// A one-scene role naming `flags`, its one action setting `set`, as the
-// writer lays it out (the compiler would refuse some of these; the reader
-// is what's tested).
-std::string packageWithFlags(const std::vector<std::string>& flags, const std::vector<std::uint16_t>& set) {
+// A one-scene role naming `flags`, its one action setting `set`.
+struct MiniModel {
   detail::Adventure adventure;
-  adventure.id = "mini";
   detail::RoleInfo info;
-  info.id = "solo";
-  info.start = "hall";
   detail::RoleContent role;
+};
+
+MiniModel miniModel(const std::vector<std::string>& flags, const std::vector<std::uint16_t>& set,
+                    const std::string& adventureId = "mini", const std::string& roleId = "solo") {
+  MiniModel m;
+  m.adventure.id = adventureId;
+  m.info.id = roleId;
+  m.info.start = "hall";
   detail::Scene scene;
   scene.id = "hall";
   scene.title = "Hall";
@@ -340,9 +343,17 @@ std::string packageWithFlags(const std::vector<std::string>& flags, const std::v
   pull.label = "Pull the lever";
   pull.set = set;
   scene.actions.push_back(pull);
-  role.scenes.push_back(scene);
-  role.flags = flags;
-  return host::writePackage(adventure, info, role);
+  m.role.scenes.push_back(scene);
+  m.role.flags = flags;
+  return m;
+}
+
+// That role as the writer lays it out (the compiler would refuse some of
+// these; the reader is what's tested).
+std::string packageOf(const MiniModel& m) { return host::writePackage(m.adventure, m.info, m.role); }
+
+std::string packageWithFlags(const std::vector<std::string>& flags, const std::vector<std::uint16_t>& set) {
+  return packageOf(miniModel(flags, set));
 }
 
 // Flag `i`'s entry in the global section: its name's pool offset, then length.
@@ -379,9 +390,6 @@ TEST_CASE("packages: ids that share bytes can't add up to more than a compiled r
 TEST_CASE("packages: the names a save copies are bounded, even when they share bytes") {
   // Saving copies the name of every flag set and every item held before it
   // checks the record's size; the reader bounds what play could set or give.
-  // One flag set: its name and a separator, with the longest scene id.
-  CHECK(adoptProblem(packageWithFlags({std::string(4091, 'a')}, {0})) == Problem::None);  // 4,096 B
-  CHECK(adoptProblem(packageWithFlags({std::string(4092, 'a')}, {0})) == Problem::TooLarge);
   // Four names set by one action, sharing one 2 KB run: 8 KB to copy.
   std::string b = packageWithFlags({std::string(2000, 'a'), "b", "c", "d"}, {0, 1, 2, 3});
   REQUIRE(adoptProblem(b) == Problem::None);
@@ -397,6 +405,32 @@ TEST_CASE("packages: the names a save copies are bounded, even when they share b
   }
   recrc(unset);
   CHECK(adoptProblem(unset) == Problem::None);
+}
+
+TEST_CASE("packages: the reader refuses a role whose largest save can't fit exactly where the compiler does") {
+  // Both count the encoder's bytes: the record's fixed lines, both ids, the
+  // longest scene id, and every flag set and item given. A package the
+  // compiler wouldn't write is refused on loading, not at the first save.
+  const auto worst = [](const MiniModel& m) { return host::worstCaseSaveRecordBytes(m.adventure, m.info, m.role); };
+  const std::size_t room = detail::kMaxSaveRecordBytes - worst(miniModel({"a"}, {0})) + 1;
+  const MiniModel fits = miniModel({std::string(room, 'a')}, {0});
+  REQUIRE(worst(fits) == detail::kMaxSaveRecordBytes);
+  CHECK(adoptProblem(packageOf(fits)) == Problem::None);
+  const MiniModel over = miniModel({std::string(room + 1, 'a')}, {0});
+  REQUIRE(worst(over) == detail::kMaxSaveRecordBytes + 1);
+  CHECK(adoptProblem(packageOf(over)) == Problem::TooLarge);
+  // The ids count: the same flag is a byte too many with a longer
+  // adventure id, or a longer role id.
+  const MiniModel adventure = miniModel({std::string(room, 'a')}, {0}, "minim");
+  REQUIRE(worst(adventure) == detail::kMaxSaveRecordBytes + 1);
+  CHECK(adoptProblem(packageOf(adventure)) == Problem::TooLarge);
+  const MiniModel role = miniModel({std::string(room, 'a')}, {0}, "mini", "solos");
+  REQUIRE(worst(role) == detail::kMaxSaveRecordBytes + 1);
+  CHECK(adoptProblem(packageOf(role)) == Problem::TooLarge);
+  // A byte off the flag's name makes room for the longer id again.
+  CHECK(adoptProblem(packageOf(miniModel({std::string(room - 1, 'a')}, {0}, "minim"))) == Problem::None);
+  // A flag nothing sets is in no record.
+  CHECK(adoptProblem(packageOf(miniModel({std::string(room + 1, 'a')}, {}))) == Problem::None);
 }
 
 TEST_CASE("packages: two flags can't share a name") {
