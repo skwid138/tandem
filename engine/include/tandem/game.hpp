@@ -87,7 +87,13 @@ class Game {
 
   // Starts this role over and discards its saved progress. Returns false if
   // the fresh state couldn't be saved; the old progress may then come back
-  // after a restart. Does nothing, and returns false, when no role is loaded.
+  // after a restart. Does nothing, and returns false, when no role is chosen;
+  // a role chosen whose content or saves are on the error screen is reset too.
+  // The call is the platform's consent, not the player's: it replaces
+  // whatever this role's save files hold, a file a newer version may have
+  // written included, without the warning the menu's Restart gives
+  // (ADR-0004). The desktop simulator's developer key uses it; a key a
+  // player can press needs its own confirmation, as the menu has.
   bool resetProgress();
 
   GameSnapshot snapshot() const;

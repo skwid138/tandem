@@ -178,7 +178,7 @@ class RemovableStorage : public Storage {
 
   bool write(const std::string& path, const std::string& data) override {
     ++writes;
-    if (!inserted || !mounted) {
+    if (!inserted || !mounted || refuseWrites) {
       return false;
     }
     return backing_.write(path, data);
@@ -205,6 +205,7 @@ class RemovableStorage : public Storage {
 
   bool inserted = true;
   bool mounted = true;
+  bool refuseWrites = false;  // a card that reads but won't take writes
   int refreshes = 0;
   int writes = 0;
 

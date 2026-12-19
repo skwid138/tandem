@@ -18,6 +18,10 @@
 //       counts as moving past everything on the card, so I1 covers it.
 //   I4  Progress never crosses identities: writes go only to the open
 //       adventure and role, and every load is of the one asked for.
+//   I5  A file a newer version of the game wrote (a later format's record,
+//       or one over the size limit) is never written over without the
+//       player's consent, and no open loads a record while one is in either
+//       slot (ADR-0004, amendment of 2026-12-13).
 //
 // and two liveness checks, so a save() that never writes can't pass:
 //
@@ -39,6 +43,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <map>
 #include <memory>
@@ -190,6 +195,11 @@ class Model {
     }
     ownSinceMark_.insert(written.state.scene);
     writtenOn_[inBay_][id_].insert(written.state.scene);
+    const std::string newer = newerFileIn(inBay_, p);
+    if (!newer.empty() && replaceable_.count(p) == 0 && consented_.count(newer) == 0) {
+      fail("I5: " + p + " held " + newer + ", a newer version's file, and it was written over");
+      return;
+    }
     const auto it = cards_[inBay_].files.find(p);
     SaveRecord there;
     if (it == cards_[inBay_].files.end() || !decodeSaveRecord(it->second, id.adventure, id.role, there)) {
@@ -209,6 +219,13 @@ class Model {
 
   // I1 and I4 for an open without consent: the session's or a probe's.
   void checkLoad(SaveSlots::Found found, const PortableState& loaded, int card, int id, const char* who) {
+    for (int slot = 0; slot < 2 && found == SaveSlots::Found::Record; ++slot) {
+      const std::string p = slotPath(kIds[id].adventure, kIds[id].role, slot);
+      if (!newerFileIn(card, p).empty()) {
+        fail(std::string("I5: ") + who + " loaded " + loaded.scene + " beside a newer version's file in " + p);
+        return;
+      }
+    }
     if (found == SaveSlots::Found::Record) {
       if (loaded.scene.empty() || loaded.scene[0] != kIds[id].tag) {
         fail(std::string("I4: ") + who + " loaded " + loaded.scene + " for identity " + kIds[id].tag);
@@ -402,6 +419,10 @@ class Model {
           consented_.insert(there);
           dead_.erase(there);
         }
+        const std::string newer = newerFileIn(inBay_, path(slot));
+        if (!newer.empty()) {
+          consented_.insert(newer);
+        }
       }
       trace_ += " restart-role:" + l;
       const SaveSlots::Restarted r = slots_->restart(stateOf(l));
@@ -443,10 +464,25 @@ class Model {
     const std::uint64_t next = std::max(has0 ? s0 : 0, has1 ? s1 : 0) + 1;
     const std::string l = std::string(1, who.tag) + "_e" + std::to_string(++labels_);
     std::string record = encodeSaveRecord(next, who.adventure, who.role, stateOf(l));
-    if (rng_() % 8 == 0) {
+    // Sometimes a newer version of the game: a later format's record (the
+    // same lines under "tandem-save 2", resealed), or one over the limit.
+    const auto version = static_cast<unsigned>(rng_() % 6);
+    if (version == 0) {
+      std::string body = record.substr(0, record.rfind("crc "));
+      body.replace(0, 13, "tandem-save 2");
+      char hex[9];
+      std::snprintf(hex, sizeof hex, "%08x", static_cast<unsigned>(crc32(body)));
+      record = body + "crc " + hex + "\n";
+    } else if (version == 1) {
+      record = "tandem-save 2\n" + l + "\n" + std::string(kMaxSaveRecordBytes, 'x') + "\n";
+    } else if (rng_() % 8 == 0) {
       record = record.substr(0, rng_() % record.size());
     }
-    cards_[card].files[slotPath(who.adventure, who.role, target)] = record;
+    const std::string targetPath = slotPath(who.adventure, who.role, target);
+    cards_[card].files[targetPath] = record;
+    if (version <= 1) {
+      newer_[card][targetPath] = NewerFile{record, l};
+    }
     writtenOn_[card][id].insert(l);
     if (card == inBay_ && id == id_) {
       undisturbed_ = false;
@@ -455,6 +491,15 @@ class Model {
   }
 
   bool isOpen() const { return slots_->isFor(kIds[id_].adventure, kIds[id_].role); }
+
+  // The label of the newer version's file still in `p` on `card`, or "".
+  std::string newerFileIn(int card, const std::string& p) const {
+    const auto it = newer_[card].find(p);
+    const auto file = cards_[card].files.find(p);
+    return it != newer_[card].end() && file != cards_[card].files.end() && file->second == it->second.bytes
+               ? it->second.label
+               : "";
+  }
 
   std::mt19937 rng_;
   std::uint32_t seed_;
@@ -478,6 +523,11 @@ class Model {
   std::set<std::string> consented_;     // the player agreed to lose
   std::set<std::string> replaceable_;   // the slot the player agreed to replace, by path
   std::set<std::string> writtenOn_[2][2];  // every label written, per card and identity
+  struct NewerFile {
+    std::string bytes;
+    std::string label;
+  };
+  std::map<std::string, NewerFile> newer_[2];  // a newer version's files, per card, by path
   bool undisturbed_ = false;  // nothing but this game wrote the slots since the mark
   int writesAtMark_ = 0;
 };
