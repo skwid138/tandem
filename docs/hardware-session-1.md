@@ -521,8 +521,8 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
 3. Press **Enter** in the monitor. Lines printed before the monitor opened are lost, so any input from the host repeats the `boot` line, then adds a current `ask` line ([format](../firmware/cardputer/README.md#status-lines)).
 
 - **Expect, on screen:** "No SD card" with two lines of help and "Enter: try again.", in a 6 × 8 font, right way up, not mirrored; the version line at the bottom equals `fw=` and the build. Photograph it. The text is readable at arm's length [HW].
-- **Expect, on serial:** `[tandem] status v=1 ev=boot ...` with `flash_refused=0 formats_refused=0`, a `boot=` id and `reset=poweron` (or `usb`), then `ev=ask`. Record `heap_total`, `heap_free`, `heap_largest` from the `boot` line.
-- **Failure:** a blank, white or garbled screen; wrong orientation or colours; a reboot loop (repeated `ev=boot` lines whose `up_ms` restarts near zero); `flash_refused` or `formats_refused` above 0. Then stop, keep the log and a photo, and use [Recovery](#recovery-path).
+- **Expect, on serial:** `[tandem] status v=1 ev=boot ...` with `flash_refused=0 formats_refused=0`, a `boot=` id and `reset=poweron` (or `usb`), and, from firmware that reports the display, `disp_w=240 disp_h=135`; then `ev=ask`. Record `heap_total`, `heap_free`, `heap_largest` from the `boot` line.
+- **Failure:** a blank, white or garbled screen; wrong orientation or colours, or `disp_w`/`disp_h` other than 240/135; a reboot loop (repeated `ev=boot` lines whose `up_ms` restarts near zero); `flash_refused` or `formats_refused` above 0. Then stop, keep the log and a photo, and use [Recovery](#recovery-path).
 
 ### Stage 6: SD access and content loading — **Approval** (covers stages 6–9)
 
@@ -666,7 +666,8 @@ The ROM's own data area near the top of SRAM1 is handed back to the heap once th
 | `heap_min` | the lowest `heap_free` ever since boot: the peak. Peak use beyond the boot state = `heap_free` at `boot` − the lowest `heap_min` | record the summary's `heap_min_lowest`; the reviewer's estimate is about 120 KB peak while loading a 20 KB role file [I] |
 | `heap_largest` far below `heap_free` | fragmentation | record; no threshold yet |
 | `stack_size`, `stack_free_min` | the loop task's 16,384-byte stack, and the bytes of it never touched since boot (the high-water mark; FreeRTOS fills stacks with a pattern and scans it [V ESP-IDF]) | the static worst case leaves 2,976 B (game) and 2,496 B (diagnostics), at the nesting cap with a long float (static bounds of 13,408 and 13,888 B, computed by `stack_bound.py` from the `911f512` ELFs [V for the frames; I for the bound]; [embedded-platform.md](research/embedded-platform.md#stack)). The example content should leave far more. **Stop below 1,024 B** |
-| `push_avg_us`, `push_max_us` | one frame to the panel: 64,800 bytes at 40 MHz SPI is 12.96 ms at least, plus M5GFX's byte swapping [I] | about 13,000–15,000 µs [I]; report a `push_max_us` above 20,000 µs that repeats |
+| `push_avg_us`, `push_max_us` | one frame to the panel: 64,800 bytes at 40 MHz SPI is 12.96 ms at least, plus M5GFX's byte swapping [I] | about 13,000–15,000 µs [I]; report a `push_max_us` above 20,000 µs that repeats. A push far below 13,000 µs means less than a full frame reached the panel: check `disp_w` and `disp_h` |
+| `disp_w`, `disp_h` | the display's size once its rotation is set (firmware that reports it) | 240 and 135; anything else: stop, the picture is turned or clipped (the summary reports it as a problem) |
 | `render_avg_us`, `render_max_us` | the engine drawing a frame into RAM | record [?]; frame time is render + push |
 | `frames` | frames pushed per 10 s window. The game pushes only when the screen changes, and at most 30 per second | 0 while idle, up to 300 while text appears |
 | `key_max_us`, `key_us` (`ev=slow`) | key handling time; slow lines are role loads and saves (SD writes with `fsync`) | record load and save times; a save above 1 s is a finding [I] |

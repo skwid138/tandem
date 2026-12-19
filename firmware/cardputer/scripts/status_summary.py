@@ -51,6 +51,12 @@ StatusReporter::kPeriodMs) with frames in that boot's lines; and dropped = 0
 (otherwise lines are missing from the logs). Logs without any status line
 are incomplete, not a fault.
 
+Lines from firmware that reports the display's size (`disp_w`, `disp_h`,
+appended after `reset`) are checked against the engine's 240 x 135 frame:
+any other size is a problem, because the picture is then turned or clipped
+(a portrait panel shows the frame 135 pixels wide). Older lines without the
+keys aren't judged.
+
 Exit codes: 0 summary without problems (with --session: complete), 1
 problems found (listed in the JSON, also on stderr; with --session: problems
 or incomplete, told apart by `session.verdict`), 2 usage error. Incomplete
@@ -80,6 +86,10 @@ NO_LINES = "no status lines found"
 SESSION_1_BOOTS = 4  # power-ups in stages 5, 6, 8 and 9
 SESSION_1_PLAY_LINES = 12  # stage 9: at least 2 minutes of play, a line per 10 s
 SESSION_1_RESETS = {"poweron", "usb"}  # the only planned resets before stage 10
+# The engine's frame (tandem::kScreenWidth x kScreenHeight); the panel must
+# report the same size once the firmware has set its rotation.
+DISPLAY_SIZE = "240x135"
+DISPLAY_KEYS = ("disp_w", "disp_h")
 
 
 def parse_line(line):
@@ -97,6 +107,12 @@ def parse_line(line):
         return None
     try:
         for key in NUMERIC:
+            fields[key] = int(fields[key])
+        # Optional (appended later), but the firmware writes both or neither.
+        present = [key for key in DISPLAY_KEYS if key in fields]
+        if present and len(present) != len(DISPLAY_KEYS):
+            return None
+        for key in present:
             fields[key] = int(fields[key])
     except (KeyError, ValueError):
         return None
@@ -229,13 +245,14 @@ def summarise(lines):
     if not records:
         problems.insert(0, NO_LINES)
         return {"version": 1, "lines": 0, "repeated_lines": 0, "unparsed": unparsed, "resets": resets,
-                "problems": problems, "evidence": evidence_of([], [], [], [], [])}
+                "display": [], "problems": problems, "evidence": evidence_of([], [], [], [], [])}
 
     boots = [r for i, r in enumerate(records) if r["ev"] == "boot" and not is_replay(records, i)]
     starts = [r for i, r in enumerate(records) if r["ev"] == "start" and not is_replay(records, i)]
     play = [r for r in records if r["ev"] == "play"]
     slow = [r for r in records if r["ev"] == "slow"]
     firmware = sorted({r.get("fw", "") for r in records})
+    display = sorted({f"{r['disp_w']}x{r['disp_h']}" for r in records if "disp_w" in r})
 
     summary = {
         "version": 1,
@@ -244,6 +261,7 @@ def summarise(lines):
         "unparsed": unparsed,
         "resets": resets,
         "firmware": firmware,
+        "display": display,
         "boots": len(boots),
         "boot_resets": [{"boot": r.get("boot"), "reset": r.get("reset")} for r in boots],
         "starts": len(starts),
@@ -279,6 +297,10 @@ def summarise(lines):
 
     if len(firmware) > 1:
         problems.append(f"more than one firmware version in these logs: {', '.join(firmware)}")
+    for size in display:
+        if size != DISPLAY_SIZE:
+            problems.append(f"the display is {size} (disp_w x disp_h), not {DISPLAY_SIZE}: the picture is turned "
+                            "or clipped")
     if any(f.endswith(".dirty") for f in firmware):
         problems.append("built from a changed tree (.dirty): the digest can't be tied to a commit")
     bad = []

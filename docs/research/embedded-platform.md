@@ -142,7 +142,12 @@ M5GFX 121 KB (of which fonts 18 KB), the engine 93 KB, merged string constants f
 
 ## Display
 
-- ST7789V2, 135 × 240 panel used in landscape (`setRotation(1)`), on **SPI3_HOST**, 3-wire, 40 MHz write, 16 MHz read; offsets 52/40, inverted, backlight on G38 [V] (M5GFX 0.3.1 `esp32s3_board_data.hpp`, `cardputer_adv`). The SD card uses SPI2, so display and SD never share a bus.
+- ST7789V2, 135 × 240 panel used in landscape, on **SPI3_HOST**, 3-wire, 40 MHz write, 16 MHz read; offsets 52/40, inverted, backlight on G38 [V] (M5GFX 0.3.1 `esp32s3_board_data.hpp`, `cardputer_adv`). The SD card uses SPI2, so display and SD never share a bus.
+- **Rotation: 0, not 1.**
+  - **Why** [V M5GFX 0.3.1: `esp32s3_board_data.hpp` `cardputer_adv`, `Panel_LCD.inl`]: M5GFX gives this panel a rotation offset of 1, and `Panel_LCD::setRotation` uses `(r + offset) & 3`. So `setRotation(0)` is landscape, and `setRotation(1)`, the value in M5Cardputer's examples, is a portrait 135 pixels wide. The 240 × 135, offset-0 entry for this board in `M5GFX.cpp` belongs to its desktop (SDL) build only.
+  - **History:** the firmware set 1 until 2026-12-19. The first hardware session found the picture turned and clipped to about 22 characters a line, with a frame push of about 7.8 ms instead of 13–15 ms.
+  - **Not yet confirmed on the device:** whether 0 or 2 (the same landscape turned 180°) is the right way up [HW].
+  - **Check:** every status line reports the panel's size (`disp_w`, `disp_h`), and `status_summary.py` treats anything but 240 × 135 as a problem.
 - **Byte order [V].** The engine's frame is host-order RGB565 (little-endian on the ESP32). M5GFX treats a `const uint16_t*` as already byte-swapped (`swap565_t`) unless `setSwapBytes(true)` (`LGFXBase.hpp`, `create_pc(const uint16_t*, bool swap)`). The adapter passes `const lgfx::rgb565_t*`, so M5GFX converts while it sends; no global state is involved.
 - **Cost per full frame [I].** 64,800 bytes at 40 MHz is 12.96 ms of SPI time at least. With conversion, M5GFX streams through its own buffers instead of one DMA transfer (`Panel_LCD::writeImage`), so the CPU is busy for about the same time [I]. The engine redraws only when `needsRender()` says so (ADR-0002). If a measurement shows a need, the adapter can convert strips into a byte-swapped DMA buffer and overlap conversion with transfer [HW: measure first].
 - **Rate:** the loop renders and pushes only when the engine asks (`needsRender()`), and at most every 33 ms (about 30 fps), because the typewriter can ask on nearly every tick.
