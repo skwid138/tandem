@@ -56,6 +56,8 @@ void SoundOutput::cue(std::size_t view, Cue cue) {
   }
 }
 
+bool SoundOutput::voiceActive(std::size_t view) const { return view < voices_.size() && voices_[view].active(); }
+
 void SoundOutput::update() {
   constexpr std::size_t kBytesPerFrame = 2 * sizeof(std::int16_t);
   const bool anyActive = std::any_of(voices_.begin(), voices_.end(), [](const CueVoice& v) { return v.active(); });
