@@ -1121,6 +1121,20 @@ MUTANTS = [
      "    longestScene = std::max(longestScene, global_.sceneId(s).size());",
      "    longestScene = global_.sceneId(counts.start).size();",
      "the save bound counts the start scene's id, not the longest"),
+    # Leaving a role keeps nothing made for it (issue #31). Equivalent only
+    # in what the player sees: the tests count the live allocations.
+    ("H1", "engine/src/game.cpp",
+     "    state = RoleState{};\n    slots.close();",
+     "    slots.close();",
+     "leaving a role keeps its state (flags, items, kept flags)"),
+    ("H2", "engine/src/game.cpp",
+     "    slots.close();\n    std::string().swap(confirmText);",
+     "    std::string().swap(confirmText);",
+     "leaving a role keeps what its save slots hold of it"),
+    ("H3", "engine/src/game.cpp",
+     "    std::string().swap(confirmText);\n    chosenRole = options.roleId;",
+     "    chosenRole = options.roleId;",
+     "leaving a role keeps the question that let the player leave"),
 
 ]
 

@@ -256,6 +256,24 @@ std::string slotPath(std::string_view adventureId, std::string_view roleId, int 
   return p;
 }
 
+void SaveSlots::close() {
+  // Swapped with empty strings, not assigned: libstdc++ keeps a string's
+  // buffer when a short string is assigned or moved into it.
+  std::string().swap(adventureId_);
+  std::string().swap(roleId_);
+  std::string().swap(unreadablePath_);
+  std::string().swap(newestRecord_);
+  std::string().swap(consent_.readable);
+  consent_.slot = -1;
+  newestSlot_ = -1;
+  newestSequence_ = 0;
+  writtenCount_ = 0;
+  usable_ = false;
+  replaceable_ = -1;
+  lastFailure_ = Failure::None;
+  problem_ = Problem::None;
+}
+
 SaveSlots::Found SaveSlots::open(const std::string& adventureId, const std::string& roleId, PortableState& out,
                                  const Consent* agreed) {
   adventureId_ = adventureId;

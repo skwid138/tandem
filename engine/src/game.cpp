@@ -444,6 +444,15 @@ struct Game::Impl {
     roleLoaded = false;
     roleIndex = -1;
     dropRole();
+    // Nothing made for the role outlives it (issue #31): its state, what the
+    // slots keep of it, and the question that let the player leave. On the
+    // device these were allocated after the role's content loaded, so kept,
+    // they could split the free memory the next role needs in one piece.
+    // (Vectors free on move-assignment; strings are swapped, because
+    // libstdc++ keeps a string's buffer when a short one is assigned.)
+    state = RoleState{};
+    slots.close();
+    std::string().swap(confirmText);
     chosenRole = options.roleId;
     carried.reset();
     saveFailed = false;
