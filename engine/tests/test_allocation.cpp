@@ -1,14 +1,21 @@
 // The engine allocates at load time and on saves, never per frame or per
-// key (CLAUDE.md, architecture "Constraints"). This file replaces the global
-// operator new of the test binary with a counting one; the other tests are
+// key (CLAUDE.md, architecture "Constraints"), and keeps nothing made for a
+// role once the player has left it. This file replaces the global operator
+// new of the test binary with a counting one; the other tests are
 // unaffected.
 
 #include <doctest.h>
 
 #include <atomic>
+#include <cstddef>
 #include <cstdlib>
+#include <map>
 #include <new>
+#include <string>
+#include <vector>
 
+#include "role_source.hpp"
+#include "save.hpp"
 #include "support.hpp"
 #include "tandem/framebuffer.hpp"
 #include "tandem/game.hpp"
@@ -16,11 +23,37 @@
 
 namespace {
 std::atomic<long> gAllocations{0};
+// What is allocated now, in blocks and bytes. Each block carries its size
+// in a header, because the unsized delete doesn't say.
+std::atomic<long> gLiveBlocks{0};
+std::atomic<long> gLiveBytes{0};
+constexpr std::size_t kHeader = alignof(std::max_align_t);
+
+void* allocate(std::size_t size) noexcept {
+  ++gAllocations;
+  void* raw = std::malloc(kHeader + size);
+  if (raw == nullptr) {
+    return nullptr;
+  }
+  *static_cast<std::size_t*>(raw) = size;
+  ++gLiveBlocks;
+  gLiveBytes += static_cast<long>(size);
+  return static_cast<unsigned char*>(raw) + kHeader;
+}
+
+void release(void* p) noexcept {
+  if (p == nullptr) {
+    return;
+  }
+  void* raw = static_cast<unsigned char*>(p) - kHeader;
+  --gLiveBlocks;
+  gLiveBytes -= static_cast<long>(*static_cast<std::size_t*>(raw));
+  std::free(raw);
+}
 }  // namespace
 
 void* operator new(std::size_t size) {
-  ++gAllocations;
-  if (void* p = std::malloc(size == 0 ? 1 : size)) {
+  if (void* p = allocate(size)) {
     return p;
   }
   throw std::bad_alloc();
@@ -28,19 +61,16 @@ void* operator new(std::size_t size) {
 void* operator new[](std::size_t size) { return operator new(size); }
 // The nothrow forms must be replaced too: the standard library takes some
 // buffers from them (libstdc++'s and libc++'s stable_sort, for one). Left
-// alone, they would come from the default allocator but be freed below with
-// free(), which ASan reports as a mismatch, and they would go uncounted.
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
-  ++gAllocations;
-  return std::malloc(size == 0 ? 1 : size);
-}
-void* operator new[](std::size_t size, const std::nothrow_t& tag) noexcept { return operator new(size, tag); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete[](void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+// alone, they would come from the default allocator but be freed below,
+// which ASan reports as a mismatch, and they would go uncounted.
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept { return allocate(size); }
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept { return allocate(size); }
+void operator delete(void* p, const std::nothrow_t&) noexcept { release(p); }
+void operator delete[](void* p, const std::nothrow_t&) noexcept { release(p); }
+void operator delete(void* p) noexcept { release(p); }
+void operator delete[](void* p) noexcept { release(p); }
+void operator delete(void* p, std::size_t) noexcept { release(p); }
+void operator delete[](void* p, std::size_t) noexcept { release(p); }
 
 using namespace tandem;
 using namespace tandem::test;
@@ -192,4 +222,315 @@ TEST_CASE("the library screen: frames and moving the selection allocate nothing"
               game.render(f);
             },
             g, frame) == 0);
+}
+
+// What outlives a role. On the device the heap is one block shared by
+// everything: something made for a role, after its content loaded, that is
+// still allocated once the player has left the role can sit in the middle of
+// the memory the next role needs in one piece (issue #31).
+namespace {
+
+struct Live {
+  long blocks;
+  long bytes;
+};
+
+Live live() { return Live{gLiveBlocks.load(), gLiveBytes.load()}; }
+
+// A card for counting what the engine keeps. Every file's name and bytes are
+// reserved up front, so a read or a write allocates only what the engine
+// takes (the bytes it reads, the names it lists) and frees again, as an SD
+// card would. (MemoryStorage logs each read path, which a count would see.)
+// Counts the role reads by kind, so a test can say which source served the
+// role.
+class CountingCard : public Storage {
+ public:
+  explicit CountingCard(const std::map<std::string, std::string>& files, std::size_t spare = 8) {
+    files_.resize(files.size() + spare);
+    std::size_t i = 0;
+    for (const auto& f : files) {
+      files_[i].used = true;
+      files_[i].name = f.first;
+      files_[i].data = f.second;
+      ++i;
+    }
+    for (File& f : files_) {
+      f.name.reserve(128);
+      f.data.reserve(f.data.size() > detail::kMaxSaveRecordBytes ? f.data.size() : detail::kMaxSaveRecordBytes);
+    }
+  }
+
+  ReadResult read(const std::string& path, std::size_t maxBytes) override {
+    if (endsWith(path, ".tpk")) {
+      ++packageReads;
+    } else if (endsWith(path, ".toml") && !endsWith(path, "adventure.toml")) {
+      ++roleTomlReads;
+    }
+    for (const File& f : files_) {
+      if (f.used && f.name == path) {
+        return f.data.size() > maxBytes ? statusRead(ReadResult::Status::TooLarge) : okRead(f.data);
+      }
+    }
+    return statusRead(ReadResult::Status::Missing);
+  }
+
+  bool write(const std::string& path, const std::string& data) override {
+    if (failWrites) {
+      return false;
+    }
+    for (File& f : files_) {
+      if (f.used && f.name == path) {
+        f.data.assign(data);  // within its reserve: no allocation
+        return true;
+      }
+    }
+    for (File& f : files_) {
+      if (!f.used) {
+        f.used = true;
+        f.name.assign(path);
+        f.data.assign(data);
+        return true;
+      }
+    }
+    return false;  // full
+  }
+
+  // The first path components of the files at the root; only the root is
+  // ever listed (the library).
+  ListResult listDirectories(const std::string& path, std::size_t maxEntries) override {
+    ListResult r;
+    r.status = ListResult::Status::Ok;
+    if (!path.empty()) {
+      r.status = ListResult::Status::Missing;
+      return r;
+    }
+    for (const File& f : files_) {
+      const std::size_t slash = f.name.find('/');
+      if (!f.used || slash == std::string::npos) {
+        continue;
+      }
+      const std::string dir = f.name.substr(0, slash);
+      bool seen = false;
+      for (const std::string& n : r.names) {
+        seen = seen || n == dir;
+      }
+      if (!seen) {
+        r.names.push_back(dir);
+      }
+    }
+    if (r.names.size() > maxEntries) {
+      r.names.clear();
+      r.status = ListResult::Status::TooMany;
+    }
+    return r;
+  }
+
+  bool failWrites = false;
+  int packageReads = 0;
+  int roleTomlReads = 0;
+
+ private:
+  struct File {
+    bool used = false;
+    std::string name;
+    std::string data;
+  };
+
+  static bool endsWith(const std::string& s, const char* tail) {
+    const std::string_view t(tail);
+    return s.size() >= t.size() && s.compare(s.size() - t.size(), t.size(), t) == 0;
+  }
+
+  std::vector<File> files_;  // sized and reserved in the constructor, never grown
+};
+
+// The example adventure, and in package mode each role's compiled package
+// beside its TOML, as the host compiler stages them on a card.
+std::map<std::string, std::string> exampleCard(bool packages) {
+  std::map<std::string, std::string> files = exampleContent().files;
+  if (packages) {
+    MemoryStorage view;
+    view.files = files;
+    for (const char* stem : {"archivist", "gardener"}) {
+      const std::string tpk = std::string("example/") + stem + ".tpk";
+      std::string package;
+      std::string error;
+      REQUIRE_MESSAGE(host::compilePackageAt(view, tpk, package, error), error);
+      files[tpk] = package;
+    }
+  }
+  return files;
+}
+
+// Holds the suite's role source for one test: the suite also runs with every
+// role read from its package (TANDEM_ROLE_SOURCE=package), which would
+// otherwise turn the TOML half into a second package half.
+class RoleSourceMode {
+ public:
+  explicit RoleSourceMode(bool packages) : before_(detail::compiledRolesForTests()) {
+    detail::setCompiledRolesForTests(packages);
+  }
+  ~RoleSourceMode() { detail::setCompiledRolesForTests(before_); }
+  RoleSourceMode(const RoleSourceMode&) = delete;
+  RoleSourceMode& operator=(const RoleSourceMode&) = delete;
+
+ private:
+  bool before_;
+};
+
+// Escape to the in-game menu, then its entry by number.
+void pickFromMenu(Game& g, const std::string& entry) {
+  g.tick(1000000);
+  for (int guard = 0; guard < 10 && g.snapshot().screen == "message"; ++guard) {
+    press(g, Key::Enter);
+    g.tick(1000000);
+  }
+  press(g, Key::Escape);
+  REQUIRE(g.snapshot().screen == "menu");
+  const std::string text = g.screenText();
+  const std::size_t at = text.find(". " + entry);
+  REQUIRE(at != std::string::npos);
+  REQUIRE(at > 0);
+  g.handleKey(characterKey(text[at - 1]));
+}
+
+// The role's state after a play: the cabinet opened, the note taken.
+void openTheCabinet(Game& g) {
+  REQUIRE(chooseAction(g, "Try the cabinet dials"));
+  answerPrompt(g, "4127");
+  g.tick(1000000);
+}
+
+}  // namespace
+
+TEST_CASE("leaving a role keeps nothing made for it, through either exit, in both role sources") {
+  for (const bool packages : {false, true}) {
+    for (const bool toAdventures : {false, true}) {
+      CAPTURE(packages);
+      CAPTURE(toAdventures);
+      const RoleSourceMode mode(packages);
+      CountingCard content(exampleCard(packages));
+      CountingCard saves({});
+      Game::Options options;
+      options.library = true;
+      options.compiledRoles = packages;
+      Game g(content, saves, options);
+      const std::string exitEntry = toAdventures ? "Choose another adventure" : "Choose another role";
+      const std::string exitScreen = toAdventures ? "library" : "title";
+      const auto chooseArchivist = [&] {
+        if (toAdventures || g.snapshot().screen == "library") {
+          type(g, "1");  // the example adventure
+        }
+        REQUIRE(g.snapshot().screen == "title");
+        type(g, "1");  // the archivist
+        REQUIRE(g.snapshot().roleId == "archivist");
+      };
+
+      // Once round first: the adventure and the library are read again at
+      // every role choice, so the count compares like with like.
+      chooseArchivist();
+      pickFromMenu(g, exitEntry);
+      REQUIRE(g.snapshot().screen == exitScreen);
+      const Live before = live();
+
+      // A fresh role, played and saved, then left.
+      chooseArchivist();
+      openTheCabinet(g);
+      REQUIRE(g.snapshot().flags == std::vector<std::string>{"cabinet_open"});
+      pickFromMenu(g, exitEntry);
+      REQUIRE(g.snapshot().screen == exitScreen);
+      CHECK(live().blocks == before.blocks);
+      CHECK(live().bytes == before.bytes);
+
+      // The same role resumed from its save, then left.
+      chooseArchivist();
+      REQUIRE(g.snapshot().flags == std::vector<std::string>{"cabinet_open"});
+      REQUIRE(g.snapshot().items == std::vector<std::string>{"note"});
+      pickFromMenu(g, exitEntry);
+      REQUIRE(g.snapshot().screen == exitScreen);
+      CHECK(live().blocks == before.blocks);
+      CHECK(live().bytes == before.bytes);
+
+      // Which source served the role.
+      CHECK((content.packageReads > 0) == packages);
+      CHECK((content.roleTomlReads > 0) == !packages);
+    }
+  }
+}
+
+TEST_CASE("leaving a role resumed with flags its content doesn't mention keeps none of them") {
+  for (const bool packages : {false, true}) {
+    CAPTURE(packages);
+    const RoleSourceMode mode(packages);
+    CountingCard content(exampleCard(packages));
+    CountingCard saves({});
+    Game::Options options;
+    options.adventureDir = "example";
+    options.compiledRoles = packages;
+    Game g(content, saves, options);
+    type(g, "1");  // the archivist, then back: the warm-up round
+    openTheCabinet(g);
+    pickFromMenu(g, "Choose another role");
+    REQUIRE(g.snapshot().screen == "title");
+
+    // Its save gains flags from content this one doesn't have (ADR-0004
+    // keeps them), long enough to be allocated by any standard library.
+    {
+      detail::PortableState kept;
+      kept.scene = "reading_room";
+      kept.flags = {"a_flag_from_another_version_of_the_content", "cabinet_open",
+                    "zz_another_flag_from_another_version_of_it"};
+      kept.items = {"note"};
+      const std::string record = detail::encodeSaveRecord(1000, "example", "archivist", kept);
+      REQUIRE(saves.write(detail::slotPath("example", "archivist", 0), record));
+      REQUIRE(saves.write(detail::slotPath("example", "archivist", 1), record));
+    }
+    const Live before = live();
+
+    type(g, "1");
+    REQUIRE(g.snapshot().flags.size() == 3);  // the kept flags are part of the state
+    pickFromMenu(g, "Choose another role");
+    REQUIRE(g.snapshot().screen == "title");
+    CHECK(live().blocks == before.blocks);
+    CHECK(live().bytes == before.bytes);
+  }
+}
+
+TEST_CASE("the unsaved-progress question: staying keeps the role and its progress; leaving keeps nothing of it") {
+  for (const bool packages : {false, true}) {
+    CAPTURE(packages);
+    const RoleSourceMode mode(packages);
+    CountingCard content(exampleCard(packages));
+    CountingCard saves({});
+    Game::Options options;
+    options.adventureDir = "example";
+    options.compiledRoles = packages;
+    Game g(content, saves, options);
+    type(g, "1");
+    pickFromMenu(g, "Choose another role");
+    REQUIRE(g.snapshot().screen == "title");
+    const Live before = live();
+
+    type(g, "1");
+    saves.failWrites = true;  // a card that takes no save: the progress is in memory only
+    openTheCabinet(g);
+    REQUIRE(g.snapshot().flags == std::vector<std::string>{"cabinet_open"});
+
+    pickFromMenu(g, "Choose another role");
+    REQUIRE(g.snapshot().screen == "menu");
+    REQUIRE(flatText(g).find("Leave without it?") != std::string::npos);
+    press(g, Key::Escape);  // stay
+    press(g, Key::Escape);  // back to the scene
+    REQUIRE(g.snapshot().screen == "scene");
+    CHECK(g.snapshot().roleId == "archivist");
+    CHECK(g.snapshot().flags == std::vector<std::string>{"cabinet_open"});
+    CHECK(g.snapshot().items == std::vector<std::string>{"note"});
+
+    pickFromMenu(g, "Choose another role");
+    REQUIRE(flatText(g).find("Leave without it?") != std::string::npos);
+    press(g, Key::Enter);  // leave anyway
+    REQUIRE(g.snapshot().screen == "title");
+    CHECK(live().blocks == before.blocks);
+    CHECK(live().bytes == before.bytes);
+  }
 }
