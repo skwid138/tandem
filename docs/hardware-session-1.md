@@ -2,7 +2,7 @@
 
 The runbook for the first hardware session ([#5](https://github.com/skwid138/tandem/issues/5)). One new, unprovisioned Cardputer ADV plays the game alone, with the merged image written at 0x0. It covers the target, the recovery path, factory-only data, wrong-device protection, then the stages in order, then what comes later. The general plan, with expectations for every stage, is [docs/hardware-validation-plan.md](hardware-validation-plan.md). This runbook is the exact procedure for session 1 and refers to the plan for details.
 
-**Nothing here has been executed.** Prepared 2026-12-10 from source, documentation and builds only. Every [HW] item is open until the owner runs it. Updated 2026-12-12: a verified factory backup is now a prerequisite to the first write, and every write checks it ([`factory_backup.py`](../firmware/cardputer/scripts/factory_backup.py)); the toolchain is named by `TOOLS`, so any checkout can run the session.
+**Run once: session 1, 2026-12-18 and 19** (firmware `911f512`; results kept privately, findings in [#27](https://github.com/skwid138/tandem/issues/27), folded in here on 2026-12-20). Prepared 2026-12-10 from source, documentation and builds only. A [HW] item stays open until a device session checks it; the findings session 1 established are labelled [V: session 1]. Updated 2026-12-12: a verified factory backup is now a prerequisite to the first write, and every write checks it ([`factory_backup.py`](../firmware/cardputer/scripts/factory_backup.py)); the toolchain is named by `TOOLS`, so any checkout can run the session.
 
 Labels: **[V]** verified against a cited primary source (or measured here) · **[S]** secondary source · **[I]** inference · **[HW]** needs physical validation · **[?]** unresolved.
 
@@ -122,7 +122,7 @@ The merged image covers 0x0 up to the end of the game app (about 0x0C1000; 0x0C0
 The owner's lab Cardputer, which holds a real MeshCore identity, may be on the same Mac. Layers against a write to it (layer 6 is of another kind: it ties every write to this device's verified backup, and says nothing about which device is on the port):
 
 1. **Physical:** unplug the lab device from the Mac for the whole session. Its MAC goes on a deny list instead.
-2. **Download mode only:** every esptool call in this runbook uses `--before no-reset --after no-reset`, so esptool never runs its reset sequence [V esptool v5.4.0 `loader.py`], and a device running firmware should not answer. Whether merely opening the port (macOS asserts DTR and RTS on open) can reset a running chip through its USB-Serial/JTAG controller is not established [I]. Layer 1, unplugging every other device, stays the primary protection.
+2. **Download mode only:** every esptool call in this runbook uses `--before no-reset --after no-reset`, so esptool never runs its reset sequence [V esptool v5.4.0 `loader.py`], and a device running firmware should not answer. Opening the port does reset a running chip through its USB-Serial/JTAG controller, even with DTR and RTS held inactive: the game restarts (`rst:0x15`, `reset=usb`) and doesn't enter download mode [V: hardware session 1's serial logs, 2026-12-18 and 19, `911f512`; kept privately]. Layer 1, unplugging every other device, stays the primary protection.
 3. **Port:** the target's port is the one that appears when the new device is plugged in (stage 1).
 4. **`identify`** ([`firmware/cardputer/scripts/device_gate.py`](../firmware/cardputer/scripts/device_gate.py), read-only): records the target only if it is an ESP32-S3 with exactly one MAC, 8 MB of flash, and secure boot and flash encryption off. Its MAC must be on no deny list. Its partition table at 0x8000 must be:
    - **well formed** by ESP-IDF's own rules: entries, then an end marker within 0xC00 bytes; an MD5 entry, if present, that matches the entries before it, with nothing after it; offsets aligned (app partitions to 64 KiB, the rest to 4 KiB), app sizes in 4 KiB steps; nothing below 0x9000, past 8 MB, or overlapping [V ESP-IDF v5.5.5 and v5.4.2 `gen_esp32part.py`, `flash_partitions.c`];
@@ -515,20 +515,21 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
    ```
 
    - It logs to `$EV/logs/device-monitor-<date>-<time>.log` and reconnects when the device restarts [V PlatformIO 6.2.0 `device/monitor`]. The port is usually the same as in download mode [I]; if not, `ls /dev | grep cu.usbmodem`. Quit with Ctrl+C. Each new monitor run starts a new log file; stage 9 reads them all.
-   - `--dtr 0 --rts 0` doesn't leave the lines alone: it drives both inactive when the monitor opens the port. Whether that, or opening the port at all, resets the chip on this controller is [?][HW]. A reset there only restarts the game, and the next status line's `reset=` says why.
-   - This monitor reconnects, so it follows the planned power-ups of stages 5, 6, 8 and 9. Quit it before any download-mode step ([above](#before-every-download-mode-step)).
+   - **Opening the port restarts the game**, even with `--dtr 0 --rts 0` (`rst:0x15 (USB_UART_CHIP_RESET)`; the status lines say `reset=usb`) [V: session 1's serial logs, five times, 2026-12-18 and 19]. So each power-up's own boot shows only as a fragment, and the logged boot is the restart that follows. A monitor started or reconnected mid-play restarts the game. **The order that avoids this: start or reconnect the monitor, wait for the `boot` line, then play.**
+   - This monitor reconnects, so it follows the planned power-ups of stages 5, 6, 8 and 9. Each reconnect restarts the game once, as above. Quit it before any download-mode step ([above](#before-every-download-mode-step)).
+   - **Keep the Mac awake for the whole session:** on power, lid open, and `caffeinate -dims` running in another Terminal tab until the session ends. A sleeping Mac stops reading the port, and the firmware drops status lines (`dropped` above 0), which makes stage 9 `incomplete` [V: session 1, `dropped=124` after the Mac slept].
 
-3. Press **Enter** in the monitor. Lines printed before the monitor opened are lost, so any input from the host repeats the `boot` line, then adds a current `ask` line ([format](../firmware/cardputer/README.md#status-lines)).
+3. **Wait for the `boot` line** in the monitor: the monitor's open restarted the game, so the line is fresh. If it's missing (the monitor opened late), press **Enter** in the monitor: any input from the host repeats the `boot` line, then adds a current `ask` line ([format](../firmware/cardputer/README.md#status-lines)).
 
 - **Expect, on screen:** "No SD card" with two lines of help and "Enter: try again.", in a 6 × 8 font, right way up, not mirrored; the version line at the bottom equals `fw=` and the build. Photograph it. The text is readable at arm's length [HW].
 - **Expect, on serial:** `[tandem] status v=1 ev=boot ...` with `flash_refused=0 formats_refused=0`, a `boot=` id and `reset=poweron` (or `usb`), and, from firmware that reports the display, `disp_w=240 disp_h=135`; then `ev=ask`. Record `heap_total`, `heap_free`, `heap_largest` from the `boot` line.
-- **Upside down, but otherwise right** (landscape, nothing clipped, `disp_w=240 disp_h=135`): the rotation the firmware sets (0) is not yet confirmed on a device, and 2 is the same landscape turned 180°. Stop, record it with a photo, and report it: the fix is a rebuild with rotation 2, and no recovery is needed.
+- **Upside down, but otherwise right** (landscape, nothing clipped, `disp_w=240 disp_h=135`): the rotation the firmware sets (0) was confirmed upright on a device on 2026-12-20 (`daff25b`, [#25](https://github.com/skwid138/tandem/issues/25)), and 2 is the same landscape turned 180°. Upside down now means a regression: stop, record it with a photo, and report it. The fix is a rebuild, and no recovery is needed.
 - **Failure:** a blank, white or garbled screen; wrong orientation (other than upside down, above) or colours, or `disp_w`/`disp_h` other than 240/135; a reboot loop (repeated `ev=boot` lines whose `up_ms` restarts near zero); `flash_refused` or `formats_refused` above 0. Then stop, keep the log and a photo, and use [Recovery](#recovery-path).
 
 ### Stage 6: SD access and content loading — **Approval** (covers stages 6–9)
 
-1. Unplug USB. Insert the card. Connect USB. Keep the monitor running: it reconnects. Press Enter in it once the screen shows.
-2. **Expect:** within a couple of seconds, the library with one entry, "The Two Keys" (the firmware lists every adventure on the card, #2). Choose it (`1` or Enter): the title screen. On serial, `ev=boot` (a new `boot=` id, `reset=poweron`) then `ev=start` (the library scanned). Record `heap_free` and `heap_largest` of `start`.
+1. Unplug USB. Insert the card. Connect USB. Keep the monitor running: it reconnects, which restarts the game once (stage 5). **Wait for the new `boot` line before choosing anything.**
+2. **Expect:** within a couple of seconds, the library with one entry, "The Two Keys" (the firmware lists every adventure on the card, #2). Choose it (`1` or Enter): the title screen. On serial, `ev=boot` (a new `boot=` id; `reset=usb` after the monitor's reconnect, or `poweron`) then `ev=start` (the library scanned). Record `heap_free` and `heap_largest` of `start`.
 3. Choose a role (`1`, or `;` `.` and Enter). **Expect:** the role's first scene; on serial `ev=slow` with `key_us` (the role load time) and the heap right after it.
 - **Failure:** "No SD card" with the card in (mount or bus problem: unplug USB, reseat the card, connect again, once; then stop. Don't use the screen's Enter retry with the card being moved: that is a powered insertion); "The content folder is missing." or "No adventures: …" (the path on the card); the engine's error screen (record its text); a reboot.
 - **Not in session 1: the retry path with a powered insertion.** Inserting the card while the device runs is excluded by the owner's decision (2026-12-11). The slot has no card-detect line, and whether a powered insertion is electrically safe is [HW]. It moves to a separately approved later stage, with the other card-while-running steps.
@@ -537,9 +538,10 @@ Use a USB card reader. A built-in SD slot may report itself as internal [S], and
 
 On the game's screens (the mapping table is in [docs/keyboard.md](keyboard.md); every key is checked with the diagnostics build in stage 10):
 
-- Move through choices with bare `;` `.` and with Fn + `;` `.`; Enter selects. In a scene, bare `` ` `` and Fn + `` ` `` (Escape) open the in-game menu ([plan stage 5](hardware-validation-plan.md#stage-5-play-cardputer)).
+- Move through choices with bare `;` `.` and with Fn + `;` `.`; Enter selects. **In a scene, Enter shows the actions** once the text has appeared; then choose one with `;` `.` and Enter, or its digit [V: session 1].
+- Bare `` ` `` and Fn + `` ` `` (Escape) open the in-game menu from a scene ([plan stage 5](hardware-validation-plan.md#stage-5-play-cardputer)). Elsewhere **Escape steps back one screen at a time**, so leaving a deep screen takes several presses [V: session 1].
 - At a prompt, type a short answer quickly, with Backspace, and with Shift for capitals.
-- Hold an arrow and Backspace: they repeat after about half a second.
+- Hold **Fn + an arrow**, and Backspace: they repeat after about half a second. **Bare `;` and `.` move one step and don't repeat**: they are characters, and only the arrows and Backspace repeat ([keyboard.md](keyboard.md#what-the-keys-do-in-the-game)) [V: session 1].
 - Type as fast as you can for half a minute.
 
 **Expect:** every key acts once; no missed, doubled or stuck keys; nothing typed ends up in the wrong place. Responsiveness feels immediate [HW: judgement; `key_max_us` in the play lines is the handling time]. **Failure:** write down which key, what happened, and whether Fn or Shift was held.
@@ -547,7 +549,9 @@ On the game's screens (the mapping table is in [docs/keyboard.md](keyboard.md); 
 ### Stage 8: save and load across a power cycle
 
 1. Play a few actions into the role. Photograph the scene. Each action that saves gives an `ev=slow` line if it took 20 ms or more.
-2. Unplug USB. Wait 5 s. Connect USB. Press Enter in the monitor once the screen shows: it replays the boot line for stage 9's evidence.
+   - **The first action that saves on a freshly prepared card pauses for over a second,** because the game creates the save folders then. Later saves are much faster. A player may notice the pause. [V: session 1: 1,246 ms for the first save, 57–131 ms after it. A later session, on the same card with saves already on it: 238 ms for an adventure's first save into its own new folder, 78–121 ms after it.]
+   - A save above 1 s is a finding only after that first one.
+2. Unplug USB. Wait 5 s. Connect USB. The monitor reconnects and restarts the game once (stage 5). **Wait for the new `boot` line** before choosing anything: it is stage 9's evidence of this power-up.
 3. **Expect:** the title screen, then the same role resumes where it was (choose the role again if the title asks).
 4. Unplug USB (the third power-up's run ends here; the monitor keeps waiting). Take the card out and put it into the Mac's card reader. List what the game wrote, and compare the whole card with stage 4's manifest:
 
@@ -570,7 +574,7 @@ On the game's screens (the mapping table is in [docs/keyboard.md](keyboard.md); 
 
 ### Stage 9: memory, stack and frame timing (from the logs)
 
-1. USB unplugged, put the card back into the device. Connect USB: the fourth power-up. Press Enter in the monitor once the screen shows (it replays the boot line), choose the adventure and the role you played: it resumes again.
+1. USB unplugged, put the card back into the device. Connect USB: the fourth power-up. Wait for the new `boot` line (the monitor's reconnect restarts the game once, stage 5), then choose the adventure and the role you played: it resumes again.
 2. Play on for at least two minutes with text appearing (the typewriter), without a power cycle, so that at least 12 `ev=play` lines are logged from this run (one every 10 s while playing; play a little longer to be safe).
 3. In the second window, quit the monitor (Ctrl+C), and judge every log of the session as session 1's evidence. Run this before stage 10: the diagnostics build logs to the same folder, and its software reset (`sw`) is not a session 1 power-up.
 
@@ -671,7 +675,7 @@ The ROM's own data area near the top of SRAM1 is handed back to the heap once th
 | `disp_w`, `disp_h` | the display's size once its rotation is set (firmware that reports it) | 240 and 135; anything else: stop, the picture is turned or clipped (the summary reports it as a problem) |
 | `render_avg_us`, `render_max_us` | the engine drawing a frame into RAM | record [?]; frame time is render + push |
 | `frames` | frames pushed per 10 s window. The game pushes only when the screen changes, and at most 30 per second | 0 while idle, up to 300 while text appears |
-| `key_max_us`, `key_us` (`ev=slow`) | key handling time; slow lines are role loads and saves (SD writes with `fsync`) | record load and save times; a save above 1 s is a finding [I] |
+| `key_max_us`, `key_us` (`ev=slow`) | key handling time; slow lines are role loads and saves (SD writes with `fsync`) | record load and save times; a save above 1 s is a finding [I], except the first save on a freshly prepared card (stage 8) |
 | `dropped` | lines the firmware didn't send because the port had no room (by design; the game never waits for the console) | not a device fault, but lines are missing from the logs: session 1's evidence needs 0 (stage 9) |
 | `flash_refused`, `formats_refused` | writes the flash guard refused | **must be 0**; anything else, stop and report |
 | `boot`, `reset` | an id drawn at each boot, and why the chip reset (`esp_reset_reason`) | `poweron` or `usb` for each planned power-up, `sw` after the diagnostics' `reset`; `panic`, a watchdog (`int_wdt`, `task_wdt`, `wdt`), `brownout` or `unknown` is a finding |
@@ -679,6 +683,8 @@ The ROM's own data area near the top of SRAM1 is handed back to the heap once th
 ## Later stages (not session 1)
 
 - **Later sessions on this device** copy this session's `target.json` into their own evidence folder (`/bin/cp`, byte for byte), set `BK` to this session's evidence folder for `backup_ok` (the original, never [its copy](#the-second-copy-of-the-evidence)), and use `check` only. `identify` refuses this device from now on, because the game's layout has a SPIFFS partition. That is by design: `identify` is for first contact.
+
+- **Later sessions with session 1's card** gate every card step with `card_check.py volume` against stage 4's record. That record includes the reader's place in the Mac's USB tree (`DeviceTreePath`), which can change when the reader or a dock is re-plugged or the Mac's cables are moved. **If the volume check refuses only because `DeviceTreePath` differs:** identify the card again with stage 4, steps 1 and 2, into a new record (`card-target-2.json` or the later session's own folder; a record is never edited or replaced). Check the printed fields against the card in your hand, then use the new record. Any other difference: stop. [V: a later session, 2026-12-20: the same card, reader and port, after the Mac was moved; only `DeviceTreePath` differed.]
 
 - Keyboard soak, power (battery only, USB unplugged during play, low battery, a key held at start): [plan stages 3 and 5b](hardware-validation-plan.md#stages).
 - With the Cap fitted, antenna first (plan stage 6), and as a Launcher guest beside MeshCore (plan stage 7, cardputer-lab's procedure and gates).
