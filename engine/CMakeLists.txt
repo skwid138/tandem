@@ -5,6 +5,7 @@ set(TANDEM_ENGINE_SOURCES
   src/loader.cpp
   src/toml_impl.cpp
   src/rules.cpp
+  src/role_source.cpp
   src/walkthrough.cpp
   src/font_6x10.cpp
   src/save.cpp
@@ -29,6 +30,13 @@ target_include_directories(tandem_engine PUBLIC include PRIVATE src)
 target_link_libraries(tandem_engine PRIVATE tomlplusplus)
 target_compile_features(tandem_engine PUBLIC cxx_std_17)
 target_compile_options(tandem_engine PRIVATE ${TANDEM_ENGINE_FLAGS})
+# The engine's tests stand failing role sources in through a hook
+# (role_source.hpp). It is compiled only into a build with the tests, so the
+# firmware (engine/library.json) and a desktop build without tests have no
+# process-wide hook and no indirect call where a role opens.
+if(TANDEM_BUILD_TESTS)
+  target_compile_definitions(tandem_engine PRIVATE TANDEM_TEST_HOOKS=1)
+endif()
 
 # The firmware builds the engine as the Arduino framework's C++20 (forcing
 # gnu++17 there drags Matter, Bluetooth and Wi-Fi into the link through
@@ -46,7 +54,9 @@ set_target_properties(tandem_engine_cxx20_check PROPERTIES
 # The device's libstdc++ reaches <iomanip> (std::quoted, std::put_time...) through
 # toml.hpp's <chrono> in C++20 mode; Apple's libc++ doesn't. Forcing those
 # headers in makes an unqualified call that ADL would resolve to a std::
-# function fail here first, as it would on the device.
+# function fail here first, as it would on the device. Like the firmware, it is
+# compiled without the tests' hook (TANDEM_TEST_HOOKS), so every desktop build
+# compiles both forms.
 target_compile_options(tandem_engine_cxx20_check PRIVATE ${TANDEM_ENGINE_FLAGS}
   "SHELL:-include iomanip" "SHELL:-include chrono" "SHELL:-include sstream")
 
@@ -70,6 +80,7 @@ if(TANDEM_BUILD_TESTS)
     tests/test_cues.cpp
     tests/test_sound.cpp
     tests/test_library.cpp
+    tests/test_content_seam.cpp
   )
   # The tests exercise the facade and, for the pure modules (text rules,
   # layout, save records), their internal headers in src/.
@@ -80,6 +91,7 @@ if(TANDEM_BUILD_TESTS)
   target_compile_definitions(tandem_engine_tests PRIVATE
     TANDEM_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../content"
     TANDEM_ENGINE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
+    TANDEM_TEST_HOOKS=1
   )
   target_compile_options(tandem_engine_tests PRIVATE
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror

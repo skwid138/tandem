@@ -28,6 +28,17 @@ The engine knows nothing about SDL, Arduino, M5Stack, MeshCore, radios or Launch
 
 `Storage` has one optional hook, `refresh()`, with a default that does nothing and succeeds. The engine calls it just before it reads its storage again at the player's request (Enter on the error screen, or `Game::reloadContent()`): once per request, on the content storage and then on the saves storage (once if both are one object), never by itself or in a loop. After a save failed, the engine also calls it on the saves storage once before the next save attempt (the player's next state-changing action), so a card put back mid-game takes saves again; the saves storage must therefore be able to remount on its own. A backend on removable media re-establishes access there: a card pulled and put back leaves a stale mount, so the firmware remounts the SD card. It returns false while the medium is unavailable; the engine then reads nothing and stays on the error screen. It must not create, change or delete any file.
 
+## Content seam (candidate)
+
+How `Game` and the rules read a role's content, whatever holds it (`engine/src/role_source.hpp`). Today only the TOML model holds it; the seam exists so that a compiled-content source, whichever residency is chosen after the hardware baseline, plugs in without another change to `Game`, the rules or the saves. Internal: the facade and `Storage` are unchanged.
+
+- **Global data is always resident:** scene ids, items, flag names and the start, which saves, resume, the inventory and the rules need at any time (`RoleSource`).
+- **Scenes only through a lease:** `SceneLease` holds one scene resident and is reference-counted, so the scene being played, an action's source while its result message shows (after a move the message is the source's title and text), and a destination acquired before an action commits can overlap. Two leases suffice for every transition; a restart releases the message's source first.
+- **Acquire before commit:** a move's destination, a restart's start scene and the scene a role resumes in are acquired before any effect, save or slot write. If an acquire fails, nothing has changed: the role stops on the error screen with its progress in memory, as a failed reload does, and Enter carries on from it. The one exception, unchanged: a restart confirmed from the error screen writes the start state while the content isn't loaded.
+- **Representation-neutral views:** the rules take `SceneRef`, `ActionRef`, `ConditionList` and `IndexList`, valid while the lease is held. Errors name the file the source reads (`<dir>/<file>: <problem>`).
+- **A reload lets the content go before it reads anything again,** so the old model and a fresh parse are never resident together.
+- With the TOML model an acquire can't fail, so play is as before. `engine/tests/test_content_seam.cpp` exercises the failure contract through a test-only stand-in source (`detail::setRoleSourceWrapperForTests`, compiled only into a desktop build with its tests, never into the firmware), and the mutation check covers its guards (CS1-CS11).
+
 ## Adventure library (issue #2)
 
 One firmware can offer every adventure on the card; each adventure and role keeps its own saves.
