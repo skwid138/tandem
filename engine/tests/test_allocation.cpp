@@ -415,23 +415,27 @@ TEST_CASE("leaving a role keeps nothing made for it, through either exit, in bot
       options.library = true;
       options.compiledRoles = packages;
       Game g(content, saves, options);
+      REQUIRE(g.snapshot().screen == "library");
+      type(g, "1");  // the example adventure
+      REQUIRE(g.snapshot().screen == "title");
+      // The baseline: no role chosen yet, on the screen the exit leads to.
+      // Choosing a role reads the adventure and the library again, into
+      // fresh objects, so they count the same either way.
       const std::string exitEntry = toAdventures ? "Choose another adventure" : "Choose another role";
       const std::string exitScreen = toAdventures ? "library" : "title";
+      if (toAdventures) {
+        press(g, Key::Escape);  // back to the library, the adventure read once
+        REQUIRE(g.snapshot().screen == "library");
+      }
+      const Live before = live();
       const auto chooseArchivist = [&] {
-        if (toAdventures || g.snapshot().screen == "library") {
-          type(g, "1");  // the example adventure
+        if (toAdventures) {
+          type(g, "1");
         }
         REQUIRE(g.snapshot().screen == "title");
         type(g, "1");  // the archivist
         REQUIRE(g.snapshot().roleId == "archivist");
       };
-
-      // Once round first: the adventure and the library are read again at
-      // every role choice, so the count compares like with like.
-      chooseArchivist();
-      pickFromMenu(g, exitEntry);
-      REQUIRE(g.snapshot().screen == exitScreen);
-      const Live before = live();
 
       // A fresh role, played and saved, then left.
       chooseArchivist();
@@ -464,17 +468,9 @@ TEST_CASE("leaving a role resumed with flags its content doesn't mention keeps n
     const RoleSourceMode mode(packages);
     CountingCard content(exampleCard(packages));
     CountingCard saves({});
-    Game::Options options;
-    options.adventureDir = "example";
-    options.compiledRoles = packages;
-    Game g(content, saves, options);
-    type(g, "1");  // the archivist, then back: the warm-up round
-    openTheCabinet(g);
-    pickFromMenu(g, "Choose another role");
-    REQUIRE(g.snapshot().screen == "title");
-
-    // Its save gains flags from content this one doesn't have (ADR-0004
-    // keeps them), long enough to be allocated by any standard library.
+    // The archivist's save holds flags from content this one doesn't have
+    // (ADR-0004 keeps them), long enough to be allocated by any standard
+    // library.
     {
       detail::PortableState kept;
       kept.scene = "reading_room";
@@ -483,8 +479,12 @@ TEST_CASE("leaving a role resumed with flags its content doesn't mention keeps n
       kept.items = {"note"};
       const std::string record = detail::encodeSaveRecord(1000, "example", "archivist", kept);
       REQUIRE(saves.write(detail::slotPath("example", "archivist", 0), record));
-      REQUIRE(saves.write(detail::slotPath("example", "archivist", 1), record));
     }
+    Game::Options options;
+    options.adventureDir = "example";
+    options.compiledRoles = packages;
+    Game g(content, saves, options);
+    REQUIRE(g.snapshot().screen == "title");
     const Live before = live();
 
     type(g, "1");
@@ -493,6 +493,7 @@ TEST_CASE("leaving a role resumed with flags its content doesn't mention keeps n
     REQUIRE(g.snapshot().screen == "title");
     CHECK(live().blocks == before.blocks);
     CHECK(live().bytes == before.bytes);
+    CHECK((content.packageReads > 0) == packages);
   }
 }
 
@@ -506,8 +507,6 @@ TEST_CASE("the unsaved-progress question: staying keeps the role and its progres
     options.adventureDir = "example";
     options.compiledRoles = packages;
     Game g(content, saves, options);
-    type(g, "1");
-    pickFromMenu(g, "Choose another role");
     REQUIRE(g.snapshot().screen == "title");
     const Live before = live();
 
@@ -532,5 +531,6 @@ TEST_CASE("the unsaved-progress question: staying keeps the role and its progres
     REQUIRE(g.snapshot().screen == "title");
     CHECK(live().blocks == before.blocks);
     CHECK(live().bytes == before.bytes);
+    CHECK((content.packageReads > 0) == packages);
   }
 }
