@@ -701,6 +701,35 @@ The ROM's own data area near the top of SRAM1 is handed back to the heap once th
   - any other consequential durability experiment.
 - **Audio** (placeholder, if audio lands): its validation steps go here. At least the heap and stack cost (I²S DMA buffers, any audio task's stack), CPU time against frame timing, behaviour at boot (no pop, nothing loud), volume and mute, and that the ES8311 codec at I²C 0x18 doesn't disturb the keyboard on the same bus.
 
+## Later sessions: bounded approval and checkpoints
+
+The owner's decision of 2026-12-19, restated on 2026-12-20, for sessions after session 1.
+
+**Approvals:**
+- **No approval needed:** host-side builds, tests, fixture staging, digests and evidence analysis.
+- **One approval per bounded session:** ordinary non-destructive testing on the designated test device and its identified card. The approval names the device, the card and the session's checkpoints. It covers:
+  - connecting the device, and the serial capture (each open restarts the game, stage 5);
+  - key presses;
+  - USB power cycles;
+  - moving the card between the **unpowered** device and the Mac;
+  - read-only card checks.
+- **Approved individually, just before each:**
+  - every flash write;
+  - every card write, including adding content;
+  - a card erase or format;
+  - a partition change;
+  - powered card insertion or removal, which is its own later stage (above);
+  - anything destructive or consequential;
+  - any other device.
+- **Unchanged:** the automated gates stay in every chain. That's `check`, `backup_ok` and the digests before a write, and `card_check.py` and `card_manifest.py` around card steps. So is the never-list (side switch, the Cap and any radio, one Cardputer at a time).
+
+**Checkpoints:**
+- Split a session into checkpoints that are useful on their own. A short window then ends at a checkpoint, and the next window resumes at the first one not done. A checkpoint run again replaces its earlier run in the analysis.
+- **A fresh boot for each measurement that needs one.** `heap_min` is the boot's low-water mark, so a role load's peak (`heap_free` before the key − `heap_min` after it) is valid only when that load lowered `heap_min`. Give each role's first measured load its own boot. A monitor start or reconnect restarts the game, which gives a fresh boot without a power cycle.
+- **Read the state just before each key.** Each byte from the host gives an `ask` line, so a capture that sends one every half second records the role list's `heap_free` and `heap_largest` just before each load, without anyone pressing Enter.
+- **No routine erase:** reuse the identified card and add content to it. A fresh filesystem is needed only to reproduce the first-save pause (stage 8), with its own approval.
+- **Serial evidence instead of photos where it is enough:** `disp_w`/`disp_h`, `fw=`, load and save times, heap and stack. A photo or a look is still needed for what the lines can't show, such as upright versus upside down, or whether a resume landed on the right scene.
+
 ## Later stage: error recovery with Enter (#1)
 
 Not one of session 1's stages above. Run it in a later, separately approved session (it handles the card while the device runs), with a build that includes #1: Enter on the engine's error screen then tries again. With the library (#2), the footer is `Enter: try again  Esc: menu  ;/.`. Expectations, failure signs and recovery are in [plan stage 5c](hardware-validation-plan.md#stage-5c-error-recovery-with-enter-cardputer-1).

@@ -1,6 +1,6 @@
 # Hardware validation plan: Cardputer ADV firmware
 
-A first plan for the owner to check the firmware on a real Cardputer ADV. Writing firmware to a device, opening a serial port and pulling power during a write are owner actions, and each stage needs the owner's approval when it is run. An approval covers one stage; it never carries over to a retry, a rollback or the next stage.
+A first plan for the owner to check the firmware on a real Cardputer ADV. Writing firmware to a device, opening a serial port and pulling power during a write are owner actions, and each stage needs the owner's approval when it is run. An approval covers one stage, or one bounded session of non-destructive checkpoints that the approval lists (owner decision, 2026-12-19; flash writes, card writes and erases are still approved one at a time: [runbook](hardware-session-1.md#later-sessions-bounded-approval-and-checkpoints)). It never carries over to a retry, a rollback or the next stage.
 
 Status: firmware built and checked automatically (see [docs/research/embedded-platform.md](research/embedded-platform.md)). Hardware session 1 ([#5](https://github.com/skwid138/tandem/issues/5)) ran on 2026-12-18 and 19; its corrections to the runbook are tracked in [#27](https://github.com/skwid138/tandem/issues/27). **Hardware-validated so far:** the display's orientation, size and frame push time ([#25](https://github.com/skwid138/tandem/issues/25), 2026-12-20). The rest is not yet validated.
 
