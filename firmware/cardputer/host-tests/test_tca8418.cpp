@@ -35,7 +35,7 @@ tandem::cardputer::KeyCodes codesOnGrid(int x, int y) {
 
 // A TCA8418 with a key-event FIFO, an interrupt status register and the
 // event counter, enough for the drain logic.
-class FakeChip final : public Tca8418Bus {
+class FakeChip : public Tca8418Bus {
  public:
   std::deque<std::uint8_t> fifo;
   std::uint8_t intStat = 0;
@@ -263,4 +263,127 @@ TEST_CASE("activity or a released line resets the stuck-interrupt watch") {
   CHECK_FALSE(w.update(false, false, 2 * kStuckInterruptMs + 2));  // line high: fine
   CHECK_FALSE(w.update(true, false, 3 * kStuckInterruptMs));
   CHECK_FALSE(w.update(true, false, 4 * kStuckInterruptMs - 1));
+}
+
+// Normal batches through applyKeyBatch, and the edges of the full-FIFO rule
+// (independent review of the fix, 2026-12-20).
+namespace {
+std::uint8_t idOf(int x, int y) { return static_cast<std::uint8_t>(y * kKeyColumns + x); }
+tandem::cardputer::KeyCodes codesX(int x, int y) {
+  namespace m5key = tandem::cardputer::m5key;
+  if (x == 13 && y == 0) return {m5key::kBackspace, m5key::kBackspace, m5key::kDelete};
+  return codesOnGrid(x, y);
+}
+}  // namespace
+
+TEST_CASE("a normal batch keeps held keys across polls and reports no overflow") {
+  FakeChip chip;
+  KeyTranslator keys;
+  std::string typed;
+  const auto type = [&typed](const tandem::KeyEvent& e) { typed += e.ch; };
+  chip.push(rawFor(1, 2, true));  // Shift down, poll 1
+  CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 0, codesOnGrid, type));
+  chip.push(rawFor(2, 2, true));  // a, poll 2
+  chip.push(rawFor(2, 2, false));
+  CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 5, codesOnGrid, type));
+  CHECK(typed == "A");
+}
+
+TEST_CASE("nine events are not an overflow") {
+  FakeChip chip;
+  for (int i = 0; i < 9; ++i) chip.push(rawFor(1, 1, i % 2 == 0));
+  CHECK_FALSE(drainKeyEvents(chip).overflow);
+}
+
+TEST_CASE("a release in the next batch for a forgotten key does nothing") {
+  FakeChip chip;
+  chip.flagsOverflow = false;
+  KeyTranslator keys(RepeatTiming{400, 50});
+  int events = 0;
+  const auto count = [&events](const tandem::KeyEvent&) { ++events; };
+  chip.push(rawFor(1, 2, true));    // Shift down
+  chip.push(rawFor(13, 0, true));   // Backspace down
+  for (int i = 0; i < 8; ++i) chip.push(rawFor(1, 1, false));  // q releases of an unheld key: no-ops
+  chip.push(rawFor(1, 1, true));    // lost
+  CHECK(applyKeyBatch(keys, drainKeyEvents(chip), 0, codesX, count));
+  CHECK(events == 1);  // Backspace once
+  CHECK_FALSE(keys.repeat(10000));
+  chip.push(rawFor(13, 0, false));  // Backspace up, untracked now
+  chip.push(rawFor(1, 2, false));   // Shift up, untracked now
+  CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 20000, codesX, count));
+  CHECK(events == 1);
+  CHECK_FALSE(keys.repeat(30000));
+  const auto a = keys.press(idOf(2, 2), codesOnGrid(2, 2), 30000);
+  REQUIRE(a);
+  CHECK(a->ch == 'a');
+}
+
+TEST_CASE("a partial read after an I2C failure still resets on a full FIFO") {
+  struct Failing : FakeChip {
+    int okPops = 3;
+    bool read(std::uint8_t r, std::uint8_t& v) override {
+      if (r == reg::kKeyEventA && okPops-- <= 0) return false;
+      return FakeChip::read(r, v);
+    }
+  } chip;
+  chip.flagsOverflow = false;
+  chip.push(rawFor(1, 2, true));  // Shift down
+  for (int i = 0; i < 10; ++i) chip.push(rawFor(1, 1, i % 2 == 0));
+  KeyTranslator keys;
+  std::string typed;
+  const auto type = [&typed](const tandem::KeyEvent& e) { typed += e.ch; };
+  const Drained d = drainKeyEvents(chip);
+  CHECK_FALSE(d.ok);
+  CHECK(d.overflow);
+  CHECK(d.count == 3);
+  CHECK(applyKeyBatch(keys, d, 0, codesOnGrid, type));
+  CHECK(typed == "Q");
+  const auto a = keys.press(idOf(2, 2), codesOnGrid(2, 2), 10);
+  REQUIRE(a);
+  CHECK(a->ch == 'a');
+}
+
+TEST_CASE("a count register above 10 reads at most 10 and counts as overflow") {
+  struct Over : FakeChip {
+    bool read(std::uint8_t r, std::uint8_t& v) override {
+      if (r == reg::kKeyLockEventCount) { v = 0x7F; ++reads; return true; }  // KLEC=15, lock bits set
+      return FakeChip::read(r, v);
+    }
+  } chip;
+  for (int i = 0; i < 10; ++i) chip.push(rawFor(1, 1, true));
+  const Drained d = drainKeyEvents(chip);
+  CHECK(d.overflow);
+  CHECK(d.count == 10);
+}
+
+TEST_CASE("the cost of the full-FIFO rule: ten events with none lost forget a Shift still held") {
+  FakeChip chip;
+  KeyTranslator keys;
+  std::string typed;
+  const auto type = [&typed](const tandem::KeyEvent& e) { typed += e.ch; };
+  chip.push(rawFor(1, 2, true));  // Shift down and kept held
+  for (int i = 0; i < 9; ++i) chip.push(rawFor(1, 1, i % 2 == 0));
+  REQUIRE(chip.intStat == reg::kIntKey);  // nothing lost
+  CHECK(applyKeyBatch(keys, drainKeyEvents(chip), 0, codesOnGrid, type));
+  chip.push(rawFor(2, 2, true));  // a, Shift still physically held
+  CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 5, codesOnGrid, type));
+  CHECK(typed == "QQQQQa");  // documented cost: lower case
+}
+
+TEST_CASE("releases in normal batches release modifiers and stop the repeat") {
+  FakeChip chip;
+  KeyTranslator keys(RepeatTiming{400, 50});
+  std::string typed;
+  const auto type = [&typed](const tandem::KeyEvent& e) { typed += e.key == tandem::Key::Backspace ? '<' : e.ch; };
+  chip.push(rawFor(1, 2, true));    // Shift down
+  chip.push(rawFor(2, 2, true));    // a
+  chip.push(rawFor(1, 2, false));   // Shift up
+  chip.push(rawFor(13, 0, true));   // Backspace down
+  CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 0, codesX, type));
+  chip.push(rawFor(13, 0, false));  // Backspace up, next poll
+  CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 5, codesX, type));
+  CHECK_FALSE(keys.repeat(10000));
+  chip.push(rawFor(2, 2, true));
+  CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 10000, codesX, type));
+  CHECK(typed == "A<a");
 }
