@@ -387,3 +387,31 @@ TEST_CASE("releases in normal batches release modifiers and stop the repeat") {
   CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 10000, codesX, type));
   CHECK(typed == "A<a");
 }
+
+// Suggested by an independent review: the two cases the mutation check left open.
+TEST_CASE("an overflow flag with fewer than ten events queued still counts") {
+  // A flag raised after one poll read the status is seen on the next poll,
+  // with a short FIFO (if the chip raises the flag with CFG = 0 at all).
+  FakeChip chip;
+  chip.push(rawFor(1, 2, true));  // Shift down; its release was the lost event
+  chip.intStat |= reg::kIntOverflow;
+  KeyTranslator keys;
+  std::string typed;
+  const auto type = [&typed](const tandem::KeyEvent& e) { typed += e.ch; };
+  CHECK(applyKeyBatch(keys, drainKeyEvents(chip), 0, codesOnGrid, type));
+  const auto a = keys.press(idOf(2, 2), codesOnGrid(2, 2), 10);
+  REQUIRE(a);
+  CHECK(a->ch == 'a');
+}
+
+TEST_CASE("releasing another key in the same column doesn't stop a repeat") {
+  FakeChip chip;
+  KeyTranslator keys(RepeatTiming{400, 50});
+  int events = 0;
+  const auto count = [&events](const tandem::KeyEvent&) { ++events; };
+  chip.push(rawFor(13, 1, true));   // a key in Backspace's column, down first
+  chip.push(rawFor(13, 0, true));   // Backspace down and held: the repeat starts
+  chip.push(rawFor(13, 1, false));  // the other key up
+  CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 0, codesX, count));
+  CHECK(keys.repeat(400));
+}
