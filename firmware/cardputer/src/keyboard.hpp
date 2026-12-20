@@ -13,6 +13,38 @@
 
 namespace tandem::cardputer {
 
+// Columns of the printed grid: a key's id for the translator is
+// row * kKeyColumns + column.
+inline constexpr int kKeyColumns = 14;
+
+// Applies one drained batch to `keys` and passes every resulting event to
+// `deliver`; `codesAt(x, y)` gives a key's codes. After an overflow, events
+// were lost, maybe releases: every held key and modifier is forgotten rather
+// than kept "down" forever, and keys still held count again from their next
+// press. Returns whether the batch overflowed. Header-only so the host tests
+// run it without M5Cardputer.
+template <typename CodesAt, typename Deliver>
+bool applyKeyBatch(KeyTranslator& keys, const Drained& d, std::uint32_t nowMs, CodesAt codesAt,
+                   Deliver deliver) {
+  for (int i = 0; i < d.count; ++i) {
+    const KeyTransition& t = d.events[i];
+    const auto id = static_cast<std::uint8_t>(t.y * kKeyColumns + t.x);
+    const KeyCodes codes = codesAt(t.x, t.y);
+    if (t.pressed) {
+      if (const auto event = keys.press(id, codes, nowMs)) deliver(*event);
+    } else {
+      keys.release(id, codes);
+    }
+  }
+  // After the batch, not before: the chip keeps the oldest events and loses
+  // the newest (OVR_FLOW_M = 0, its reset value), so a press in this batch
+  // may have lost its release.
+  if (d.overflow) {
+    keys.reset();
+  }
+  return d.overflow;
+}
+
 class Keyboard {
  public:
   using Handler = void (*)(const KeyEvent&);

@@ -110,7 +110,9 @@ TEST_CASE("a full FIFO of ten events is drained in one poll") {
   const Drained d = drainKeyEvents(chip);
   CHECK(d.count == 10);
   CHECK(chip.fifo.empty());
-  CHECK_FALSE(d.overflow);
+  // A full FIFO can't be told apart from one that lost an eleventh event
+  // without the flag, so it counts as an overflow.
+  CHECK(d.overflow);
 }
 
 TEST_CASE("an overflow is reported so the caller can release every key") {

@@ -10,7 +10,6 @@ namespace {
 constexpr int kIntPin = 11;
 // The library's speed for this chip (Adafruit_TCA8418, M5Cardputer 1.2.0).
 constexpr std::uint32_t kI2cHz = 400000;
-constexpr int kColumns = 14;
 
 // The internal I2C bus (G8/G9) that M5Unified sets up for the ADV.
 class InternalBus final : public Tca8418Bus {
@@ -45,23 +44,9 @@ bool Keyboard::begin() {
 
 void Keyboard::poll(std::uint32_t nowMs, Handler handler) {
   const Drained d = drainKeyEvents(bus);
-  if (d.overflow) {
-    // Events were lost, maybe releases: forget every held key and modifier
-    // rather than keep one "down" forever. Keys still held count again from
-    // their next press.
+  if (applyKeyBatch(keys_, d, nowMs, codesAt, handler)) {
     ++overflows_;
-    keys_.reset();
     Serial.println("[tandem] keyboard FIFO overflowed; all keys released");
-  }
-  for (int i = 0; i < d.count; ++i) {
-    const KeyTransition& t = d.events[i];
-    const auto id = static_cast<std::uint8_t>(t.y * kColumns + t.x);
-    const KeyCodes codes = codesAt(t.x, t.y);
-    if (t.pressed) {
-      if (const auto event = keys_.press(id, codes, nowMs)) handler(*event);
-    } else {
-      keys_.release(id, codes);
-    }
   }
   if (const auto event = keys_.repeat(nowMs)) handler(*event);
 

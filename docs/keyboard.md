@@ -71,7 +71,10 @@ The firmware therefore starts M5Cardputer without its keyboard (`M5Cardputer.beg
 - **Setup:** ROW0–6 and COL0–7 as the keypad (the same 7 × 8 matrix as the library), FIFO emptied, interrupt status cleared.
 - **Every loop pass (about every 5 ms):** read the interrupt status and the event count over I²C, pop that many events (the whole FIFO), then clear exactly the status bits that were set. It never depends on INT edges, so it cannot lock up.
 - **Decoding:** key number `row * 10 + column + 1`, bit 7 = pressed, mapped to the printed grid with the library's formula; the key's codes come from the library's table (`getKeyValue`). Tested on the host for all 56 keys.
-- **Overflow:** if the chip reports a FIFO overflow, every key counts as released (the translator forgets held modifiers and stops any repeat). A key still held counts again from its next press.
+- **Overflow:** a poll counts an overflow when the chip raises OVR_FLOW_INT *or* its FIFO is full (10 events).
+  - **Why the full FIFO counts too:** the datasheet's overflow erratum (SCPS215G §8.6.4.1) can be read as raising the flag only when CFG enables it [?; HW]. The firmware leaves CFG at its reset value, 0, because CFG survives an ESP32 reset (the chip resets only at power-on or through its RESET pin, §8.4.1), and the next app would inherit it. M5Cardputer's reader, for one, would then see INT held low after an overflow [I].
+  - **What happens:** once the batch is applied, every key counts as released (the translator forgets held modifiers and stops any repeat). The release comes after the batch because the chip keeps the oldest events and loses the newest (OVR_FLOW_M = 0, its reset value), so a press in the batch may have lost its release. A key still held counts again from its next press.
+  - **The cost:** exactly ten events with none lost also count as an overflow, and forgetting held keys then is harmless.
 - **Recovery:** if INT stays low (or I²C keeps failing) for 500 ms while polls find nothing, the chip is set up again.
 - **Cost:** two or three I²C register reads per pass, about 0.2 ms at 400 kHz [I].
 
@@ -148,7 +151,7 @@ The proposals of the first round of this document (bare arrows and Escape, Backs
 - Physical legends vs the library table, including which keys carry printed arrows and "esc"/"del" [HW].
 - Ghosting with three-key chords; whether the ADV matrix really has no diodes [HW].
 - Repeat timings, and whether 5 ms polling feels immediate [HW].
-- FIFO overflow if the game blocks for long with keys being pressed: detected, and every key counts as released; how often it happens is not measured [HW].
+- FIFO overflow if the game blocks for long with keys being pressed: detected (by the flag or a full FIFO), and every key counts as released after the batch; how often it happens, and whether the chip raises the flag with CFG = 0, is not measured [HW].
 - The polled reader is new code on a chip nobody here has observed: the lock-up and the lost releases are inferred from the library's source, and the fix is tested against a fake chip only [HW: Stage 3 soak].
 - The firmware supports only the ADV: it fixes the board at build time. On an original Cardputer it would use the wrong keyboard reader [I].
 
