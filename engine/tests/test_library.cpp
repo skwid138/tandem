@@ -700,7 +700,7 @@ TEST_CASE("progress left without saving doesn't come back when the same role is 
   press(g, Key::Enter);  // leave without it
   REQUIRE(g.snapshot().screen == "library");
   type(g, "2");
-  type(g, "1");  // the same role, its file still broken: the slots are still open for it
+  type(g, "1");  // the same role, its file still broken: its slots were closed when it was left
   REQUIRE(g.snapshot().screen == "error");
   s.files["mini/solo.toml"] = role;
   saves.failAllWrites = false;

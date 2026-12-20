@@ -264,6 +264,9 @@ class CountingCard : public Storage {
   }
 
   ReadResult read(const std::string& path, std::size_t maxBytes) override {
+    if (path == unreadable) {
+      return statusRead(ReadResult::Status::Failed);
+    }
     if (endsWith(path, ".tpk")) {
       ++packageReads;
     } else if (endsWith(path, ".toml") && !endsWith(path, "adventure.toml")) {
@@ -329,6 +332,7 @@ class CountingCard : public Storage {
   }
 
   bool failWrites = false;
+  std::string unreadable;  // a file whose every read fails
   int packageReads = 0;
   int roleTomlReads = 0;
 
@@ -347,10 +351,26 @@ class CountingCard : public Storage {
   std::vector<File> files_;  // sized and reserved in the constructor, never grown
 };
 
+// Replaces every `from` in `text` with `to`, and says how many there were.
+int replaceAll(std::string& text, const std::string& from, const std::string& to) {
+  int count = 0;
+  for (std::size_t at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size())) {
+    text.replace(at, from.size(), to);
+    ++count;
+  }
+  return count;
+}
+
 // The example adventure, and in package mode each role's compiled package
-// beside its TOML, as the host compiler stages them on a card.
-std::map<std::string, std::string> exampleCard(bool packages) {
+// beside its TOML, as the host compiler stages them on a card. The
+// archivist's id may be replaced: adventure.toml declares it, and the
+// gardener's clues name it.
+std::map<std::string, std::string> exampleCard(bool packages, const std::string& archivistId = "archivist") {
   std::map<std::string, std::string> files = exampleContent().files;
+  if (archivistId != "archivist") {
+    REQUIRE(replaceAll(files.at("example/adventure.toml"), "id = \"archivist\"", "id = \"" + archivistId + "\"") == 1);
+    REQUIRE(replaceAll(files.at("example/gardener.toml"), "\"archivist:", "\"" + archivistId + ":") > 0);
+  }
   if (packages) {
     MemoryStorage view;
     view.files = files;
@@ -382,6 +402,8 @@ class RoleSourceMode {
 };
 
 // Escape to the in-game menu, then its entry by number.
+void chooseMenuEntry(Game& g, const std::string& entry);
+
 void pickFromMenu(Game& g, const std::string& entry) {
   g.tick(1000000);
   for (int guard = 0; guard < 10 && g.snapshot().screen == "message"; ++guard) {
@@ -389,6 +411,11 @@ void pickFromMenu(Game& g, const std::string& entry) {
     g.tick(1000000);
   }
   press(g, Key::Escape);
+  chooseMenuEntry(g, entry);
+}
+
+// Chooses an entry of the menu on screen.
+void chooseMenuEntry(Game& g, const std::string& entry) {
   REQUIRE(g.snapshot().screen == "menu");
   const std::string text = g.screenText();
   const std::size_t at = text.find(". " + entry);
@@ -502,9 +529,64 @@ TEST_CASE("leaving a role resumed with flags its content doesn't mention keeps n
 
 TEST_CASE("the unsaved-progress question: staying keeps the role and its progress; leaving keeps nothing of it") {
   for (const bool packages : {false, true}) {
+    for (const bool toAdventures : {false, true}) {
+      CAPTURE(packages);
+      CAPTURE(toAdventures);
+      const RoleSourceMode mode(packages);
+      CountingCard content(exampleCard(packages));
+      CountingCard saves({});
+      Game::Options options;
+      options.library = true;
+      options.compiledRoles = packages;
+      Game g(content, saves, options);
+      type(g, "1");  // the example adventure
+      REQUIRE(g.snapshot().screen == "title");
+      const std::string exitEntry = toAdventures ? "Choose another adventure" : "Choose another role";
+      const std::string exitScreen = toAdventures ? "library" : "title";
+      if (toAdventures) {
+        press(g, Key::Escape);  // back to the library, the adventure read once
+        REQUIRE(g.snapshot().screen == "library");
+      }
+      const Live before = live();
+
+      if (toAdventures) {
+        type(g, "1");
+      }
+      type(g, "1");  // the archivist
+      saves.failWrites = true;  // a card that takes no save: the progress is in memory only
+      openTheCabinet(g);
+      REQUIRE(g.snapshot().flags == std::vector<std::string>{"cabinet_open"});
+
+      pickFromMenu(g, exitEntry);
+      REQUIRE(g.snapshot().screen == "menu");
+      REQUIRE(flatText(g).find("Leave without it?") != std::string::npos);
+      press(g, Key::Escape);  // stay
+      press(g, Key::Escape);  // back to the scene
+      REQUIRE(g.snapshot().screen == "scene");
+      CHECK(g.snapshot().roleId == "archivist");
+      CHECK(g.snapshot().flags == std::vector<std::string>{"cabinet_open"});
+      CHECK(g.snapshot().items == std::vector<std::string>{"note"});
+
+      pickFromMenu(g, exitEntry);
+      REQUIRE(flatText(g).find("Leave without it?") != std::string::npos);
+      press(g, Key::Enter);  // leave anyway
+      REQUIRE(g.snapshot().screen == exitScreen);
+      CHECK(live().blocks == before.blocks);
+      CHECK(live().bytes == before.bytes);
+      CHECK((content.packageReads > 0) == packages);
+    }
+  }
+}
+
+TEST_CASE("leaving a role with a long id keeps nothing of it, in both role sources") {
+  // An id longer than any standard library keeps inside the string (15
+  // bytes in libstdc++, 22 in libc++), within the 32 the content allows.
+  const std::string longId = "archivist_of_the_long_quiet_hall";
+  REQUIRE(longId.size() == 32);
+  for (const bool packages : {false, true}) {
     CAPTURE(packages);
     const RoleSourceMode mode(packages);
-    CountingCard content(exampleCard(packages));
+    CountingCard content(exampleCard(packages, longId));
     CountingCard saves({});
     Game::Options options;
     options.adventureDir = "example";
@@ -514,26 +596,164 @@ TEST_CASE("the unsaved-progress question: staying keeps the role and its progres
     const Live before = live();
 
     type(g, "1");
-    saves.failWrites = true;  // a card that takes no save: the progress is in memory only
+    REQUIRE(g.snapshot().roleId == longId);
     openTheCabinet(g);
-    REQUIRE(g.snapshot().flags == std::vector<std::string>{"cabinet_open"});
-
     pickFromMenu(g, "Choose another role");
-    REQUIRE(g.snapshot().screen == "menu");
-    REQUIRE(flatText(g).find("Leave without it?") != std::string::npos);
-    press(g, Key::Escape);  // stay
-    press(g, Key::Escape);  // back to the scene
-    REQUIRE(g.snapshot().screen == "scene");
-    CHECK(g.snapshot().roleId == "archivist");
-    CHECK(g.snapshot().flags == std::vector<std::string>{"cabinet_open"});
-    CHECK(g.snapshot().items == std::vector<std::string>{"note"});
-
-    pickFromMenu(g, "Choose another role");
-    REQUIRE(flatText(g).find("Leave without it?") != std::string::npos);
-    press(g, Key::Enter);  // leave anyway
     REQUIRE(g.snapshot().screen == "title");
     CHECK(live().blocks == before.blocks);
     CHECK(live().bytes == before.bytes);
     CHECK((content.packageReads > 0) == packages);
+  }
+}
+
+TEST_CASE("leaving from a saves error keeps nothing of the save the player was asked to play on from") {
+  for (const bool packages : {false, true}) {
+    CAPTURE(packages);
+    const RoleSourceMode mode(packages);
+    CountingCard content(exampleCard(packages));
+    // The archivist's newest save is in slot 0; slot 1 can't be read.
+    CountingCard saves({});
+    {
+      detail::PortableState progress;
+      progress.scene = "reading_room";
+      progress.flags = {"cabinet_open"};
+      progress.items = {"note"};
+      REQUIRE(saves.write(detail::slotPath("example", "archivist", 0),
+                          detail::encodeSaveRecord(1, "example", "archivist", progress)));
+    }
+    saves.unreadable = detail::slotPath("example", "archivist", 1);
+    Game::Options options;
+    options.library = true;
+    options.compiledRoles = packages;
+    Game g(content, saves, options);
+    REQUIRE(g.snapshot().screen == "library");
+
+    // The archivist's saves error, left through the one way out it offers,
+    // after asking (or not) to play on from the save that can be read. The
+    // error's own text stays until the next error replaces it, so the two
+    // are compared with each other.
+    const auto leaveFromTheError = [&](bool asked) {
+      type(g, "1");  // the example adventure
+      type(g, "1");  // the archivist
+      REQUIRE(g.snapshot().screen == "error");
+      press(g, Key::Escape);
+      if (asked) {
+        chooseMenuEntry(g, "Use the save that can still be read");
+        REQUIRE(flatText(g).find("Play on from the save that can still be read?") != std::string::npos);
+        press(g, Key::Escape);  // not confirmed
+      }
+      chooseMenuEntry(g, "Choose another adventure");
+      REQUIRE(g.snapshot().screen == "library");
+      return live();
+    };
+    leaveFromTheError(false);  // once first, so the error's text is there both times
+    const Live withoutAsking = leaveFromTheError(false);
+    const Live afterAsking = leaveFromTheError(true);
+    CHECK(afterAsking.blocks == withoutAsking.blocks);
+    CHECK(afterAsking.bytes == withoutAsking.bytes);
+    CHECK((content.packageReads > 0) == packages);
+  }
+}
+
+TEST_CASE("leaving from an error with progress held only in memory keeps none of it") {
+  for (const bool packages : {false, true}) {
+    CAPTURE(packages);
+    const RoleSourceMode mode(packages);
+    CountingCard content(exampleCard(packages));
+    CountingCard saves({});
+    saves.failWrites = true;  // nothing is ever saved: each round starts fresh
+    Game::Options options;
+    options.library = true;
+    options.compiledRoles = packages;
+    Game g(content, saves, options);
+    REQUIRE(g.snapshot().screen == "library");
+    const std::string roleFile = packages ? "example/archivist.tpk" : "example/archivist.toml";
+    const std::string role = content.read(roleFile, 1u << 20).data;
+
+    // The archivist, played (or not) on a card that takes no save, then its
+    // file broken and the content reloaded: the error screen holds what was
+    // played in memory. Left through the error's way out. The error's own
+    // text stays until the next error replaces it, so the two rounds are
+    // compared with each other.
+    const auto leaveFromTheError = [&](bool played) {
+      type(g, "1");  // the example adventure
+      type(g, "1");  // the archivist
+      REQUIRE(g.snapshot().screen == "scene");
+      if (played) {
+        openTheCabinet(g);
+        REQUIRE(g.snapshot().flags == std::vector<std::string>{"cabinet_open"});
+      }
+      REQUIRE(content.write(roleFile, "["));
+      g.reloadContent();
+      REQUIRE(g.snapshot().screen == "error");
+      press(g, Key::Escape);
+      chooseMenuEntry(g, "Choose another adventure");
+      if (played) {
+        REQUIRE(flatText(g).find("Leave without it?") != std::string::npos);
+        press(g, Key::Enter);  // leave anyway
+      }
+      REQUIRE(g.snapshot().screen == "library");
+      REQUIRE(content.write(roleFile, role));
+      return live();
+    };
+    leaveFromTheError(false);  // once first, so the error's text is there both times
+    const Live unplayed = leaveFromTheError(false);
+    const Live played = leaveFromTheError(true);
+    CHECK(played.blocks == unplayed.blocks);
+    CHECK(played.bytes == unplayed.bytes);
+    CHECK((content.packageReads > 0) == packages);
+  }
+}
+
+TEST_CASE("closing the save slots frees everything they keep of the role") {
+  // Ids at the 32-character limit, longer than any standard library keeps
+  // inside the string (15 bytes in libstdc++, 22 in libc++), like the
+  // slots' paths.
+  const std::string adventureId = "an_adventure_with_a_long_id_here";
+  const std::string roleId = "a_role_with_an_id_just_as_long_x";
+  REQUIRE(adventureId.size() == 32);
+  REQUIRE(roleId.size() == 32);
+  CountingCard saves({});
+  detail::PortableState progress;
+  progress.scene = "a_scene_with_a_long_id_like_them";
+  progress.flags = {"a_flag_with_a_long_name_like_them"};
+  progress.items = {"an_item_with_a_long_name_as_well"};
+  REQUIRE(saves.write(detail::slotPath(adventureId, roleId, 0),
+                      detail::encodeSaveRecord(1, adventureId, roleId, progress)));
+  saves.unreadable = detail::slotPath(adventureId, roleId, 1);
+  detail::SaveSlots slots(saves);
+  const Live before = live();
+
+  // One slot can't be read: the slots keep the other's record for the
+  // player to agree to, and the path of the one that can't.
+  {
+    detail::PortableState out;
+    REQUIRE(slots.open(adventureId, roleId, out) == detail::SaveSlots::Found::Unavailable);
+    REQUIRE(slots.hasReadableRecord());
+    REQUIRE(slots.unreadablePath() == saves.unreadable);
+  }
+  slots.close();
+  CHECK_FALSE(slots.isFor(adventureId, roleId));
+  CHECK(live().blocks == before.blocks);
+  CHECK(live().bytes == before.bytes);
+
+  // Both read: the slots keep the newest record, and a save replaces it.
+  saves.unreadable.clear();
+  {
+    detail::PortableState out;
+    REQUIRE(slots.open(adventureId, roleId, out) == detail::SaveSlots::Found::Record);
+    REQUIRE(slots.save(out));
+  }
+  slots.close();
+  CHECK_FALSE(slots.isFor(adventureId, roleId));
+  CHECK(live().blocks == before.blocks);
+  CHECK(live().bytes == before.bytes);
+
+  // Closed slots open again as before any open().
+  {
+    detail::PortableState out;
+    CHECK(slots.open(adventureId, roleId, out) == detail::SaveSlots::Found::Record);
+    CHECK(out.scene == progress.scene);
+    CHECK(slots.save(out));
   }
 }
