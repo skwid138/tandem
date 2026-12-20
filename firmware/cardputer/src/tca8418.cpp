@@ -40,10 +40,11 @@ Drained drainKeyEvents(Tca8418Bus& bus) {
   const int pending = count & 0x0F;
   // A full FIFO counts as an overflow even without OVR_FLOW_INT: the
   // datasheet's erratum (SCPS215G section 8.6.4.1) can be read as raising
-  // the flag only when CFG enables it, and CFG is left at its reset value
-  // because it survives an ESP32 reset into the next app. Exactly ten events
-  // with none lost also count: nothing stays latched, though a key still held
-  // is forgotten until it is pressed again.
+  // the flag only when CFG enables it. The firmware never writes CFG, which
+  // survives an ESP32 reset into the next app; it runs with whatever CFG it
+  // finds (0 after power-on). Exactly ten events with none lost also count:
+  // nothing stays latched, though a key still held is forgotten until it is
+  // pressed again.
   d.overflow = (status & reg::kIntOverflow) != 0 || pending >= reg::kFifoDepth;
   for (int i = 0; i < pending && i < reg::kFifoDepth; ++i) {
     std::uint8_t raw = 0;

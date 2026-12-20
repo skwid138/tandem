@@ -36,9 +36,14 @@ bool applyKeyBatch(KeyTranslator& keys, const Drained& d, std::uint32_t nowMs, C
       keys.release(id, codes);
     }
   }
-  // After the batch, not before: the chip keeps the oldest events and loses
-  // the newest (OVR_FLOW_M = 0, its reset value), so a press in this batch
-  // may have lost its release.
+  // After the batch, not before: with OVR_FLOW_M = 0 the chip keeps the
+  // oldest events and loses the newest, so a press in this batch may have
+  // lost its release. The firmware never writes CFG, so OVR_FLOW_M is 0 after
+  // power-on but inherited from the app before an ESP32 reset. With it set,
+  // the chip loses the oldest events instead and this order still leaves
+  // nothing latched (docs/keyboard.md, Overflow). Firmware that sets it, for
+  // example to enable the overflow flag (the erratum, SCPS215G section
+  // 8.6.4.1, needs both bits), must move the reset before the batch.
   if (d.overflow) {
     keys.reset();
   }
