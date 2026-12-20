@@ -13,7 +13,7 @@ Building never touches a device. Uploading, monitoring or anything else that ope
 ## Layout
 
 ```text
-platformio.ini        pinned platform, packages, libraries; two environments
+platformio.ini        pinned platform, packages, libraries; four environments
 src/main.cpp          setup, loop, error and notice screens, SD mount, radio NSS
 src/keyboard.*        polls the keyboard controller, delivers KeyEvents
 src/tca8418.*         keyboard controller: decode, drain, recover (pure C++, host-tested)
@@ -82,7 +82,7 @@ Don't set these, on the command line or in `platformio.ini`:
 
 Before linking, it checks that the one `tandem-engine` library actually compiled came from this checkout's `engine/`. It prints `engine_guard: tandem-engine compiled from <path>`. If it refuses a link, delete the file it names; the next build links the right engine.
 
-**It can't stop everything.** PlatformIO installs libraries and creates the build folder before any `pre:` script runs. So with a shared `PLATFORMIO_LIBDEPS_DIR`, `pio run` can still write a link into the other checkout's folder before the guard refuses. Then both checkouts refuse to build until you delete it, which fails safe. CI checks that the pre-link check actually ran in both environments.
+**It can't stop everything.** PlatformIO installs libraries and creates the build folder before any `pre:` script runs. So with a shared `PLATFORMIO_LIBDEPS_DIR`, `pio run` can still write a link into the other checkout's folder before the guard refuses. Then both checkouts refuse to build until you delete it, which fails safe. CI checks that the pre-link check actually ran in every environment it builds (all four).
 
 **Building another checkout or a worktree:** one installation, wherever its one-time setup ran, serves every checkout. `TOOLS` is the `.cache` folder that holds it (`platformio/` and `pio-venv/`): the main checkout's after the setup above, or whichever checkout's `.cache` the setup actually ran in. Don't download a second copy, and don't move a working one; check what exists first (`"$TOOLS/pio-venv/bin/pio" --version` prints 6.2.0). Set `TOOLS`, and `WT` to the checkout to build, as absolute paths:
 
@@ -102,6 +102,10 @@ An incremental build over objects from another commit can differ. The commit tim
 |---|---|
 | `cardputer` (default) | the firmware |
 | `cardputer-diag` | hardware validation, after a key press: SD self-test, a measured library scan and content load (time, heap, stack), frame-push timing, a screen showing every key event and the keyboard reader's recoveries; typing `reset` and Enter restarts in software (no game) |
+| `cardputer-d2` | **candidate, opt-in:** the game, reading each role from its compiled package (`<stem>.tpk`) instead of parsing its TOML (`-D TANDEM_COMPILED_ROLES=1`, `Game::Options::compiledRoles`). Version `X.Y.Z-d2+g<commit>`. The same saves as `cardputer`. Not hardware-validated [HW] |
+| `cardputer-d2-diag` | the diagnostics build of `cardputer-d2`: measures the library scan and a role's load from its package |
+
+`cardputer` and `cardputer-diag` read TOML, as before; they contain the package reader too, unused (the engine compiles every source file), and the d2 environments differ from them only by the one define and the `-d2` version suffix. Building all four: `pio run -e cardputer -e cardputer-diag -e cardputer-d2 -e cardputer-d2-diag`.
 
 Outputs, in `firmware/cardputer/.pio/build/<environment>/` (git-ignored; never commit them):
 
@@ -166,6 +170,8 @@ python3 -I firmware/cardputer/scripts/test_status_summary.py
 ## SD card
 
 FAT32 (FAT12/16 also work; exFAT does not). Copy each adventure's directory to `/tandem/adventures/<directory>/`.
+
+- **For `cardputer-d2`:** copy what `tandem-headless compile --content content --adventure <dir> --out <staged>` staged in `<staged>/<dir>` instead (`adventure.toml` and one `.tpk` per role), and compile again after every content edit. Each build reads only its own files, and both write the same saves, but only while the packages are compiled from the TOML beside them: the device doesn't notice a package compiled before an edit, and progress the older content doesn't know is dropped from the next save (ADR-0004's rule for content that changed). Stage only the compile's output, and check a staged folder with `walkthrough --compiled --packages` before copying it. See [content-format.md, Compiled role packages](../../docs/content-format.md#compiled-role-packages).
 
 - **The library:** the game opens on the engine's library screen (`Game::Options::library`). It lists every directory in `/tandem/adventures` by title, in directory-name order: up to 16, hidden names (`.…`) skipped. A directory whose `adventure.toml` doesn't load is listed as unplayable. Two directories with the same `id` are both refused, because they would share saves. A card with one adventure shows a one-entry library.
 - **Saves:** each adventure keeps its saves under its own `id`, in `/tandem/saves/<id>/slot0/<role>.sav` and `slot1/`; the firmware creates those folders. Choosing another adventure and coming back resumes where each one was.
@@ -244,4 +250,4 @@ cd firmware/cardputer
 - `src/main.cpp` sets the loop task's stack to 16 KB (content loading needs more than Arduino's 8 KB), mounts the SD card with two file slots (each costs 4 KB of heap), sets the USB serial transmit buffer to 2 KB (status lines), and pushes at most about 30 frames per second. After a crash, watchdog or brownout reset it waits for a key before loading content.
 - M5Cardputer is started without its keyboard reader (`begin(cfg, false)`); `src/keyboard.cpp` reads the TCA8418 itself (docs/keyboard.md, "Our own reader"). Don't turn the library's reader back on.
 - toml++ is configured only by the engine (`engine/src/toml_config.hpp`); the firmware adds just its include path. Don't define `TOML_*` macros here.
-- `scripts/stack_bound.py` computes the static worst-case stack of a built image (measurement only): `python3 -I firmware/cardputer/scripts/stack_bound.py firmware/cardputer/.pio/build/cardputer/firmware.elf --toolchain .cache/platformio/packages/toolchain-xtensa-esp-elf/bin`, from the repository root.
+- `scripts/stack_bound.py` computes the static worst-case stack of a built image (measurement only): `python3 -I firmware/cardputer/scripts/stack_bound.py firmware/cardputer/.pio/build/cardputer/firmware.elf --toolchain .cache/platformio/packages/toolchain-xtensa-esp-elf/bin`, from the repository root. A root that objdump shows only as data words is an error, not a bound of 0; reached functions counted as 0 are listed as `UNDECODED` (tests: `scripts/test_stack_bound.py`).

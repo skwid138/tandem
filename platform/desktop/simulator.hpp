@@ -9,6 +9,7 @@
 
 #include <SDL.h>
 
+#include "compiling_storage.hpp"
 #include "host_storage.hpp"
 #include "key_mapping.hpp"
 #include "present_pacer.hpp"
@@ -80,8 +81,11 @@ class Simulator {
   struct View {
     std::string player;      // "p1", "p2"
     std::string fixedRole;   // from --role/--roles; empty: role selection
-    std::unique_ptr<host::HostStorage> content;
+    std::unique_ptr<host::HostStorage> disk;
+    // The disk, or with --compiled the compiler in front of it.
+    std::unique_ptr<host::CompilingStorage> compiling;
     std::unique_ptr<host::HostStorage> saves;
+    std::string loggedCompileError;  // the last compile error logged
     std::unique_ptr<Game> game;  // declared after its storages: destroyed first
     std::unique_ptr<Framebuffer> frame;
     SDL_Texture* texture = nullptr;
@@ -95,6 +99,8 @@ class Simulator {
   void startSound();
   // Hands every view's cues to its voice, or drops them while sound is off.
   void playCues();
+  // With --compiled: logs each view's newest compile error, once.
+  void logCompileErrors();
   void updateTitle();
   void compose();
   // True when a game or the chrome has something not yet presented.

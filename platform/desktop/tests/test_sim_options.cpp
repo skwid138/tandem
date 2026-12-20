@@ -116,3 +116,13 @@ TEST_CASE("--library offers every adventure; it takes no value and chooses adven
     CHECK(contains(bad.error, "--library"));
   }
 }
+
+TEST_CASE("--compiled reads roles from their packages; it takes no value") {
+  CHECK_FALSE(parseSimOptions({}).options.compiled);
+  const auto r = parseSimOptions({"--compiled", "--role", "archivist"});
+  REQUIRE(r.status == Status::Run);
+  CHECK(r.options.compiled);
+  const auto bad = parseSimOptions({"--compiled=yes"});
+  CHECK(bad.status == Status::UsageError);
+  CHECK(contains(bad.error, "--compiled takes no value"));
+}

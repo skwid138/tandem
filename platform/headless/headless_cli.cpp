@@ -10,11 +10,16 @@
 #include <random>
 #include <system_error>
 
+#include "compiling_storage.hpp"
 #include "cue_report.hpp"
 #include "host_storage.hpp"
 #include "json.hpp"
 #include "key_script.hpp"
+#include "package_writer.hpp"
 #include "png_writer.hpp"
+#include "role_source.hpp"  // packageFileFor
+#include "sha256.hpp"
+#include "source_comparison.hpp"
 #include "terminal_text.hpp"
 #include "tandem/framebuffer.hpp"
 #include "tandem/game.hpp"
@@ -32,9 +37,12 @@ constexpr const char* kHelp = R"(tandem-headless: play tandem adventures without
 
 Usage:
   tandem-headless walkthrough --content <root> --adventure <dir> [--role <id>]
+                              [--compiled [--packages <root>]]
   tandem-headless play --content <root> (--adventure <dir> --role <id> | --library)
-                       [--saves <dir>] [--keys <script> | --keys-file <path>]
+                       [--compiled] [--saves <dir>]
+                       [--keys <script> | --keys-file <path>]
                        [--screenshot <out.png>] [--screenshots-dir <dir>]
+  tandem-headless compile --content <root> --adventure <dir> --out <root>
   tandem-headless -h | --help
 
 Commands:
@@ -46,6 +54,13 @@ Commands:
                snapshot. Without --saves, saves go to a temporary directory
                that is removed afterwards, so every run starts fresh. Escape
                on a scene opens the in-game menu (screen "menu").
+  compile      Compile every role of <dir> to its package, as the device's
+               compiled-content firmware reads it, and stage <out>/<dir> for
+               the card: adventure.toml as it is and one <stem>.tpk per role
+               (no role TOML). All roles or nothing; <out>/<dir> must not
+               exist. The report lists each role's sizes and the SHA-256 of
+               its TOML and its package. The same content always gives the
+               same bytes.
 
 Options (an option's value may also be given as --option=value):
   --content <root>         directory holding adventures, e.g. content
@@ -54,6 +69,15 @@ Options (an option's value may also be given as --option=value):
   --library                play: start on the library of every adventure in
                            <root>; the key script chooses the adventure and
                            the role (not with --adventure or --role)
+  --compiled               play: read each role from its package, compiled
+                           fresh from the TOML (a folder from compile, with no
+                           role TOML, plays as it is). walkthrough: also play
+                           each walkthrough through the game from the TOML and
+                           from the package, comparing screens and save bytes
+                           after every step, and resumes along the way
+  --packages <root>        walkthrough --compiled: the packages to compare are
+                           the ones in <root> (compile's --out), not fresh
+  --out <root>             compile: where to stage <dir>
   --saves <dir>            play: keep saves in <dir> (created as needed)
   --keys <script>          play: the key script, inline
   --keys-file <path>       play: read the key script from a file
@@ -75,19 +99,21 @@ valid. Logs and errors go to stderr. play's report lists the game's sound
 cues in "cues", each with the step that made it (0: the start).
 
 Exit codes:
-  0  success: no walkthrough failed (skipped roles are fine), or play ended
-     on a non-error screen
-  1  soft failure: a walkthrough failed, play ended on the error screen, or
-     the adventure could not be loaded to list its roles
+  0  success: no walkthrough or comparison failed (skipped roles are fine),
+     play ended on a non-error screen, or compile staged every role
+  1  soft failure: a walkthrough or a comparison failed, play ended on the
+     error screen, a role didn't compile, or the adventure could not be
+     loaded to list its roles
   2  usage error, including a malformed key script
   3  missing dependency (reserved; the runner has none)
-  5  I/O failure: the content root or key file is unreadable, or a screenshot
-     could not be written
+  5  I/O failure: the content root or key file is unreadable, a screenshot
+     could not be written, or compile could not write its output
 )";
 
 struct Options {
   std::string command;
   bool library = false;
+  bool compiled = false;
   std::optional<std::string> content;
   std::optional<std::string> adventure;
   std::optional<std::string> role;
@@ -96,23 +122,27 @@ struct Options {
   std::optional<std::string> keysFile;
   std::optional<std::string> screenshot;
   std::optional<std::string> screenshotsDir;
+  std::optional<std::string> packages;
+  std::optional<std::string> out;
 };
 
 struct OptionSpec {
   const char* name;
   std::optional<std::string> Options::*field;
-  bool playOnly;
+  const char* onlyFor;  // the one command it applies to; nullptr: every command
 };
 
 const OptionSpec kOptionSpecs[] = {
-    {"--content", &Options::content, false},
-    {"--adventure", &Options::adventure, false},
-    {"--role", &Options::role, false},
-    {"--saves", &Options::saves, true},
-    {"--keys", &Options::keys, true},
-    {"--keys-file", &Options::keysFile, true},
-    {"--screenshot", &Options::screenshot, true},
-    {"--screenshots-dir", &Options::screenshotsDir, true},
+    {"--content", &Options::content, nullptr},
+    {"--adventure", &Options::adventure, nullptr},
+    {"--role", &Options::role, nullptr},
+    {"--saves", &Options::saves, "play"},
+    {"--keys", &Options::keys, "play"},
+    {"--keys-file", &Options::keysFile, "play"},
+    {"--screenshot", &Options::screenshot, "play"},
+    {"--screenshots-dir", &Options::screenshotsDir, "play"},
+    {"--packages", &Options::packages, "walkthrough"},
+    {"--out", &Options::out, "compile"},
 };
 
 bool isHelp(const std::string& arg) { return arg == "-h" || arg == "--help"; }
@@ -122,15 +152,15 @@ bool isHelp(const std::string& arg) { return arg == "-h" || arg == "--help"; }
 std::string parseOptions(const std::vector<std::string>& args, Options& o, bool& help) {
   help = false;
   if (args.empty()) {
-    return "missing command (walkthrough or play)";
+    return "missing command (walkthrough, play or compile)";
   }
   if (isHelp(args[0]) || args[0] == "help") {
     help = true;
     return {};
   }
   o.command = args[0];
-  if (o.command != "walkthrough" && o.command != "play") {
-    return "unknown command '" + o.command + "' (expected walkthrough or play)";
+  if (o.command != "walkthrough" && o.command != "play" && o.command != "compile") {
+    return "unknown command '" + o.command + "' (expected walkthrough, play or compile)";
   }
   for (std::size_t i = 1; i < args.size(); ++i) {
     const std::string& arg = args[i];
@@ -150,6 +180,16 @@ std::string parseOptions(const std::vector<std::string>& args, Options& o, bool&
       o.library = true;
       continue;
     }
+    if (name == "--compiled") {
+      if (o.command == "compile") {
+        return "option --compiled applies to walkthrough and play";
+      }
+      if (eq != std::string::npos) {
+        return "option --compiled takes no value";
+      }
+      o.compiled = true;
+      continue;
+    }
     const OptionSpec* spec = nullptr;
     for (const auto& candidate : kOptionSpecs) {
       if (name == candidate.name) {
@@ -159,8 +199,8 @@ std::string parseOptions(const std::vector<std::string>& args, Options& o, bool&
     if (spec == nullptr) {
       return "unknown option '" + arg + "' for " + o.command;
     }
-    if (spec->playOnly && o.command != "play") {
-      return std::string("option ") + spec->name + " applies to play only";
+    if (spec->onlyFor != nullptr && o.command != spec->onlyFor) {
+      return std::string("option ") + spec->name + " applies to " + spec->onlyFor + " only";
     }
     std::string value;
     if (eq != std::string::npos) {
@@ -187,6 +227,17 @@ std::string parseOptions(const std::vector<std::string>& args, Options& o, bool&
     }
   } else if (!o.adventure) {
     return "missing --adventure <dir>";
+  }
+  if (o.packages && !o.compiled) {
+    return "--packages compares packages: add --compiled";
+  }
+  if (o.command == "compile") {
+    if (o.role) {
+      return "compile stages every role of the adventure: drop --role";
+    }
+    if (!o.out) {
+      return "compile needs --out <root>";
+    }
   }
   if (o.command == "play") {
     if (!o.role && !o.library) {
@@ -222,6 +273,9 @@ Json baseReport(const Options& o) {
   }
   if (o.role) {
     report.set("role", Json::string(*o.role));
+  }
+  if (o.compiled) {
+    report.set("compiled", Json::boolean(true));
   }
   report.set("ok", Json::boolean(false));
   return report;
@@ -284,10 +338,45 @@ int runWalkthroughCommand(const Options& o, std::ostream& out, std::ostream& err
     }
   }
 
+  // The packages to compare: fresh from the TOML, or a staged folder.
+  std::unique_ptr<Storage> packages;
+  if (o.compiled) {
+    if (o.packages) {
+      if (!isDirectory(*o.packages)) {
+        return fail(report, kExitIo, "packages root is not a directory: " + *o.packages, out, err);
+      }
+      packages = std::make_unique<host::HostStorage>(*o.packages);
+    } else {
+      packages = std::make_unique<host::CompilingStorage>(content);
+    }
+  }
+
   bool noneFailed = true;
+  // A staged folder is what was compiled when it was staged: the TOML may
+  // have changed since. Its files must be what the TOML compiles to now, or
+  // the comparison would vouch for other content than the folder holds.
+  std::unique_ptr<host::CompilingStorage> fresh;
+  if (o.packages) {
+    fresh = std::make_unique<host::CompilingStorage>(content);
+    const std::string manifest = *o.adventure + "/adventure.toml";
+    const ReadResult a = content.read(manifest, detail::kMaxAdventureFileBytes);
+    const ReadResult b = packages->read(manifest, detail::kMaxAdventureFileBytes);
+    if (!b.ok() || b.data != a.data) {
+      noneFailed = false;
+      report.set("stagedAdventureToml", Json::string(b.ok() ? "differs" : "missing"));
+      logLine(err, "the staged adventure.toml isn't the content's: compile again");
+    } else {
+      report.set("stagedAdventureToml", Json::string("same"));
+    }
+  }
   Json results = Json::array();
   for (const auto& role : roles) {
-    const WalkthroughResult r = runWalkthrough(content, *o.adventure, role);
+    // With --compiled, under the compiler's limits: a role over the TOML
+    // path's is played on the device from its package only.
+    const WalkthroughResult r =
+        o.compiled ? runWalkthrough(content, *o.adventure, role, detail::kMaxCompiledRoleFileBytes,
+                                    detail::kMaxCompiledRoleValues)
+                   : runWalkthrough(content, *o.adventure, role);
     // A role without a walkthrough section is skipped: not run, not failed.
     noneFailed = noneFailed && (r.passed || r.skipped);
     Json entry = Json::object();
@@ -296,7 +385,6 @@ int runWalkthroughCommand(const Options& o, std::ostream& out, std::ostream& err
     entry.set("skipped", Json::boolean(r.skipped));
     entry.set("stepsRun", Json::number(static_cast<std::int64_t>(r.stepsRun)));
     entry.set("message", Json::string(r.message));
-    results.push(std::move(entry));
     if (r.passed) {
       logLine(err, role + ": passed (" + std::to_string(r.stepsRun) + " steps)");
     } else if (r.skipped) {
@@ -304,6 +392,48 @@ int runWalkthroughCommand(const Options& o, std::ostream& out, std::ostream& err
     } else {
       logLine(err, role + ": FAILED after " + std::to_string(r.stepsRun) + " steps: " + r.message);
     }
+    if (packages) {
+      const host::SourceComparison c = host::compareSources(content, *packages, *o.adventure, role);
+      noneFailed = noneFailed && (c.passed || c.skipped);
+      Json compiled = Json::object();
+      if (fresh) {
+        // The role's package, as staged and as the TOML compiles now.
+        std::string file;
+        std::string error;
+        detail::Adventure adventure;
+        if (detail::loadAdventure(content, *o.adventure, adventure, error)) {
+          const int i = adventure.findRole(role);
+          file = i < 0 ? std::string() : detail::packageFileFor(adventure.roles[static_cast<std::size_t>(i)].file);
+        }
+        const std::string path = *o.adventure + "/" + file;
+        const ReadResult staged = packages->read(path, detail::kMaxPackageBytes);
+        const ReadResult now = fresh->read(path, detail::kMaxPackageBytes);
+        const char* state = !staged.ok() ? "missing" : (now.ok() && now.data == staged.data ? "same" : "differs");
+        compiled.set("staged", Json::string(state));
+        if (std::string(state) != "same") {
+          noneFailed = false;
+          logLine(err, role + ": the staged " + file + " isn't what the TOML compiles to now: compile again");
+        }
+      }
+      compiled.set("passed", Json::boolean(c.passed));
+      compiled.set("skipped", Json::boolean(c.skipped));
+      compiled.set("packageOnly", Json::boolean(c.packageOnly));
+      compiled.set("stepsRun", Json::number(static_cast<std::int64_t>(c.stepsRun)));
+      compiled.set("savesCompared", Json::number(static_cast<std::int64_t>(c.savesCompared)));
+      compiled.set("resumesCompared", Json::number(static_cast<std::int64_t>(c.resumesCompared)));
+      compiled.set("message", Json::string(c.message));
+      entry.set("compiled", std::move(compiled));
+      if (c.passed && c.packageOnly) {
+        logLine(err, role + ": over the TOML path's limits; the package plays as the rules do (" +
+                         std::to_string(c.resumesCompared) + " resumes checked, no TOML Game to compare)");
+      } else if (c.passed) {
+        logLine(err, role + ": the package plays the same (" + std::to_string(c.savesCompared) + " saves, " +
+                         std::to_string(c.resumesCompared) + " resumes compared)");
+      } else if (!c.skipped) {
+        logLine(err, role + ": the package FAILED the comparison: " + c.message);
+      }
+    }
+    results.push(std::move(entry));
   }
   report.set("ok", Json::boolean(noneFailed));
   report.set("roles", std::move(results));
@@ -397,12 +527,18 @@ int runPlayCommand(const Options& o, std::ostream& out, std::ostream& err) {
     savesRoot = temporarySaves->path();
   }
 
-  host::HostStorage content(*o.content);
+  host::HostStorage disk(*o.content);
+  // --compiled: each role's package is compiled fresh from its TOML on
+  // every read, so a play never sees a stale package; a folder from
+  // compile, with no role TOML, is read as it is.
+  host::CompilingStorage compiling(disk);
+  Storage& content = o.compiled ? static_cast<Storage&>(compiling) : disk;
   host::HostStorage saves(savesRoot);
   // 64,800 bytes: on the heap, as the framebuffer contract asks.
   auto frame = std::make_unique<Framebuffer>();
-  Game game(content, saves,
-            o.library ? Game::Options{"", "", true} : Game::Options{*o.adventure, *o.role});
+  Game::Options options = o.library ? Game::Options{"", "", true} : Game::Options{*o.adventure, *o.role};
+  options.compiledRoles = o.compiled;
+  Game game(content, saves, options);
 
   Json shots = Json::array();
   std::string writeError;
@@ -453,6 +589,10 @@ int runPlayCommand(const Options& o, std::ostream& out, std::ostream& err) {
   const bool ok = snapshot.screen != "error";
   if (!ok) {
     logLine(err, "the game ended on its error screen: " + snapshot.error);
+    if (o.compiled && !compiling.lastError().empty()) {
+      logLine(err, "the compiler: " + compiling.lastError());
+      report.set("compileError", Json::string(compiling.lastError()));
+    }
   }
   report.set("ok", Json::boolean(ok));
   report.set("stepsRun", Json::number(static_cast<std::int64_t>(stepsRun)));
@@ -462,6 +602,76 @@ int runPlayCommand(const Options& o, std::ostream& out, std::ostream& err) {
   report.set("cues", std::move(cues));
   out << report.dump() << "\n";
   return ok ? kExitOk : kExitSoftFailure;
+}
+
+bool writeFile(const fs::path& path, const std::string& data) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out.write(data.data(), static_cast<std::streamsize>(data.size()));
+  out.close();
+  return static_cast<bool>(out);
+}
+
+int runCompileCommand(const Options& o, std::ostream& out, std::ostream& err) {
+  Json report = baseReport(o);
+  if (!isDirectory(*o.content)) {
+    return fail(report, kExitIo, "content root is not a directory: " + *o.content, out, err);
+  }
+  const fs::path target = fs::path(*o.out) / *o.adventure;
+  std::error_code ec;
+  if (fs::exists(target, ec) || ec) {
+    return usageError(err, target.string() + " exists: compile stages into a new folder");
+  }
+  host::HostStorage content(*o.content);
+  std::string adventureToml;
+  std::vector<host::CompiledRole> roles;
+  std::string error;
+  if (!host::compileAdventure(content, *o.adventure, adventureToml, roles, error)) {
+    return fail(report, kExitSoftFailure, error, out, err);
+  }
+  if (!fs::create_directories(target, ec) || ec) {
+    return fail(report, kExitIo, "cannot create " + target.string(), out, err);
+  }
+  // All or nothing, as the compile is: a folder with only some of the
+  // packages would stage some roles and leave the others' old packages.
+  // The folder is new (checked above), so removing it removes only this.
+  auto abandon = [&](const fs::path& file) {
+    std::error_code ignored;
+    fs::remove_all(target, ignored);
+    return fail(report, kExitIo, "cannot write " + file.string() + "; nothing was staged", out, err);
+  };
+  if (!writeFile(target / "adventure.toml", adventureToml)) {
+    return abandon(target / "adventure.toml");
+  }
+  Json list = Json::array();
+  for (const host::CompiledRole& r : roles) {
+    if (!writeFile(target / r.packageFile, r.package)) {
+      return abandon(target / r.packageFile);
+    }
+    Json entry = Json::object();
+    entry.set("role", Json::string(r.id));
+    entry.set("source", Json::string(r.sourceFile));
+    entry.set("sourceBytes", Json::number(static_cast<std::int64_t>(r.source.size())));
+    entry.set("sourceSha256", Json::string(host::sha256Hex(r.source)));
+    entry.set("package", Json::string(r.packageFile));
+    entry.set("packageBytes", Json::number(static_cast<std::int64_t>(r.package.size())));
+    entry.set("packageSha256", Json::string(host::sha256Hex(r.package)));
+    entry.set("globalBytes", Json::number(static_cast<std::int64_t>(r.stats.globalBytes)));
+    entry.set("largestChunkBytes", Json::number(static_cast<std::int64_t>(r.stats.largestChunk)));
+    entry.set("scenes", Json::number(static_cast<std::int64_t>(r.stats.scenes)));
+    entry.set("items", Json::number(static_cast<std::int64_t>(r.stats.items)));
+    entry.set("flags", Json::number(static_cast<std::int64_t>(r.stats.flags)));
+    entry.set("worstCaseSaveRecordBytes", Json::number(static_cast<std::int64_t>(r.stats.saveRecordBytes)));
+    list.push(std::move(entry));
+    logLine(err, r.id + ": " + std::to_string(r.source.size()) + " B of TOML -> " + r.packageFile + ", " +
+                     std::to_string(r.package.size()) + " B");
+  }
+  report.set("ok", Json::boolean(true));
+  report.set("out", Json::string(target.string()));
+  report.set("adventureSha256", Json::string(host::sha256Hex(adventureToml)));
+  report.set("packageLimitBytes", Json::number(static_cast<std::int64_t>(detail::kMaxPackageBytes)));
+  report.set("roles", std::move(list));
+  out << report.dump() << "\n";
+  return kExitOk;
 }
 
 }  // namespace
@@ -479,6 +689,9 @@ int runHeadless(const std::vector<std::string>& args, std::ostream& out, std::os
   }
   if (options.command == "walkthrough") {
     return runWalkthroughCommand(options, out, err);
+  }
+  if (options.command == "compile") {
+    return runCompileCommand(options, out, err);
   }
   return runPlayCommand(options, out, err);
 }

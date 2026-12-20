@@ -28,6 +28,9 @@ struct SimOptions {
   std::uint64_t frames = 0;
   // Play the games' cue sounds from the start (F10 toggles them anyway).
   bool sound = false;
+  // Read each role from its compiled package, compiled fresh from its TOML
+  // whenever that changes, as the compiled-content firmware reads it.
+  bool compiled = false;
 };
 
 struct SimOptionsResult {

@@ -66,6 +66,8 @@ The game is standalone firmware. It must build and run without any firmware swit
   - version `X.Y.Z+g<commit>`, shown on screen and on serial.
 
   Content and saves are versioned separately on the SD card, so a content update never changes the firmware digest.
+
+  The compiled-content candidate (`cardputer-d2`, version `X.Y.Z-d2+g<commit>`) is a separate image with its own digest and needs its own record and assessment. It reads compiled role packages from the card, made on the host by `tandem-headless compile` (whose report records each package's SHA-256); it writes the same saves in the same places as the default build.
 - **Every new firmware digest needs a fresh compatibility assessment** in the lab before it is installed next to a real MeshCore identity. An assessment holds for one Launcher version, one resident build and one layout. A new Launcher version brings its own bootloader, which decides the flash mode at boot.
 
 ## Deployment paths

@@ -8,7 +8,7 @@ How the project is built and checked, how to run each CI job on your own machine
 |---|---|---|
 | [`ci.yml`](../.github/workflows/ci.yml) (**CI**) | every pull request; pushes to `main` | engine, host storage, headless runner and desktop simulator (Linux and macOS), sanitizers, firmware host tests, the content validator on three Python versions, and the workflows themselves |
 | [`secret-scan.yml`](../.github/workflows/secret-scan.yml) | every pull request; pushes to `main` | gitleaks over the new commits, through the maintainer's shared reusable workflow |
-| [`firmware.yml`](../.github/workflows/firmware.yml) (**firmware**) | every pull request and push to `main`; manual dispatch | a change classification; when the change can affect the firmware, the PlatformIO firmware build, its image and symbol gates, a byte-identical rebuild and the engine guard's negative test; always, the `firmware gate` verdict (see [Firmware in CI](#firmware-in-ci)) |
+| [`firmware.yml`](../.github/workflows/firmware.yml) (**firmware**) | every pull request and push to `main`; manual dispatch | a change classification; when the change can affect the firmware, the PlatformIO firmware build of all four environments (game, diagnostics and their compiled-content counterparts), its image and symbol gates, a byte-identical rebuild and the engine guard's negative test; always, the `firmware gate` verdict (see [Firmware in CI](#firmware-in-ci)) |
 
 ### Check names
 
@@ -19,14 +19,14 @@ These are the exact names GitHub shows, for use as required status checks. Since
 | `build and test (Linux, GCC)` | `ci.yml` `desktop` | CMake build of everything with GCC 15 on Ubuntu 26.04 and SDL2 2.32 from apt; all CTest tests, including the walkthroughs, the simulator under SDL's dummy video driver, the font table check and the content validation of the reference adventures (`content/example`, `content/lighthouse`) |
 | `build and test (macOS, Apple clang)` | `ci.yml` `desktop` | the same on macOS 26 with Apple clang and Homebrew's `sdl2-compat` |
 | `sanitizers (Linux, Clang, ASan and UBSan)` | `ci.yml` `sanitizers` | engine, host and headless runner tests built with AddressSanitizer (leak detection on) and UndefinedBehaviorSanitizer, every finding fatal; Clang 21, the image's default `clang++` |
-| `firmware host tests (Linux, GCC)` | `ci.yml` `firmware-host` | `firmware/cardputer/host-tests` (CTest), and every `firmware/cardputer/scripts/test_*.py`: the image check, the engine guard, the wrong-device gate that runs before flash writes (against a fake esptool), the factory backup check every flash write requires (against a fake esptool and a synthetic 8 MiB flash), the SD card check (against a fake `diskutil`), the card manifest and the status summary. Each must end in a plain `OK`; a skip, an expected failure or no tests fails the job |
+| `firmware host tests (Linux, GCC)` | `ci.yml` `firmware-host` | `firmware/cardputer/host-tests` (CTest), and every `firmware/cardputer/scripts/test_*.py`: the image check, the engine guard, the wrong-device gate that runs before flash writes (against a fake esptool), the factory backup check every flash write requires (against a fake esptool and a synthetic 8 MiB flash), the SD card check (against a fake `diskutil`), the card manifest, the status summary and the stack bound's method (against a fake objdump). Each must end in a plain `OK`; a skip, an expected failure or no tests fails the job |
 | `content validator (Python 3.12)` | `ci.yml` `validator` | in `tools/validate`: `uv sync --locked`, ruff, ruff format, mypy, pytest, and the validator on `content/example` |
 | `content validator (Python 3.13)` | `ci.yml` `validator` | the same on 3.13 |
 | `content validator (Python 3.14)` | `ci.yml` `validator` | the same on 3.14 |
 | `CI tooling (actionlint, gate tests)` | `ci.yml` `tooling` | actionlint (with shellcheck) on every workflow, and the test gate's own tests |
 | `gitleaks / gitleaks` | `secret-scan.yml` | the secret scan |
 | `firmware changes` | `firmware.yml` `changes` | [`firmware_gate.py`](../.github/scripts/firmware_gate.py) `classify`: build or skip, with the reason and every changed path in the summary |
-| `firmware build (PlatformIO, Linux)` | `firmware.yml` `build` | the firmware build, only when `firmware changes` decided to build; **not** for a required check, because it is skipped otherwise |
+| `firmware build (PlatformIO, Linux)` | `firmware.yml` `build` | the firmware build of `cardputer`, `cardputer-diag`, `cardputer-d2` and `cardputer-d2-diag`, only when `firmware changes` decided to build; **not** for a required check, because it is skipped otherwise |
 | `firmware gate` | `firmware.yml` `gate` | always: passes only if the classification succeeded and was honoured (a required build succeeded, or an unneeded one was skipped). **This is the firmware check to require**, and the ruleset has required it since 2026-12-12, after it had passed on pull requests and on `main` |
 
 **Why the gate job exists.** A required check from a workflow filtered by path never reports on a pull request that doesn't touch those paths, so GitHub would wait for it forever. So the firmware workflow has no path filter. It runs on every pull request, decides for itself, and reports one stable check, `firmware gate`, that is always there.
@@ -38,7 +38,7 @@ These are the exact names GitHub shows, for use as required status checks. Since
 - **What fails the gate:** a git failure (an error, not a decision); a failed or cancelled classification; a required build that failed, was cancelled or was skipped.
 - **When it runs again:** a pull request is classified again when it is opened, pushed, reopened or edited. Editing covers retargeting to another base; editing only the description re-runs it too.
 - **No merge queue support:** the workflow has no `merge_group` trigger. If a merge queue ever requires `firmware gate`, add one first, or the queue will wait for a check that never comes.
-- **The build also asserts the engine guard's pre-link check ran** for both environments, by finding its line in the build log, so a PlatformIO change that dropped the action would fail the build.
+- **The build also asserts the engine guard's pre-link check ran** for every environment it builds (four since the compiled-content environments joined), by finding its line in the build log, so a PlatformIO change that dropped the action would fail the build.
 
 ### Nothing is reported as passed that didn't run
 
@@ -94,6 +94,7 @@ python3 -I firmware/cardputer/scripts/test_factory_backup.py
 python3 -I firmware/cardputer/scripts/test_card_check.py
 python3 -I firmware/cardputer/scripts/test_card_manifest.py
 python3 -I firmware/cardputer/scripts/test_status_summary.py
+python3 -I firmware/cardputer/scripts/test_stack_bound.py
 ```
 
 ### Content validator
@@ -144,6 +145,12 @@ The owner turned on GitHub's CodeQL **default setup** on 2026-12-12. It is a rep
 - `firmware gate` always reports, so it can be required ([Check names](#check-names)).
 - Each build also proves the engine guard (closeout N3). With the libraries installed, it points the engine link at a copy of `engine/` outside the checkout, and the build must refuse it before compiling.
 - The build itself stays unrequired.
+
+**Amended (2026-12-19, compiled role packages):**
+- The same job also builds the compiled-content environments, `cardputer-d2` and `cardputer-d2-diag`, so their image and symbol gates run on every change that can affect the firmware. They differ from the default environments only by `TANDEM_COMPILED_ROLES` and the `-d2` version suffix ([firmware README](../firmware/cardputer/README.md)).
+- The engine guard's pre-link check must have run four times. The report lists the four images.
+- Not added, to keep the job small: a second clean build of the `cardputer-d2` image (the reproducibility settings are the same for every environment, and `cardputer` is rebuilt), another runner, or a job of its own. Job and check names are unchanged, so the required checks stay as they are.
+- Two more environments compile the framework and the engine twice more; the packages and the cache are shared. Expect a few more minutes per build [I; the first runs will tell].
 
 Why build it at all:
 

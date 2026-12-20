@@ -106,7 +106,7 @@ TEST_CASE("the game shows the error screen for the asserting inputs, naming the 
     Game game(content, saves, Game::Options{"mini", "solo"});
     const GameSnapshot s = game.snapshot();
     CHECK(s.screen == "error");
-    CHECK(s.error.rfind("mini/solo.toml, line 1: not valid TOML: ", 0) == 0);
+    CHECK(s.error.rfind(tandem::test::roleError("mini/solo.toml, line 1: not valid TOML: "), 0) == 0);
     Framebuffer frame;
     game.render(frame);
   }

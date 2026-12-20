@@ -6,6 +6,7 @@ set(TANDEM_ENGINE_SOURCES
   src/toml_impl.cpp
   src/rules.cpp
   src/role_source.cpp
+  src/package.cpp
   src/walkthrough.cpp
   src/font_6x10.cpp
   src/save.cpp
@@ -81,13 +82,14 @@ if(TANDEM_BUILD_TESTS)
     tests/test_sound.cpp
     tests/test_library.cpp
     tests/test_content_seam.cpp
+    tests/test_packages.cpp
   )
   # The tests exercise the facade and, for the pure modules (text rules,
   # layout, save records), their internal headers in src/.
   target_include_directories(tandem_engine_tests PRIVATE src)
   # HostStorage reads the reference adventure in content/example from disk;
   # tandem_host links the engine itself.
-  target_link_libraries(tandem_engine_tests PRIVATE tandem_host doctest)
+  target_link_libraries(tandem_engine_tests PRIVATE tandem_host tandem_package_tools doctest)
   target_compile_definitions(tandem_engine_tests PRIVATE
     TANDEM_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../content"
     TANDEM_ENGINE_TEST_DATA="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
@@ -97,12 +99,15 @@ if(TANDEM_BUILD_TESTS)
     -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror
   )
   add_test(NAME tandem_engine_tests COMMAND tandem_engine_tests)
+  # The same suite with every role read from its compiled package.
+  add_test(NAME tandem_engine_tests_packages COMMAND tandem_engine_tests)
+  set_tests_properties(tandem_engine_tests_packages PROPERTIES ENVIRONMENT "TANDEM_ROLE_SOURCE=package")
 
   # Seeded fuzz smoke test over mutated copies of content/example: must not
   # crash. Run the binary by hand with more iterations for a deeper search.
   add_executable(tandem_engine_fuzz tests/fuzz_smoke.cpp)
   target_include_directories(tandem_engine_fuzz PRIVATE src)
-  target_link_libraries(tandem_engine_fuzz PRIVATE tandem_host)
+  target_link_libraries(tandem_engine_fuzz PRIVATE tandem_host tandem_package_tools)
   target_compile_definitions(tandem_engine_fuzz PRIVATE
     TANDEM_CONTENT_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../content"
   )

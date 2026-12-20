@@ -114,6 +114,13 @@ TEST_CASE("usage errors exit 2 with a message on stderr and nothing on stdout") 
       {"play", "--content", c, "--adventure", "example", "--role", "archivist", "--keys", "enter", "--keys-file",
        "k.txt"},
       {"play", "--content", c, "--adventure", "example", "--role", "archivist", "--keys", "enter jump"},
+      {"compile", "--content", c, "--adventure", "example"},
+      {"compile", "--content", c, "--adventure", "example", "--out", "o", "--role", "archivist"},
+      {"compile", "--content", c, "--adventure", "example", "--out", "o", "--compiled"},
+      {"play", "--content", c, "--adventure", "example", "--role", "archivist", "--out", "o"},
+      {"walkthrough", "--content", c, "--adventure", "example", "--packages", "p"},
+      {"play", "--content", c, "--adventure", "example", "--role", "archivist", "--compiled", "--packages", "p"},
+      {"walkthrough", "--content", c, "--adventure", "example", "--compiled=yes"},
   };
   for (const auto& args : cases) {
     CAPTURE(args.size());
@@ -366,4 +373,174 @@ TEST_CASE("play reports I/O failures with exit 5") {
                           "--screenshots-dir", (dir.path / "blocker").string()});
   CHECK(badDir.code == 5);
   CHECK(contains(badDir.err, "cannot write screenshot"));
+}
+
+// ---- compiled role packages ---------------------------------------------------
+
+TEST_CASE("compile stages adventure.toml and one package per role, the same bytes every time") {
+  TempDir out;
+  const Run r = run({"compile", "--content", kExampleContent.string(), "--adventure", "example", "--out",
+                     (out.path / "a").string()});
+  REQUIRE(r.code == 0);
+  CHECK(contains(r.out, "\"command\": \"compile\""));
+  CHECK(contains(r.out, "\"ok\": true"));
+  CHECK(contains(r.out, "\"package\": \"archivist.tpk\""));
+  CHECK(contains(r.out, "\"package\": \"gardener.tpk\""));
+  CHECK(contains(r.out, "\"packageSha256\": \""));
+  CHECK(contains(r.out, "\"packageLimitBytes\": 32768"));
+  const fs::path staged = out.path / "a" / "example";
+  CHECK(readAll(staged / "adventure.toml") == readAll(kExampleContent / "example" / "adventure.toml"));
+  CHECK(fs::file_size(staged / "archivist.tpk") > 0);
+  CHECK(fs::file_size(staged / "gardener.tpk") > 0);
+  CHECK_FALSE(fs::exists(staged / "archivist.toml"));
+  CHECK_FALSE(fs::exists(staged / "walkthrough.toml"));
+
+  const Run again = run({"compile", "--content", kExampleContent.string(), "--adventure", "example", "--out",
+                         (out.path / "b").string()});
+  REQUIRE(again.code == 0);
+  for (const char* f : {"adventure.toml", "archivist.tpk", "gardener.tpk"}) {
+    CAPTURE(f);
+    CHECK(readAll(out.path / "b" / "example" / f) == readAll(staged / f));
+  }
+
+  // Never over an existing folder.
+  const Run over = run({"compile", "--content", kExampleContent.string(), "--adventure", "example", "--out",
+                        (out.path / "a").string()});
+  CHECK(over.code == 2);
+  CHECK(over.out.empty());
+  CHECK(contains(over.err, "exists"));
+
+  // The staged folder plays with --compiled, and its packages compare
+  // equal to the TOML's walkthroughs; without --compiled it has no role TOML.
+  const Run play = run({"play", "--content", (out.path / "a").string(), "--adventure", "example", "--role",
+                        "archivist", "--compiled", "--keys", "wait:60000 enter"});
+  CHECK(play.code == 0);
+  CHECK(contains(play.out, "\"screen\": \"actions\""));
+  const Run toml = run({"play", "--content", (out.path / "a").string(), "--adventure", "example", "--role",
+                        "archivist", "--keys", "wait:60000"});
+  CHECK(toml.code == 1);
+  CHECK(contains(toml.out, "archivist.toml: file not found"));
+  const Run compare = run({"walkthrough", "--content", kExampleContent.string(), "--adventure", "example",
+                           "--compiled", "--packages", (out.path / "a").string()});
+  CHECK(compare.code == 0);
+  CHECK(contains(compare.err, "archivist: the package plays the same"));
+  CHECK(contains(compare.err, "gardener: the package plays the same"));
+}
+
+TEST_CASE("compile writes nothing when a role doesn't compile, and says which") {
+  TempDir dir;
+  writeFixture(dir, true);
+  dir.write("adv/second.toml", "[scenes.a]\ntitle = \"A\"\n");  // no text
+  TempDir out;
+  const Run r = run({"compile", "--content", dir.path.string(), "--adventure", "adv", "--out", out.path.string()});
+  CHECK(r.code == 1);
+  CHECK(contains(r.out, "\"ok\": false"));
+  CHECK(contains(r.err, "adv/second.toml"));
+  CHECK_FALSE(fs::exists(out.path / "adv"));
+}
+
+TEST_CASE("compile removes the folder it made when a package can't be written") {
+  // A 252-byte role file name is a file name on the host; its package's
+  // 256 bytes are one byte past what the file system takes.
+  TempDir dir;
+  writeFixture(dir, true);
+  const std::string longName(252, 'r');
+  dir.write("adv/adventure.toml",
+            "format = 1\nid = \"adv\"\ntitle = \"Fixture\"\n"
+            "[[roles]]\nid = \"first\"\nname = \"First\"\ndescription = \"One.\"\nstart = \"a\"\nfile = \"first.toml\"\n"
+            "[[roles]]\nid = \"second\"\nname = \"Second\"\ndescription = \"Two.\"\nstart = \"a\"\nfile = \"" +
+                longName + "\"\n");
+  dir.write("adv/" + longName, readAll(dir.path / "adv" / "second.toml"));
+  TempDir out;
+  const Run r = run({"compile", "--content", dir.path.string(), "--adventure", "adv", "--out", out.path.string()});
+  CHECK(r.code == 5);  // kExitIo
+  CHECK(contains(r.err, longName + ".tpk; nothing was staged"));
+  CHECK_FALSE(fs::exists(out.path / "adv"));
+  CHECK(fs::exists(out.path));  // the --out folder itself stays
+}
+
+TEST_CASE("walkthrough --compiled compares each role's package with its TOML") {
+  TempDir dir;
+  writeFixture(dir, true);
+  const Run r = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--compiled"});
+  CHECK(r.code == 0);
+  CHECK(contains(r.out, "\"compiled\": true"));
+  CHECK(contains(r.out, "\"savesCompared\": 1"));
+  CHECK(contains(r.err, "first: the package plays the same (1 saves, 1 resumes compared)"));
+
+  // A staged package from other content fails the comparison.
+  TempDir other;
+  writeFixture(other, true);
+  other.write("adv/first.toml",
+              "[scenes.a]\ntitle = \"A\"\ntext = \"Elsewhere.\"\n"
+              "[[scenes.a.actions]]\nlabel = \"Go on\"\ngoto = \"b\"\n"
+              "[scenes.b]\ntitle = \"B\"\ntext = \"The end.\"\nending = true\n");
+  TempDir out;
+  REQUIRE(run({"compile", "--content", other.path.string(), "--adventure", "adv", "--out", out.path.string()}).code ==
+          0);
+  const Run differs = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--compiled",
+                           "--packages", out.path.string()});
+  CHECK(differs.code == 1);
+  CHECK(contains(differs.err, "first: the staged first.tpk isn't what the TOML compiles to now: compile again"));
+  CHECK(contains(differs.out, "\"staged\": \"differs\""));
+  CHECK(contains(differs.err, "first: the package FAILED the comparison"));
+  CHECK(contains(differs.out, "the screen text differs"));
+}
+
+TEST_CASE("walkthrough --packages fails a staged folder the TOML no longer compiles to, even if it plays") {
+  // An edit that the walkthrough doesn't reach: the old package plays the
+  // walkthrough just as well, but it isn't the content any more.
+  TempDir dir;
+  writeFixture(dir, true);
+  TempDir out;
+  REQUIRE(run({"compile", "--content", dir.path.string(), "--adventure", "adv", "--out", out.path.string()}).code ==
+          0);
+  const Run same = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--compiled",
+                        "--packages", out.path.string()});
+  CHECK(same.code == 0);
+  CHECK(contains(same.out, "\"staged\": \"same\""));
+  CHECK(contains(same.out, "\"stagedAdventureToml\": \"same\""));
+
+  dir.write("adv/first.toml", readAll(dir.path / "adv" / "first.toml") + "[scenes.c]\ntitle = \"C\"\ntext = \"Unseen.\"\n");
+  const Run stale = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--compiled",
+                         "--packages", out.path.string()});
+  CHECK(stale.code == 1);
+  CHECK(contains(stale.err, "first: the staged first.tpk isn't what the TOML compiles to now: compile again"));
+  CHECK(contains(stale.err, "first: the package plays the same"));
+  CHECK(contains(stale.out, "\"ok\": false"));
+
+  // A staged adventure.toml from other content.
+  writeFixture(dir, true);
+  const fs::path manifest = out.path / "adv" / "adventure.toml";
+  { std::ofstream(manifest, std::ios::binary | std::ios::app) << "# edited\n"; }
+  const Run toml = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--compiled",
+                        "--packages", out.path.string()});
+  CHECK(toml.code == 1);
+  CHECK(contains(toml.err, "the staged adventure.toml isn't the content's: compile again"));
+  CHECK(contains(toml.out, "\"stagedAdventureToml\": \"differs\""));
+}
+
+TEST_CASE("walkthrough --compiled plays a role over the TOML path's limits against the rules") {
+  TempDir dir;
+  writeFixture(dir, true);
+  // A comment past the TOML path's 24 KB: within the compiler's limits.
+  dir.write("adv/first.toml", readAll(dir.path / "adv" / "first.toml") + "# " + std::string(24576, 'c') + "\n");
+  const Run toml = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv"});
+  CHECK(toml.code == 1);
+  CHECK(contains(toml.err, "first: FAILED"));
+  const Run r = run({"walkthrough", "--content", dir.path.string(), "--adventure", "adv", "--compiled"});
+  CHECK(r.code == 0);
+  CHECK(contains(r.err, "first: passed (1 steps)"));
+  CHECK(contains(r.err, "first: over the TOML path's limits; the package plays as the rules do (1 resumes checked"));
+  CHECK(contains(r.out, "\"packageOnly\": true"));
+}
+
+TEST_CASE("play --compiled names the compiler's problem when a role doesn't compile") {
+  TempDir dir;
+  writeFixture(dir, true);
+  dir.write("adv/first.toml", "[scenes.a]\ntitle = \"A\"\n");
+  const Run r = run({"play", "--content", dir.path.string(), "--adventure", "adv", "--role", "first", "--compiled"});
+  CHECK(r.code == 1);
+  CHECK(contains(r.out, "\"compileError\": \"adv/first.toml"));
+  CHECK(contains(r.err, "the compiler: adv/first.toml"));
 }

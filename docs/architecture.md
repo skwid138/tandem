@@ -8,7 +8,7 @@
                         ▼
  ┌──────────────────────────────────────────────────┐
  │ engine/  (portable C++17, no exceptions)         │
- │   content model + TOML loader                    │
+ │   content model + TOML loader; package reader    │
  │   rules: conditions, actions, prompts, endings   │
  │   state: scene, flags, inventory; save slots     │
  │   UI: screens, text layout, typewriter, font     │
@@ -18,8 +18,9 @@
    ▲ KeyEvent, tick(ms)          │ Framebuffer (RGB565 240×135)
    │                             ▼
  platform backends: present frames, deliver keys, provide Storage
-   platform/host/      HostStorage (std::filesystem), PNG writing, key scripts
-   platform/headless/  CLI: walkthroughs, key scripts, screenshots (tests, CI)
+   platform/host/      HostStorage (std::filesystem), PNG writing, key scripts;
+                       the package compiler (host only)
+   platform/headless/  CLI: walkthroughs, key scripts, screenshots, compile (tests, CI)
    platform/desktop/   SDL2 simulator: two views side by side
    firmware/cardputer/ PlatformIO firmware: M5 libraries, SD, keyboard, display
 ```
@@ -30,14 +31,24 @@ The engine knows nothing about SDL, Arduino, M5Stack, MeshCore, radios or Launch
 
 ## Content seam (candidate)
 
-How `Game` and the rules read a role's content, whatever holds it (`engine/src/role_source.hpp`). Today only the TOML model holds it; the seam exists so that a compiled-content source, whichever residency is chosen after the hardware baseline, plugs in without another change to `Game`, the rules or the saves. Internal: the facade and `Storage` are unchanged.
+How `Game` and the rules read a role's content, whatever holds it (`engine/src/role_source.hpp`). Two sources hold it: the TOML model (`ModelSource`, the default) and a compiled package (`ImageSource`, with `Game::Options::compiledRoles`; see [Compiled role packages](#compiled-role-packages-candidate)). Each plugs in without a change to `Game`'s rules or the saves. Internal: the facade and `Storage` are unchanged.
 
 - **Global data is always resident:** scene ids, items, flag names and the start, which saves, resume, the inventory and the rules need at any time (`RoleSource`).
 - **Scenes only through a lease:** `SceneLease` holds one scene resident and is reference-counted, so the scene being played, an action's source while its result message shows (after a move the message is the source's title and text), and a destination acquired before an action commits can overlap. Two leases suffice for every transition; a restart releases the message's source first.
 - **Acquire before commit:** a move's destination, a restart's start scene and the scene a role resumes in are acquired before any effect, save or slot write. If an acquire fails, nothing has changed: the role stops on the error screen with its progress in memory, as a failed reload does, and Enter carries on from it. The one exception, unchanged: a restart confirmed from the error screen writes the start state while the content isn't loaded.
 - **Representation-neutral views:** the rules take `SceneRef`, `ActionRef`, `ConditionList` and `IndexList`, valid while the lease is held. Errors name the file the source reads (`<dir>/<file>: <problem>`).
 - **A reload lets the content go before it reads anything again,** so the old model and a fresh parse are never resident together.
-- With the TOML model an acquire can't fail, so play is as before. `engine/tests/test_content_seam.cpp` exercises the failure contract through a test-only stand-in source (`detail::setRoleSourceWrapperForTests`, compiled only into a desktop build with its tests, never into the firmware), and the mutation check covers its guards (CS1-CS11).
+- With the TOML model or a package an acquire can't fail (both hold the whole role), so play is as before. `engine/tests/test_content_seam.cpp` exercises the failure contract through a test-only stand-in source (`detail::setRoleSourceWrapperForTests`, compiled only into a desktop build with its tests, never into the firmware), and the mutation check covers its guards (CS1-CS11).
+
+## Compiled role packages (candidate)
+
+An opt-in alternative to parsing a role's TOML on the device, for content too large to parse in the device's memory: [content-format.md, Compiled role packages](content-format.md#compiled-role-packages) for authors, and this for the code. Implemented and automatically validated; not hardware-validated [HW].
+
+- **Host compiler** (`platform/host/package_writer.*`, library `tandem_package_tools`): loads a role with the engine's own loader, serializes the model, then reads the package back through the device's reader and compares every field the rules and the screens read with the model. It refuses what the device would refuse (the size limit, the display budgets, every structural check) and a role whose largest save record could exceed 4,096 bytes. Deterministic: string pools in first-use order, no time or paths. `CompilingStorage` answers a `.tpk` read by compiling the TOML beside it, fresh whenever the TOML changes, never from an older package (the simulator, `tandem-headless play --compiled`, the tests). A compile reads each source once (`ReadOnce`), so the SHA-256s `compile` reports are of the bytes it compiled. Host only: the firmware never links it.
+- **Reader** (`engine/src/package.*`): `WholeImage` checks a whole package before any of it is used, and its views point into the one buffer. `ImageSource` serves the seam from it. A refused package keeps no memory. The mutation check covers the reader's guards, the identity check and the compiler's refusals (D1-D46). The reader bounds what a small package could make the engine copy or allocate: names may share bytes, so their count (at most a compiled role's values), their total length (at most a compiled role's file) and the largest save record its actions could make (the compiler's bound exactly: the record's fixed lines, both ids, the longest scene id, every flag set and item given) are checked, and the scenes must tile the file. One whole package per loaded role is resident: its cost on the device is one contiguous block of its size (plus at most 6 KB while it is checked), instead of a parse that needs several times the TOML's size [HW: the heap's largest free block after the card is mounted and after play decides whether 32 KB fits; to be measured on the device].
+- **Choice at run time:** `Game::Options::compiledRoles`. The engine always contains the reader, and the firmware sets the option only in its `cardputer-d2` and `cardputer-d2-diag` envs (`TANDEM_COMPILED_ROLES`), so the default firmware reads TOML and carries the reader as unused code. `adventure.toml` stays TOML in both.
+- **Identity:** a package names the adventure id, role id and start scene it was compiled for; the reader refuses one for another role, so a misplaced package can't play under the wrong saves. It doesn't tie a package to its TOML: a package compiled before an edit plays the older content, and resuming a newer save there follows ADR-0004's rule for content that changed (content-format.md says how to stage). The compiler refuses two roles whose packages would share a name on the card, and the host finds a role's package through `adventure.toml` (`roleForPackage`), as the device does.
+- **Saves are representation-independent** (ADR-0004 names everything by id), so the two builds write the same bytes and resume each other's saves. The test suite runs twice, the second time with every role read from a package compiled from its TOML (`TANDEM_ROLE_SOURCE=package`, CTest `tandem_engine_tests_packages`), and `tandem-headless walkthrough --compiled` compares the two through `Game` screen by screen and save by save (`platform/host/source_comparison.*`), and a role over the TOML path's limits against the rules alone.
 
 ## Adventure library (issue #2)
 

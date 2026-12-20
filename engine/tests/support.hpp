@@ -10,9 +10,11 @@
 #include <string>
 #include <vector>
 
+#include "compiling_storage.hpp"
 #include "host_storage.hpp"
 #include "tandem/game.hpp"
 #include "tandem/input.hpp"
+#include "role_source.hpp"
 #include "tandem/storage.hpp"
 
 namespace tandem::test {
@@ -30,8 +32,66 @@ inline ReadResult statusRead(ReadResult::Status status) {
   return r;
 }
 
+// The suite also runs with every role read from its compiled package
+// (TANDEM_ROLE_SOURCE=package, test_main.cpp). A role file the compiler
+// refuses leaves no package on the card, so a content error then names the
+// package and says it is missing, instead of the TOML's line and problem.
+inline bool readsPackages() {
+#if defined(TANDEM_TEST_HOOKS)
+  return detail::compiledRolesForTests();
+#else
+  return false;  // a test binary without the hooks (the fuzz smoke test) reads TOML
+#endif
+}
+
+// The role file a content error names: "<dir>/<stem>.toml" as given, or its
+// package "<dir>/<stem>.tpk" when the suite reads packages.
+inline std::string roleFile(const std::string& tomlPath) {
+  if (!readsPackages()) {
+    return tomlPath;
+  }
+  return tomlPath.substr(0, tomlPath.rfind(".toml")) + ".tpk";
+}
+
+// The start of a content error about a role file that doesn't load:
+// `tomlError` ("<dir>/<stem>.toml, line 1: ...") as given, or when the
+// suite reads packages, "<dir>/<stem>.tpk: the package is missing".
+inline std::string roleError(const std::string& tomlError) {
+  if (!readsPackages()) {
+    return tomlError;
+  }
+  return tomlError.substr(0, tomlError.find(".toml")) + ".tpk: the package is missing";
+}
+
+// The files of a map as they are, for the package compiler: no counters.
+class FilesView : public Storage {
+ public:
+  explicit FilesView(const std::map<std::string, std::string>& files) : files_(files) {}
+  ReadResult read(const std::string& path, std::size_t maxBytes) override {
+    const auto it = files_.find(path);
+    if (it == files_.end()) {
+      return statusRead(ReadResult::Status::Missing);
+    }
+    if (it->second.size() > maxBytes) {
+      return statusRead(ReadResult::Status::TooLarge);
+    }
+    return okRead(it->second);
+  }
+  bool write(const std::string&, const std::string&) override { return false; }
+
+ private:
+  const std::map<std::string, std::string>& files_;
+};
+
 // Storage in a map: path -> bytes. Honours the size limit like a backend
 // must: an oversized file is TooLarge and nothing is returned.
+//
+// A role's compiled package ("<stem>.tpk") that isn't in the map is compiled
+// from the TOML in the map on every read, as the compiler would have staged
+// it, so every test that plays content through Game also runs against the
+// compiled path (detail::setCompiledRolesForTests). A TOML that doesn't
+// compile leaves no package: the read is Missing, and the compiler's message
+// is in compileError.
 class MemoryStorage : public Storage {
  public:
   ReadResult read(const std::string& path, std::size_t maxBytes) override {
@@ -40,6 +100,10 @@ class MemoryStorage : public Storage {
     readPaths.push_back(path);
     const auto it = files.find(path);
     if (it == files.end()) {
+      std::string package;
+      if (compiled(path, package)) {
+        return package.size() > maxBytes ? statusRead(ReadResult::Status::TooLarge) : okRead(std::move(package));
+      }
       return statusRead(ReadResult::Status::Missing);
     }
     if (it->second.size() > maxBytes) {
@@ -93,7 +157,16 @@ class MemoryStorage : public Storage {
     return r;
   }
 
+  bool compiled(const std::string& path, std::string& package) {
+    if (path.size() < 4 || path.compare(path.size() - 4, 4, ".tpk") != 0) {
+      return false;
+    }
+    FilesView view(files);
+    return host::compilePackageAt(view, path, package, compileError);
+  }
+
   std::map<std::string, std::string> files;
+  std::string compileError;
   std::set<std::string> emptyDirs;
   ListResult::Status listStatus = ListResult::Status::Ok;
   int reads = 0;

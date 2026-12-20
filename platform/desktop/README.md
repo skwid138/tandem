@@ -34,6 +34,7 @@ Personal adventures live in `private/adventures/` (git-ignored), as [docs/author
 | `--roles <left>,<right>` | | the roles of the left and right views |
 | `--frames <n>` | | exit after `<n>` frames (smoke tests) |
 | `--sound` | off | play the games' sounds from the start (F10 toggles them) |
+| `--compiled` | off | read each role from its compiled package, as the `cardputer-d2` firmware does, compiled fresh from its TOML whenever that changes (F5, or Enter on the error screen, picks up an edit); a compile error goes to the log as the compiler reports it. A folder staged by `tandem-headless compile` plays as it is. See [content-format.md, Compiled role packages](../../docs/content-format.md#compiled-role-packages) |
 
 Without `--role` or `--roles`, both views start on the game's role selection screen. Any option's value can also be given as `--option=value`. `saves/` and `out/` are git-ignored.
 

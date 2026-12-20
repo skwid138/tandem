@@ -12,6 +12,25 @@ target_include_directories(tandem_host PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(tandem_host PUBLIC tandem_engine)
 target_compile_options(tandem_host PRIVATE -Wall -Wextra -Wpedantic -Werror)
 
+# The host compiler of role packages (the engine's own loader plus a
+# serializer and the device reader's checks), the compile-on-read storage
+# the simulator, the headless runner and the tests use to play a role from
+# its package made fresh from the TOML, the TOML-against-package walkthrough
+# comparison, and the SHA-256 the compiler's provenance records. Host only: the firmware
+# reads packages and never links this. It uses the engine's internal
+# headers (the content model, the loader, the package reader).
+add_library(tandem_package_tools
+  package_writer.cpp
+  compiling_storage.cpp
+  sha256.cpp
+  source_comparison.cpp
+)
+target_include_directories(tandem_package_tools PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}
+  ${CMAKE_CURRENT_SOURCE_DIR}/../../engine/src)
+target_link_libraries(tandem_package_tools PUBLIC tandem_engine)
+target_compile_options(tandem_package_tools PRIVATE
+  -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -fno-exceptions)
+
 if(TANDEM_BUILD_TESTS)
   add_executable(tandem_host_tests
     tests/test_main.cpp

@@ -11,6 +11,7 @@ Version 1 is deliberately small: text, choices, typed answers, flags and an inve
   adventure.toml     # title, settings and the roles
   <role>.toml        # one file per role: its scenes and items
   walkthrough.toml   # optional: the expected solution, run as an automated test
+  <role>.tpk         # compiled-content build only: made from <role>.toml by the compiler, never by hand
 ```
 
 ## Concepts
@@ -247,15 +248,63 @@ The steps run in order, in the scene the player is in at that point:
 - `flags` and `items` must name flags that the content sets and items it declares.
 - [`content/example/walkthrough.toml`](../content/example/walkthrough.toml) is the complete, working example.
 
+## Compiled role packages
+
+**Status:** an opt-in candidate. Implemented and automatically validated on the desktop; not hardware-validated [HW]. The default firmware and the simulator read TOML as described above, and TOML stays the authoring format.
+
+The compiled-content firmware build (`env:cardputer-d2`, see [firmware/cardputer/README.md](../firmware/cardputer/README.md)) never parses a role's TOML on the device. Each role is read instead from its **package**, `<stem>.tpk`, which the host compiler makes from `<stem>.toml`. `adventure.toml` stays TOML on the card. A package is a build product: compile it again after every edit, and never edit it.
+
+```sh
+# Stage an adventure for the card: <out>/<dir>/adventure.toml and one .tpk per role.
+# out/ and every *.tpk are git-ignored: a package holds the role's whole text.
+build/platform/headless/tandem-headless compile --content content --adventure example --out out/staged
+# Copy out/staged/example to /tandem/adventures/example on the card.
+```
+
+The compiler uses the engine's own loader, so it applies the TOML path's rules to the content, with the same messages, under the larger file limits below. It refuses a role, and writes nothing for the adventure, when:
+
+- the package would be over **32,768 bytes**, the most the device reads for one role [HW: provisional, to be confirmed by measurement: the device holds the whole package in one block of memory while the role is loaded];
+- the role's largest save record could be over 4,096 bytes (the same bound as the validator, [Save record size](#size-limits); the device's reader applies it too);
+- one scene's text (title, text, details, labels, results, prompts and answers, each counted every time the scene uses it), or all the items' names and descriptions together, would be over 32,768 bytes: the most the device lays out at once;
+- two roles would be staged under one package name: the card doesn't tell names apart by case, and `file = "story"` and `file = "story.toml"` both stage as `story.tpk`.
+
+The role TOML it reads may be up to twice the TOML path's limits (48 KB, 3,072 keys, tables and values), because the device never parses it. Such a role plays only in the compiled build. The validator still applies the TOML limits, so it fails validation even though it compiles (a compiled mode for the validator is deferred until a role needs one: owner decision, 2026-12-19), and plain `walkthrough` fails it too; `walkthrough --compiled` checks it (below).
+
+**Saves are the same.** A save names scenes, flags and items by their ids, never by a position in a file, so the TOML build and the compiled build write the same bytes and resume each other's saves, as long as the packages were compiled from the same TOML. The tests check this along every reference walkthrough.
+
+**A package doesn't know its TOML changed.** The device checks only that a package is for this adventure, role and start scene. A package compiled before an edit plays the content as it was, and a save from newer content is resumed under [ADR-0004's rule for content that changed](adr/0004-save-slots.md): items it doesn't know are dropped, and a scene it doesn't know goes back to the start. Its next save keeps only what it knows, so going back to the TOML build afterwards doesn't bring them back. So, for the compiled build: stage only what `compile` writes (`adventure.toml` and the packages, no role TOML), compile again after every edit, and don't switch one card between the builds while its TOML and packages differ. `walkthrough --compiled --packages` tells you whether a staged folder is still what the TOML compiles to (below).
+
+**The same content gives the same bytes.** A package is a pure function of the content: reformatting the TOML (comments, spacing, quoting, table style) doesn't change it, and nothing in it depends on time, paths or the machine. `compile` reports each role's sizes and the SHA-256 of its TOML and its package, for provenance.
+
+**What the device checks.** On loading a role the device checks the package before using any of it: its size against the limit, the header, the index and every scene against their CRC-32s, every offset, count and span against the bounds of the file, the digest that ties every scene to one compile, and the role's largest save record by the compiler's own bound, so a package the compiler wouldn't write is refused on loading, not at its first save. (Progress resumed from an earlier version of the content can still hold more than this content's bound: see [Save record size](#size-limits).) Then it checks that the package was compiled for this adventure, this role and this start scene. A package that fails shows the error screen, names the file, and changes no save; Enter tries again, so a corrected card plays on:
+
+| Message (after `<dir>/<stem>.tpk:`) | Meaning |
+|---|---|
+| the package is missing | No package beside `adventure.toml` for this role: compile and copy it. |
+| the package can't be read | The card couldn't be read. On the desktop with `--compiled`: the TOML beside it doesn't compile, and the compiler's message is in the log. |
+| the package is cut short | Copied only in part. |
+| not a Tandem package | Some other file has the name. |
+| the package needs a newer engine | Compiled by a newer compiler, or for a newer content format. |
+| the package was made for an older engine: compile it again | Compiled by an older compiler. |
+| the package header is damaged, the package index is damaged, a scene in the package is damaged | Damaged on the card, or not made by the compiler. |
+| the package is larger than this engine allows | Over one of this engine's limits: its size, its number of scenes or names, the total length of its ids, a scene's or the items' text, or its largest save record. A package from this compiler is always within them. |
+| the package's parts don't match: it changed on the card, or was copied only in part | Parts of two different compiles. |
+| the package is for another adventure or role: compile it again | Copied under the wrong name or into the wrong adventure. |
+
+**Checking packages on the desktop.** `tandem-headless walkthrough --compiled` plays each role's walkthrough through the game twice, once from the TOML and once from a package compiled fresh, with the same keys in lockstep. Both must show the same screens and write the same save files after every step, the package must be where the rules are (scene, flags, items) after every step, and saves along the way must resume the same way in both. A role over the TOML path's limits, which only its package plays, is checked against the rules alone (`"packageOnly": true`): no TOML game can open it. With `--packages <out>` it compares the packages staged by `compile` instead, and first checks that the staged `adventure.toml` and every package are byte for byte what the TOML compiles to now (the compiler is deterministic); if not, it fails with "compile again". `tandem-headless play --compiled` and `tandem-sim --compiled` play from packages compiled fresh from the TOML whenever it changes. When the TOML doesn't compile, the game's error screen says the package can't be read, and the compiler's message goes to the log (`compileError` in the headless report, the simulator's log).
+
+**The layout** is described byte by byte in [`platform/host/package_writer.hpp`](../platform/host/package_writer.hpp) and read by [`engine/src/package.hpp`](../engine/src/package.hpp). It is container version 2, and it is not frozen: a later engine may refuse an older package and ask for it to be compiled again.
+
 ## Checks
 
 | Check | What it tells you | Where |
 |---|---|---|
 | **Structural validation** | Files parse; required fields exist; references resolve (scenes, items, `start`, `goto`, `clue`, `derived_from`); identifiers and lengths are valid; characters are displayable; every scene can be reached; each role has an ending; flags in conditions are set somewhere; clue answers appear where `clue` says. Not whether a derived answer can be worked out | `tools/validate` (Python) |
 | **Deterministic progression** | The walkthrough reaches each role's ending, with the engine's real rules | the headless runner, in the automated tests |
+| **Compiled parity** | A role's package plays its walkthrough exactly as its TOML does: the same screens, the same save bytes, the same resumes (for a role only its package plays: as the rules do). With `--packages`, that a staged folder is current | `tandem-headless walkthrough --compiled`, in the automated tests |
 | **Human playtesting** | Whether the puzzles are fair, clear and fun, the clues are findable, derived answers can be worked out, and the pacing works | two people, ideally strangers to the solution |
 
-The first two catch mistakes. Only the third tells you whether the game is good.
+The first three catch mistakes. Only the fourth tells you whether the game is good.
 
 ## Not yet supported
 

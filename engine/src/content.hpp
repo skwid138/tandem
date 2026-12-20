@@ -55,6 +55,21 @@ inline constexpr std::size_t kMaxAdventureValues = 512;
 inline constexpr std::size_t kMaxRoleValues = 1536;
 inline constexpr std::size_t kMaxWalkthroughValues = 8192;
 
+// A compiled role package (package.hpp) is read whole and kept, in one
+// block, for as long as its role is played: no parse, so its size is what
+// it costs. The cap is that block's. It is a precaution until the device's
+// largest free block is measured: room for the package of a role file at
+// the TOML limit, which compiles to about its own size (the reference
+// roles' packages are 0.80 to 1.05 times their TOML), with margin
+// (docs/content-format.md, "Compiled role packages"). [HW: set from the
+// measured largest free block after mount and after play.]
+inline constexpr std::size_t kMaxPackageBytes = 32768;
+// What the host compiler accepts as a role's TOML: the device never parses
+// it, so the package's cap is what binds. Twice the device's TOML limits
+// bound the compiler's own parse on the host.
+inline constexpr std::size_t kMaxCompiledRoleFileBytes = 2 * kMaxRoleFileBytes;
+inline constexpr std::size_t kMaxCompiledRoleValues = 2 * kMaxRoleValues;
+
 struct Condition {
   enum class Kind : std::uint8_t { Flag, Item };
   Kind kind = Kind::Flag;

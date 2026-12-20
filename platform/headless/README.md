@@ -1,6 +1,6 @@
 # tandem-headless
 
-The headless runner: plays an adventure without a window, for tests and CI. It runs walkthroughs through the real engine, drives a game with a key script, and writes 240 × 135 PNG screenshots of the exact frames the device would show.
+The headless runner: plays an adventure without a window, for tests and CI. It runs walkthroughs through the real engine, drives a game with a key script, writes 240 × 135 PNG screenshots of the exact frames the device would show, and compiles roles to the packages the compiled-content firmware reads.
 
 Build it with the rest of the project (see the top-level [README](../../README.md)); the binary is `build/platform/headless/tandem-headless`. It needs nothing beyond the engine.
 
@@ -8,14 +8,20 @@ Build it with the rest of the project (see the top-level [README](../../README.m
 
 ```text
 tandem-headless walkthrough --content <root> --adventure <dir> [--role <id>]
+                            [--compiled [--packages <root>]]
 tandem-headless play --content <root> (--adventure <dir> --role <id> | --library)
-                     [--saves <dir>] [--keys <script> | --keys-file <path>]
+                     [--compiled] [--saves <dir>]
+                     [--keys <script> | --keys-file <path>]
                      [--screenshot <out.png>] [--screenshots-dir <dir>]
+tandem-headless compile --content <root> --adventure <dir> --out <root>
 tandem-headless -h | --help
 ```
 
 - **`walkthrough`** plays `<dir>/walkthrough.toml` for one role, or for every role in `<dir>/adventure.toml` in file order, and reports each result. The engine lists the roles (`tandem::adventureRoleIds`); the runner never parses content itself. A role without a section in `walkthrough.toml` (or with no `walkthrough.toml` at all) is **skipped**: it reports `"skipped": true` with the engine's message, and that is not a failure. Walkthroughs use no saves.
 - **`play`** starts one role, feeds it a key script and reports the final game snapshot (`tandem::GameSnapshot`). Without `--saves`, saves go to a temporary directory that is removed afterwards, so every run starts fresh; with it, saves land in `<saves>/<adventure id>/slot0/` and `slot1/`. `--screenshots-dir` writes `step-0000.png` before the first step and `step-NNNN.png` after each step. `--screenshot` writes the final frame. With `--library` instead of `--adventure` and `--role`, the game starts on the library of every adventure in `<root>` and the key script chooses both (for example `--keys type:11`, the first adventure's first role); the JSON then says `"library": true` instead of naming the adventure. The snapshot's `adventureDir` names the adventure being played.
+
+- **`compile`** compiles every role of `<dir>` to its package and stages `<out>/<dir>` for the card of the compiled-content firmware (`cardputer-d2`): `adventure.toml` as it is and one `<stem>.tpk` per role, no role TOML and no walkthrough. All roles or nothing: a role that doesn't compile is a soft failure naming it, and nothing is written; a file that can't be written removes the folder again (exit 5). Each source is read once, so the reported SHA-256s are of the bytes compiled. Two roles whose packages would share a name on the card (names differing only by case, or `story` and `story.toml`) are refused. `<out>/<dir>` must not exist (a usage error otherwise), so a staged folder is never mixed with an older one. The report lists each role's TOML and package (bytes and SHA-256), the package's global section and largest scene, its scene, item and flag counts, and its worst-case save record, plus the SHA-256 of `adventure.toml` and the package limit. The same content always gives the same bytes; record the commit the compiler was built from beside the report. See [content-format.md, Compiled role packages](../../docs/content-format.md#compiled-role-packages).
+- **`--compiled`**: `play` reads each role from its package, compiled fresh from its TOML on every read (a folder staged by `compile`, with no role TOML, is read as it is); when the game ends on its error screen because a role didn't compile, the report adds `"compileError"`. `walkthrough --compiled` runs the engine's walkthrough under the compiler's limits, and also plays each role's walkthrough through the game twice, from the TOML and from the package, with the same keys in lockstep: the screens must match on every screen passed, the save files after every step, the package must be where the rules are after every step, and resumes of the saves along the way must match. A role over the TOML path's limits, which only its package plays, is played from its package against the rules alone (`"packageOnly": true`). Each role's entry gains `"compiled": { "passed", "skipped", "packageOnly", "stepsRun", "savesCompared", "resumesCompared", "message" }`, and a failed comparison fails the run. With `--packages <root>` it compares the packages staged in `<root>` instead of fresh ones, after checking that each is byte for byte what the TOML compiles to now: the report adds `"stagedAdventureToml"` and, per role, `"staged"` (`same`, `differs` or `missing`), and anything but `same` fails the run with "compile again".
 
 Any option's value can also be given as `--option=value`.
 
@@ -47,11 +53,11 @@ Once the arguments are valid, the runner prints one JSON object on stdout with `
 
 | Code | Meaning |
 |---|---|
-| 0 | no walkthrough failed (passed and skipped roles), or `play` ended on a non-error screen |
-| 1 | soft failure: a walkthrough failed, `play` ended on the engine's error screen, or the engine could not load the adventure to list its roles |
-| 2 | usage error, including a malformed key script (no JSON) |
+| 0 | no walkthrough or comparison failed (passed and skipped roles), `play` ended on a non-error screen, or `compile` staged every role |
+| 1 | soft failure: a walkthrough or a comparison failed, `play` ended on the engine's error screen, a role didn't compile, or the engine could not load the adventure to list its roles |
+| 2 | usage error, including a malformed key script and an existing `compile` output (no JSON) |
 | 3 | missing dependency: reserved by the convention, never used (the runner has none) |
-| 5 | I/O failure: the content root or the key file is unreadable, or a screenshot could not be written |
+| 5 | I/O failure: the content root or the key file is unreadable, a screenshot could not be written, or `compile` could not write its output |
 
 ## Examples
 
@@ -62,6 +68,8 @@ build/platform/headless/tandem-headless walkthrough --content content --adventur
 build/platform/headless/tandem-headless walkthrough --content content --adventure example --role gardener
 build/platform/headless/tandem-headless play --content content --adventure example --role archivist --keys 'wait:5000 enter' --screenshots-dir out/archivist
 build/platform/headless/tandem-headless play --content private/adventures --adventure mygame --role gardener --keys-file private/gardener.keys --screenshot out/gardener.png
+build/platform/headless/tandem-headless compile --content content --adventure example --out out/staged
+build/platform/headless/tandem-headless walkthrough --content content --adventure example --compiled --packages out/staged
 ```
 
 `walkthrough` prints, for example:
@@ -87,4 +95,4 @@ build/platform/headless/tandem-headless play --content private/adventures --adve
 
 ## Tests
 
-`ctest` runs the in-process CLI tests (`tandem_headless_tests`: passed, failed and skipped roles, the menu, a retry on the error screen, the library, I/O failures, escaping, the reported cues), `tandem-cues` (`test_cue_audition.cpp`, `tandem_cues_*`), end-to-end checks of the real binary's exit codes (`tandem_headless_cli_*`), and `tandem_headless_walkthrough_example`, which plays the reference adventure for both roles, including its `hidden` and `wrong` steps.
+`ctest` runs the in-process CLI tests (`tandem_headless_tests`: passed, failed and skipped roles, the menu, a retry on the error screen, the library, I/O failures, escaping, the reported cues, `compile` and `--compiled`), `tandem-cues` (`test_cue_audition.cpp`, `tandem_cues_*`), end-to-end checks of the real binary's exit codes (`tandem_headless_cli_*`), and `tandem_headless_walkthrough_example`, which plays the reference adventure for both roles, including its `hidden` and `wrong` steps.

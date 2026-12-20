@@ -817,10 +817,15 @@ bool loadAdventure(Storage& storage, const std::string& dir, Adventure& out, std
 
 bool loadRole(Storage& storage, const Adventure& adventure, const RoleInfo& info, RoleContent& out,
               std::string& error) {
+  return loadRole(storage, adventure, info, out, error, RoleLimits{});
+}
+
+bool loadRole(Storage& storage, const Adventure& adventure, const RoleInfo& info, RoleContent& out,
+              std::string& error, const RoleLimits& limits) {
   out = RoleContent{};
   Ctx c(contentPath(adventure.dir, info.file), error);
   std::optional<toml::parse_result> parsed;
-  if (!readAndParse(storage, c, kMaxRoleFileBytes, kMaxRoleValues, "a role file", parsed)) {
+  if (!readAndParse(storage, c, limits.maxBytes, limits.maxValues, "a role file", parsed)) {
     return false;
   }
   const toml::table& root = parsed->table();
