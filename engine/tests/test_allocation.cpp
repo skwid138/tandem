@@ -24,10 +24,13 @@
 namespace {
 std::atomic<long> gAllocations{0};
 // What is allocated now, in blocks and bytes. Each block carries its size
-// in a header, because the unsized delete doesn't say.
+// in a header, because the unsized delete doesn't say. The header keeps the
+// alignment operator new must give (16 bytes on Apple arm64, where
+// max_align_t is only 8); malloc gives at least that.
 std::atomic<long> gLiveBlocks{0};
 std::atomic<long> gLiveBytes{0};
-constexpr std::size_t kHeader = alignof(std::max_align_t);
+constexpr std::size_t kHeader = __STDCPP_DEFAULT_NEW_ALIGNMENT__;
+static_assert(kHeader >= sizeof(std::size_t), "the header holds the block's size");
 
 void* allocate(std::size_t size) noexcept {
   ++gAllocations;
