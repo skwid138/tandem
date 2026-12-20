@@ -15,7 +15,7 @@ The game is standalone firmware. It must build and run without any firmware swit
 - **Size:** Launcher's slot is the app size rounded up to 64 KiB.
   - With MeshCore resident, at most 0x4B0000 is free, or 0x440000 after another guest was removed.
   - Beside an already installed large guest there may be no room. For example, next to ESP32 Bit Pirate v1.8 (a 0x3E0000 slot plus its 0x70000 `spiffs`), only 0x60000 stays free, so the game can only replace such a guest. Otherwise Launcher shows its layout menu, which must be cancelled.
-  - The build at `b65cf38` was 706,784 bytes, a 0xB0000 slot; each release records its own size.
+  - The game image is 724,000 bytes at `e3cae1a` and `911f512` [V: clean builds], a 0xC0000 slot ([embedded-platform.md, Sizes](research/embedded-platform.md#sizes)); each release records its own size.
   - **Budget: an app slot of 0x200000 or less, and the build fails above it.** That leaves room for a second guest in a future layout.
 - **Flash partitions:** the game writes and erases no flash partition. It only reads.
   - No SPIFFS, LittleFS or FAT on flash.

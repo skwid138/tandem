@@ -19,7 +19,7 @@ These are the exact names GitHub shows, for use as required status checks. Since
 | `build and test (Linux, GCC)` | `ci.yml` `desktop` | CMake build of everything with GCC 15 on Ubuntu 26.04 and SDL2 2.32 from apt; all CTest tests, including the walkthroughs, the simulator under SDL's dummy video driver, the font table check and the content validation of the reference adventures (`content/example`, `content/lighthouse`) |
 | `build and test (macOS, Apple clang)` | `ci.yml` `desktop` | the same on macOS 26 with Apple clang and Homebrew's `sdl2-compat` |
 | `sanitizers (Linux, Clang, ASan and UBSan)` | `ci.yml` `sanitizers` | engine, host and headless runner tests built with AddressSanitizer (leak detection on) and UndefinedBehaviorSanitizer, every finding fatal; Clang 21, the image's default `clang++` |
-| `firmware host tests (Linux, GCC)` | `ci.yml` `firmware-host` | `firmware/cardputer/host-tests` (CTest), and every `firmware/cardputer/scripts/test_*.py`: the image check, the wrong-device gate that runs before flash writes (against a fake esptool), the factory backup check every flash write requires (against a fake esptool and a synthetic 8 MiB flash), the SD card check (against a fake `diskutil`), the card manifest, the status summary and the stack bound's method (against a fake objdump). Each must end in a plain `OK`; a skip, an expected failure or no tests fails the job |
+| `firmware host tests (Linux, GCC)` | `ci.yml` `firmware-host` | `firmware/cardputer/host-tests` (CTest), and every `firmware/cardputer/scripts/test_*.py`: the image check, the engine guard, the wrong-device gate that runs before flash writes (against a fake esptool), the factory backup check every flash write requires (against a fake esptool and a synthetic 8 MiB flash), the SD card check (against a fake `diskutil`), the card manifest, the status summary and the stack bound's method (against a fake objdump). Each must end in a plain `OK`; a skip, an expected failure or no tests fails the job |
 | `content validator (Python 3.12)` | `ci.yml` `validator` | in `tools/validate`: `uv sync --locked`, ruff, ruff format, mypy, pytest, and the validator on `content/example` |
 | `content validator (Python 3.13)` | `ci.yml` `validator` | the same on 3.13 |
 | `content validator (Python 3.14)` | `ci.yml` `validator` | the same on 3.14 |
@@ -88,7 +88,9 @@ cmake -S firmware/cardputer/host-tests -B build-fw-tests
 cmake --build build-fw-tests -j
 ctest --test-dir build-fw-tests --output-on-failure
 python3 -I firmware/cardputer/scripts/test_image_check.py
+python3 -I firmware/cardputer/scripts/test_engine_guard.py
 python3 -I firmware/cardputer/scripts/test_device_gate.py
+python3 -I firmware/cardputer/scripts/test_factory_backup.py
 python3 -I firmware/cardputer/scripts/test_card_check.py
 python3 -I firmware/cardputer/scripts/test_card_manifest.py
 python3 -I firmware/cardputer/scripts/test_status_summary.py
@@ -128,10 +130,11 @@ actionlint picks up `.github/actionlint.yaml`, which only silences its unknown-l
 
 ### Code scanning (CodeQL)
 
-The owner turned on GitHub's CodeQL **default setup** on 2026-12-12. It is a repository setting, not a workflow in this repository, and not a required check. As configured then [V: the repository's code-scanning API]: C/C++ and Python, the default query suite, a weekly schedule; C/C++ is analysed with `build-mode: none`, so CodeQL reads the sources without building them, and its results can be less precise than a traced build's.
+The owner turned on GitHub's CodeQL **default setup** on 2026-12-12. It is a repository setting, not a workflow in this repository, and not a required check. As configured since 2026-12-13 [V: the repository's code-scanning API, read 2026-12-14]: GitHub Actions, C/C++ and Python (Actions was added on 2026-12-13), the default query suite, a weekly schedule; C/C++ is analysed with `build-mode: none`, so CodeQL reads the sources without building them, and its results can be less precise than a traced build's.
 
 - **The first analysis** ran on `main` at `9efbdfd`, before PR #14's merge: it scanned 104 of 105 C++ files and 1 of 1 C file, and Python. It found one alert, a potential use after free (`cpp/use-after-free`) in the vendored `third_party/doctest/doctest.h`, in `String::operator+=`. Whether it is a true positive is not settled [?]: the flagged read follows the line that replaces the freed pointer [I]. doctest runs only in host tests and is never in the firmware. The alert is the owner's to dismiss or keep, and the header stays as vendored ([PROVENANCE](../third_party/PROVENANCE.md)).
-- **Not yet established** on 2026-12-12: an analysis whose results cover the whole merged code (the engine's later files, the firmware and its scripts). The push of `e3cae1a` came while the setup was being configured and has no analysis of its own. A pull request's analysis extracts the whole tree but reports only what lies in the pull request's changes: on PR #16 it said "Persisted 89 diff range(s) across 14 file(s)" and found nothing there, in C/C++ or Python [V: its run log]. The next push to `main`, or the weekly run, analyses the whole tree.
+- **Whole-tree analyses of the merged code** exist since 2026-12-13: the weekly run analysed `main` at `e3cae1a`, and the push of `911f512` (PR #16's merge) was analysed in C/C++, Python and Actions. Each C/C++ analysis has one result and the Python and Actions analyses none: the doctest alert above is still the only open alert, at `third_party/doctest/doctest.h` line 3705 at `911f512` [V: the code-scanning API, read 2026-12-14]. Upstream, [doctest issue 842](https://github.com/doctest/doctest/issues/842) reports the same code; it was closed as not planned on 2025-12-31, after a contributor's comment that it looks like a false positive [V: the issue, read 2026-12-14]. The latest release, [v2.5.3](https://github.com/doctest/doctest/releases/tag/v2.5.3) (2026-07-06), has the same `String::operator+=` apart from formatting [V, compared 2026-12-14], so upgrading likely wouldn't change the alert [I].
+- **What a pull request's analysis covers:** it extracts the whole tree but reports only what lies in the pull request's changes: on PR #16 it said "Persisted 89 diff range(s) across 14 file(s)" and found nothing there, in C/C++ or Python [V: its run log].
 
 ## Firmware in CI
 

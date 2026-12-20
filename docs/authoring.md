@@ -98,7 +98,7 @@ build/platform/desktop/tandem-sim --library --content private/adventures --saves
 - A directory whose `adventure.toml` doesn't load is listed as "(can't be loaded)". Choosing it shows the error; fix the file and press Enter.
 - Hidden directories (names starting with `.`) are ignored. More than 16 directories in the content folder is an error.
 
-**On the SD card** (the firmware doesn't offer the library yet; it still plays its one adventure):
+**On the SD card** the firmware opens on the same library, listing `/tandem/adventures` (implemented, not yet validated on the device [HW]):
 
 ```text
 /tandem/adventures/<dir>/adventure.toml, <role>.toml, ...   one directory per adventure

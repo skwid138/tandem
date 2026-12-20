@@ -23,7 +23,7 @@ FIRMWARE_SAMPLE = (
     "[tandem] status v=1 ev=play up_ms=61000 heap_total=380000 heap_free=230000 heap_largest=110000 "
     "heap_min=200000 stack_size=16384 stack_free_min=3300 frames=12 push_avg_us=13100 push_max_us=13900 "
     "render_avg_us=2100 render_max_us=9000 key_max_us=800 key_us=0 dropped=2 flash_refused=0 "
-    "formats_refused=0 fw=0.1.0+gabc1234")
+    "formats_refused=0 fw=0.1.0+gabc1234 boot=0000abcd reset=poweron disp_w=240 disp_h=135")
 
 
 def line(ev, prefix="12:00:00.000 > ", boot=None, reset=None, **over):
@@ -45,6 +45,7 @@ class ParseTest(unittest.TestCase):
         self.assertEqual(r["heap_largest"], 110000)
         self.assertEqual(r["formats_refused"], 0)
         self.assertEqual(r["fw"], "0.1.0+gabc1234")
+        self.assertEqual((r["disp_w"], r["disp_h"]), (240, 135))
 
     def test_monitor_time_prefix_is_ignored(self):
         self.assertIsNotNone(status_summary.parse_line("17:01:02.345 > " + FIRMWARE_SAMPLE))
@@ -54,6 +55,8 @@ class ParseTest(unittest.TestCase):
         self.assertIsNone(status_summary.parse_line(FIRMWARE_SAMPLE.replace("v=1", "v=2")))
         self.assertIsNone(status_summary.parse_line(FIRMWARE_SAMPLE.replace("heap_free=230000", "heap_free=x")))
         self.assertIsNone(status_summary.parse_line(FIRMWARE_SAMPLE[:120]))  # cut off mid-line
+        self.assertIsNone(status_summary.parse_line(FIRMWARE_SAMPLE.replace("disp_w=240", "disp_w=24x")))
+        self.assertIsNone(status_summary.parse_line(FIRMWARE_SAMPLE.replace(" disp_h=135", "")))  # one without the other
 
 
 class SummaryTest(unittest.TestCase):
@@ -220,6 +223,29 @@ class SummaryTest(unittest.TestCase):
     def test_stack_floor_is_not_a_problem(self):
         self.assertEqual(status_summary.summarise([line("boot", stack_free_min=1024)])["problems"], [])
 
+    def test_the_display_size_is_listed(self):
+        s = status_summary.summarise([line("boot", disp_w=240, disp_h=135), line("play", disp_w=240, disp_h=135)])
+        self.assertEqual(s["problems"], [])
+        self.assertEqual(s["display"], ["240x135"])
+
+    def test_a_display_that_is_not_240_by_135_is_a_problem(self):
+        # The engine draws 240 x 135; a portrait panel shows it turned and clipped.
+        for w, h in ((135, 240), (0, 0), (240, 240)):
+            with self.subTest(size=f"{w}x{h}"):
+                s = status_summary.summarise([line("boot", disp_w=w, disp_h=h)])
+                self.assertEqual(s["display"], [f"{w}x{h}"])
+                self.assertTrue(any(f"display is {w}x{h}" in p for p in s["problems"]), s["problems"])
+
+    def test_lines_without_a_display_size_are_not_a_problem(self):
+        # Firmware before the display keys: nothing to check.
+        s = status_summary.summarise([line("boot"), line("play", frames=3)])
+        self.assertEqual(s["problems"], [])
+        self.assertEqual(s["display"], [])
+
+    def test_logs_without_status_lines_have_an_empty_display_list(self):
+        s = status_summary.summarise(["no status here"])
+        self.assertEqual(s["display"], [])
+
     def test_partial_logs_still_summarise_without_a_problem(self):
         # Review 4, R8: the default mode stays a summary; completeness is --session's job.
         s = status_summary.summarise([line("boot", boot="0a0a0a01", reset="poweron")])
@@ -367,6 +393,18 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(v["verdict"], "problems")
         self.assertTrue(v["missing"])
         self.assertTrue(any("flash_refused" in p for p in v["problems"]), v["problems"])
+
+    def test_a_session_with_the_right_display_is_complete(self):
+        lines = [l.replace(" boot=", " disp_w=240 disp_h=135 boot=") for l in session_1_lines()]
+        s = status_summary.summarise(lines)
+        self.assertEqual(s["display"], ["240x135"])
+        self.assertEqual(status_summary.session_verdict(s, 1)["verdict"], "complete")
+
+    def test_a_wrong_display_is_a_session_1_problem(self):
+        lines = [l.replace(" boot=", " disp_w=135 disp_h=240 boot=") for l in session_1_lines()]
+        v = status_summary.session_verdict(status_summary.summarise(lines), 1)
+        self.assertEqual(v["verdict"], "problems")
+        self.assertTrue(any("display is 135x240" in p for p in v["problems"]), v["problems"])
 
     def test_no_lines_at_all_is_incomplete_not_a_fault(self):
         v = self.verdict(["nothing from the device"])

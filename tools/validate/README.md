@@ -11,7 +11,7 @@ fair, clear and fun is tested by people.
 
 ## Install and run
 
-Requires [uv](https://docs.astral.sh/uv/) and Python 3.12 or newer. The runtime uses only the
+Requires [uv](https://docs.astral.sh/uv/) and Python 3.12 to 3.14 (not 3.15: see "TOML 1.0 only" below). The runtime uses only the
 standard library (`tomllib`); pytest, ruff and mypy are development tools in the project's own
 environment, with versions pinned in `uv.lock`.
 

@@ -53,7 +53,7 @@ Game keys go to the **active** view, which has the bright frame:
 | Escape | Escape |
 | Tab | Tab |
 
-Characters outside printable ASCII (accented letters, emoji) are ignored, because the device's keyboard and font have none. Keys held with Ctrl, Alt or Cmd never reach a game. What each key does in the game is the engine's business (see the key table in [docs/authoring.md](../../docs/authoring.md)); notably, **Escape on a scene or an ending opens the in-game menu**: Continue, Restart this role, and Choose another role when the view has no fixed role.
+Characters outside printable ASCII (accented letters, emoji) are ignored, because the device's keyboard and font have none. Keys held with Ctrl, Alt or Cmd never reach a game. What each key does in the game is the engine's business (see the key table in [docs/authoring.md](../../docs/authoring.md)); notably, **Escape on a scene or an ending opens the in-game menu**: Continue, Restart this role, Choose another role when the view has no fixed role, and Choose another adventure with `--library`.
 
 Simulator controls use keys the game never sees:
 

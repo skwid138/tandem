@@ -49,11 +49,12 @@ std::size_t formatStatusLine(const StatusSample& s, char* buf, std::size_t cap) 
       buf, cap,
       "[tandem] status v=1 ev=%s up_ms=%lu heap_total=%lu heap_free=%lu heap_largest=%lu heap_min=%lu "
       "stack_size=%lu stack_free_min=%lu frames=%lu push_avg_us=%lu push_max_us=%lu render_avg_us=%lu "
-      "render_max_us=%lu key_max_us=%lu key_us=%lu dropped=%lu flash_refused=%lu formats_refused=%lu fw=%s boot=%08lx reset=%s\n",
+      "render_max_us=%lu key_max_us=%lu key_us=%lu dropped=%lu flash_refused=%lu formats_refused=%lu fw=%s boot=%08lx reset=%s "
+      "disp_w=%lu disp_h=%lu\n",
       eventName(s.event), u(s.uptimeMs), u(r.heapTotal), u(r.heapFree), u(r.heapLargest), u(r.heapMin),
       u(s.stackSize), u(r.stackFreeMin), u(s.frames), u(s.pushAvgUs), u(s.pushMaxUs), u(s.renderAvgUs),
       u(s.renderMaxUs), u(s.keyMaxUs), u(s.keyUs), u(s.dropped), u(r.flashRefused), u(r.formatsRefused),
-      s.firmware, u(s.bootId), s.reset);
+      s.firmware, u(s.bootId), s.reset, u(s.displayWidth), u(s.displayHeight));
   if (n < 0 || static_cast<std::size_t>(n) >= cap) {
     return 0;  // truncated: a partial line would parse as wrong numbers
   }
@@ -77,6 +78,8 @@ StatusSample StatusReporter::sample(StatusEvent event, std::uint32_t nowMs, std:
   s.firmware = firmware_;
   s.bootId = bootId_;
   s.reset = reset_;
+  s.displayWidth = displayWidth_;
+  s.displayHeight = displayHeight_;
   return s;
 }
 

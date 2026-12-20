@@ -52,6 +52,12 @@ class SoundOutput {
   void update();
   // Bytes waiting in SDL's queue.
   std::uint32_t queuedBytes() const;
+  // Whether `view`'s voice still has a cue, or its fade, to render: false
+  // for a view without a voice. Read-only, for tests: unlike queuedBytes(),
+  // which the device drains in real time, it changes only as update()
+  // renders, so a test can tell which voice a cue went to however slow the
+  // machine is.
+  bool voiceActive(std::size_t view) const;
 
  private:
   SoundOutput(SDL_AudioDeviceID device, std::size_t views);

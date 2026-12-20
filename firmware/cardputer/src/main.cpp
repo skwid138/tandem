@@ -21,6 +21,7 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <memory>
 
 #include "flash_guard.hpp"
@@ -512,7 +513,15 @@ void setup() {
   Serial.setTxTimeoutMs(0);
   // false: not M5Cardputer's keyboard reader (see keyboard.hpp).
   M5Cardputer.begin(cfg, false);
-  M5.Display.setRotation(1);  // landscape, 240 x 135
+  // Landscape, 240 x 135. M5GFX 0.3.1 gives the ADV's panel a rotation offset
+  // of 1 and adds the rotation asked for (Panel_LCD::setRotation: (r + offset)
+  // & 3), so 0 is landscape here; the 1 that M5Cardputer's examples use gives
+  // a portrait 135 pixels wide, which turns and clips the frame. 2 is the same
+  // landscape upside down. Every status line reports the size the panel ended
+  // up with (disp_w, disp_h), and status_summary.py checks it.
+  M5.Display.setRotation(0);
+  statusReport.setDisplay(static_cast<std::uint16_t>(M5.Display.width()),
+                          static_cast<std::uint16_t>(M5.Display.height()));
 
   // Deselect the radio before anything clocks the shared SPI lines. The
   // level goes into the output latch first, so switching the pin to output

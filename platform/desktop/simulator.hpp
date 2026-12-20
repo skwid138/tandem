@@ -73,6 +73,9 @@ class Simulator {
   // waiting to be played; 0 while sound is off.
   bool soundOn() const { return sound_ != nullptr; }
   std::uint32_t queuedAudioBytes() const { return sound_ ? sound_->queuedBytes() : 0; }
+  // Whether view `view`'s voice is still playing a cue (SoundOutput); false
+  // while sound is off. For tests.
+  bool voiceActive(std::size_t view) const { return sound_ != nullptr && sound_->voiceActive(view); }
 
  private:
   struct View {
