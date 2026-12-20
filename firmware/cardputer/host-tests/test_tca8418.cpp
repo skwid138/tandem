@@ -2,8 +2,10 @@
 
 #include <deque>
 #include <map>
+#include <string>
 #include <vector>
 
+#include "keyboard.hpp"
 #include "tca8418.hpp"
 
 using namespace tandem::cardputer;
@@ -20,6 +22,17 @@ std::uint8_t rawFor(int x, int y, bool pressed) {
   return static_cast<std::uint8_t>((pressed ? 0x80 : 0) | (row * 10 + col + 1));
 }
 
+// The codes of the few keys the batch tests press, as M5Cardputer's table
+// gives them; (x, y) is (column, row) on the printed grid.
+tandem::cardputer::KeyCodes codesOnGrid(int x, int y) {
+  namespace m5key = tandem::cardputer::m5key;
+  if (x == 1 && y == 2) return {m5key::kShift, m5key::kShift, 0};
+  if (x == 0 && y == 3) return {m5key::kCtrl, m5key::kCtrl, 0};
+  if (x == 1 && y == 1) return {'q', 'Q', 0};
+  if (x == 2 && y == 1) return {'w', 'W', 0};
+  return {'a', 'A', 0};  // (2, 2)
+}
+
 // A TCA8418 with a key-event FIFO, an interrupt status register and the
 // event counter, enough for the drain logic.
 class FakeChip final : public Tca8418Bus {
@@ -27,12 +40,17 @@ class FakeChip final : public Tca8418Bus {
   std::deque<std::uint8_t> fifo;
   std::uint8_t intStat = 0;
   bool failReads = false;
+  // False: a lost event raises no OVR_FLOW_INT. One reading of the
+  // datasheet's overflow erratum (SCPS215G section 8.6.4.1) for CFG = 0,
+  // which this firmware never changes; which reading the chip follows is
+  // not known.
+  bool flagsOverflow = true;
   std::map<std::uint8_t, std::vector<std::uint8_t>> writes;
   int reads = 0;
 
   void push(std::uint8_t raw) {
     if (fifo.size() >= 10) {
-      intStat |= reg::kIntOverflow;  // overflow: the event is lost
+      if (flagsOverflow) intStat |= reg::kIntOverflow;  // overflow: the event is lost
     } else {
       fifo.push_back(raw);
     }
@@ -122,6 +140,59 @@ TEST_CASE("an overflow is reported so the caller can release every key") {
   CHECK(d.overflow);
   CHECK(d.count == 10);
   CHECK(chip.intStat == 0);  // cleared, so the next overflow is seen too
+}
+
+TEST_CASE("a FIFO that filled up counts as an overflow even if the chip raises no flag") {
+  FakeChip chip;
+  chip.flagsOverflow = false;
+  for (int i = 0; i < 12; ++i) chip.push(rawFor(i % 14, 1, true));
+  REQUIRE((chip.intStat & reg::kIntOverflow) == 0);
+  const Drained d = drainKeyEvents(chip);
+  CHECK(d.overflow);
+  CHECK(d.count == 10);
+}
+
+TEST_CASE("a key pressed in the batch that overflowed is not left held") {
+  // Shift goes down, nine more events fill the FIFO, and the releases of
+  // 'w' and Shift are lost. Forgetting held keys before applying the batch
+  // would leave Shift held, and every later letter would come out capital.
+  FakeChip chip;
+  chip.push(rawFor(1, 2, true));  // Shift down
+  for (int i = 0; i < 4; ++i) {
+    chip.push(rawFor(1, 1, true));  // q
+    chip.push(rawFor(1, 1, false));
+  }
+  chip.push(rawFor(2, 1, true));   // w down: the tenth event
+  chip.push(rawFor(2, 1, false));  // lost
+  chip.push(rawFor(1, 2, false));  // Shift up: lost
+  KeyTranslator keys;
+  std::string typed;
+  const auto type = [&typed](const tandem::KeyEvent& e) { typed += e.ch; };
+  CHECK(applyKeyBatch(keys, drainKeyEvents(chip), 0, codesOnGrid, type));
+  CHECK(typed == "QQQQW");  // the batch itself still counts Shift
+  const auto a = keys.press(static_cast<std::uint8_t>(2 * kKeyColumns + 2), codesOnGrid(2, 2), 100);
+  REQUIRE(a);
+  CHECK(a->ch == 'a');
+}
+
+TEST_CASE("a key held before the batch that overflowed is forgotten too") {
+  // Ctrl held from an earlier poll; its release is among the lost events.
+  // Kept, it would make every later key do nothing.
+  KeyTranslator keys;
+  CHECK_FALSE(keys.press(static_cast<std::uint8_t>(3 * kKeyColumns + 0), codesOnGrid(0, 3), 0));
+  FakeChip chip;
+  for (int i = 0; i < 5; ++i) {
+    chip.push(rawFor(1, 1, true));  // q, which Ctrl swallows
+    chip.push(rawFor(1, 1, false));
+  }
+  chip.push(rawFor(0, 3, false));  // Ctrl up: lost
+  std::string typed;
+  const auto type = [&typed](const tandem::KeyEvent& e) { typed += e.ch; };
+  CHECK(applyKeyBatch(keys, drainKeyEvents(chip), 10, codesOnGrid, type));
+  CHECK(typed.empty());  // Ctrl was still held while q was pressed
+  const auto a = keys.press(static_cast<std::uint8_t>(2 * kKeyColumns + 2), codesOnGrid(2, 2), 100);
+  REQUIRE(a);
+  CHECK(a->ch == 'a');
 }
 
 TEST_CASE("a stuck interrupt with an empty FIFO is cleared") {
