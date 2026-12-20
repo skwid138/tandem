@@ -189,6 +189,13 @@ class SaveSlots {
   // again before playing on.
   bool isFor(const std::string& adventureId, const std::string& roleId) const;
 
+  // Forgets the role the slots were opened for and frees what they keep of
+  // it (the newest record's bytes, the ids and paths), as before any open().
+  // Called when the player leaves the role, so nothing made for a role
+  // outlives it (issue #31). Nothing can be saved until the next open(),
+  // which starts from scratch anyway.
+  void close();
+
   // The first slot path the last open() couldn't read or use (see
   // problem()), or "". After a restart() that wasn't done, the slot it
   // couldn't clear.

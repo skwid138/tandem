@@ -444,7 +444,22 @@ struct Game::Impl {
     roleLoaded = false;
     roleIndex = -1;
     dropRole();
-    chosenRole = options.roleId;
+    // What was made for the role doesn't outlive it (issue #31): its state,
+    // what the slots keep of it, the questions that let the player leave or
+    // play on from a save that can be read, its id, and progress held only
+    // in memory. On the device most of these were allocated after the
+    // role's content loaded, so kept, they could split the free memory the
+    // next role needs in one piece. (Vectors free on move-assignment;
+    // strings are swapped, because libstdc++ keeps a string's buffer when a
+    // shorter one is assigned.) The error screen's texts stay until the next
+    // error replaces them, and the screen's rows keep the capacity of the
+    // longest screen shown.
+    state = RoleState{};
+    slots.close();
+    std::string().swap(confirmText);
+    std::string().swap(consent.readable);
+    consent.slot = -1;
+    std::string(options.roleId).swap(chosenRole);
     carried.reset();
     saveFailed = false;
     if (entry == MenuEntry::ChooseAdventure) {
