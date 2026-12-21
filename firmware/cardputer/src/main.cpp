@@ -94,7 +94,8 @@ constexpr bool kCompiledRoles = false;
 // Idle between loop passes. Each pass drains the keyboard controller's whole
 // FIFO (10 events), so a key is lost only if more than 10 events arrive
 // during one pass, which takes a long blocking step (a content load); then
-// the overflow is detected and every key counts as released.
+// the overflow is normally detected and every key counts as released
+// (docs/keyboard.md, Overflow, lists the cases that can slip through).
 constexpr std::uint32_t kLoopDelayMs = 5;
 // At most about 30 pushes per second. The typewriter can ask for a redraw on
 // nearly every tick, and each full push takes about 13 ms of SPI time.

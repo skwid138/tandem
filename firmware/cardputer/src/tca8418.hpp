@@ -49,7 +49,7 @@ std::optional<KeyTransition> decodeKeyEvent(std::uint8_t raw);
 
 struct Drained {
   bool ok = true;         // false: an I2C transfer failed
-  bool overflow = false;  // the FIFO overflowed: some events were lost
+  bool overflow = false;  // OVR_FLOW_INT or a full FIFO: events may have been lost
   int count = 0;
   KeyTransition events[tca8418::kFifoDepth];
 };

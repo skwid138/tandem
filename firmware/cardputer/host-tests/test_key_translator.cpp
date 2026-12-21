@@ -238,3 +238,13 @@ TEST_CASE("reset forgets held modifiers and the repeat") {
   CHECK_FALSE(t.repeat(1000));
   CHECK(isChar(press(t, kA, 0), 'a'));
 }
+
+TEST_CASE("reset forgets Fn, Alt and Opt too") {
+  // Any of them left held would make letters type nothing after an overflow.
+  KeyTranslator t;
+  press(t, kFn);
+  press(t, kAlt);
+  press(t, kOpt);
+  t.reset();
+  CHECK(isChar(press(t, kA), 'a'));
+}
