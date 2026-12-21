@@ -34,16 +34,20 @@ tandem::cardputer::KeyCodes codesOnGrid(int x, int y) {
 }
 
 // A TCA8418 with a key-event FIFO, an interrupt status register and the
-// event counter, enough for the drain logic.
+// event counter, enough for the drain logic. Two assumptions the chip may not
+// share: a push always sets K_INT (whether the chip sets it with KE_IEN = 0 is
+// not known), and a failed read pops nothing (on the bus, a read can fail
+// after the chip has popped its event).
 class FakeChip : public Tca8418Bus {
  public:
   std::deque<std::uint8_t> fifo;
   std::uint8_t intStat = 0;
   bool failReads = false;
-  // False: a lost event raises no OVR_FLOW_INT. One reading of the
-  // datasheet's overflow erratum (SCPS215G section 8.6.4.1) for CFG = 0,
-  // which this firmware never changes; which reading the chip follows is
-  // not known.
+  // True: a lost event raises OVR_FLOW_INT, and the newest event is the one
+  // lost, as the datasheet's main text describes for OVR_FLOW_M = 0
+  // (SCPS215G section 8.3.1.4). False: a lost event raises no flag, one
+  // reading of the overflow erratum (section 8.6.4.1) for CFG = 0, which this
+  // firmware never changes. Which reading the chip follows is not known.
   bool flagsOverflow = true;
   std::map<std::uint8_t, std::vector<std::uint8_t>> writes;
   int reads = 0;
@@ -245,6 +249,7 @@ TEST_CASE("configure sets up the 7 x 8 matrix and empties the FIFO") {
   CHECK(chip.writes[reg::kKeypadGpio3].back() == 0x00);  // columns 8-9 unused
   CHECK(chip.fifo.empty());
   CHECK(chip.intStat == 0);
+  CHECK(chip.writes.count(reg::kConfig) == 0);  // CFG is never written (docs/keyboard.md, Overflow)
 }
 
 TEST_CASE("a stuck interrupt line triggers a reconfiguration once, after the delay") {
@@ -354,6 +359,7 @@ TEST_CASE("a count register above 10 reads at most 10 and counts as overflow") {
   const Drained d = drainKeyEvents(chip);
   CHECK(d.overflow);
   CHECK(d.count == 10);
+  CHECK(chip.reads == 2 + 10);  // the status, the count and ten pops, no more
 }
 
 TEST_CASE("the cost of the full-FIFO rule: ten events with none lost forget a Shift still held") {
@@ -388,10 +394,14 @@ TEST_CASE("releases in normal batches release modifiers and stop the repeat") {
   CHECK(typed == "A<a");
 }
 
-// Suggested by an independent review: the two cases the mutation check left open.
+// Cases from the independent reviews of the overflow fix (2026-12-20).
+namespace {
+const auto noop = [](const tandem::KeyEvent&) {};
+}  // namespace
+
 TEST_CASE("an overflow flag with fewer than ten events queued still counts") {
-  // A flag raised after one poll read the status is seen on the next poll,
-  // with a short FIFO (if the chip raises the flag with CFG = 0 at all).
+  // The flag alone must count: a loss after one poll read the status leaves
+  // the flag for the next poll, with a short FIFO (the next case).
   FakeChip chip;
   chip.push(rawFor(1, 2, true));  // Shift down; its release was the lost event
   chip.intStat |= reg::kIntOverflow;
@@ -404,14 +414,101 @@ TEST_CASE("an overflow flag with fewer than ten events queued still counts") {
   CHECK(a->ch == 'a');
 }
 
-TEST_CASE("releasing another key in the same column doesn't stop a repeat") {
+TEST_CASE("a loss right after a poll reads the count is caught by the next poll") {
+  // Nine events queued. Between the count read and the first pop, Shift goes
+  // down (the tenth event) and up (lost, OVR_FLOW_INT raised). This poll
+  // can't see the loss; the next one must, so this one must not clear the
+  // late flag, and must read the status before the count.
+  struct Late : FakeChip {
+    bool injected = false;
+    bool read(std::uint8_t r, std::uint8_t& v) override {
+      const bool ok = FakeChip::read(r, v);
+      if (r == reg::kKeyLockEventCount && !injected) {
+        injected = true;
+        push(rawFor(1, 2, true));
+        push(rawFor(1, 2, false));
+      }
+      return ok;
+    }
+  } chip;
+  for (int i = 0; i < 9; ++i) chip.push(rawFor(1, 1, i % 2 == 0));
+  KeyTranslator keys;
+  CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 0, codesOnGrid, noop));
+  CHECK(applyKeyBatch(keys, drainKeyEvents(chip), 5, codesOnGrid, noop));
+  const auto a = keys.press(idOf(2, 2), codesOnGrid(2, 2), 10);
+  REQUIRE(a);
+  CHECK(a->ch == 'a');
+}
+
+TEST_CASE("releasing any other key doesn't stop a repeat") {
+  // The key id must tell every key apart: with two keys sharing an id,
+  // releasing one would stop the other's repeat.
+  const auto codes = [](int x, int y) -> KeyCodes {
+    namespace m5key = tandem::cardputer::m5key;
+    if (x == 13 && y == 0) return {m5key::kBackspace, m5key::kBackspace, m5key::kDelete};
+    return {'a', 'A', 0};
+  };
+  for (int y = 0; y < 4; ++y) {
+    for (int x = 0; x < 14; ++x) {
+      if (x == 13 && y == 0) continue;
+      CAPTURE(x);
+      CAPTURE(y);
+      FakeChip chip;
+      KeyTranslator keys(RepeatTiming{400, 50});
+      chip.push(rawFor(x, y, true));
+      chip.push(rawFor(13, 0, true));  // Backspace down and held
+      chip.push(rawFor(x, y, false));
+      CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 0, codes, noop));
+      CHECK(keys.repeat(400));
+    }
+  }
+}
+
+TEST_CASE("a press in a batch starts its repeat delay at the poll's time") {
   FakeChip chip;
   KeyTranslator keys(RepeatTiming{400, 50});
-  int events = 0;
-  const auto count = [&events](const tandem::KeyEvent&) { ++events; };
-  chip.push(rawFor(13, 1, true));   // a key in Backspace's column, down first
-  chip.push(rawFor(13, 0, true));   // Backspace down and held: the repeat starts
-  chip.push(rawFor(13, 1, false));  // the other key up
-  CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 0, codesX, count));
-  CHECK(keys.repeat(400));
+  chip.push(rawFor(13, 0, true));  // Backspace
+  CHECK_FALSE(applyKeyBatch(keys, drainKeyEvents(chip), 1000, codesX, noop));
+  CHECK_FALSE(keys.repeat(1399));
+  CHECK(keys.repeat(1400));
+}
+
+TEST_CASE("lock bits in the count register are neither events nor an overflow") {
+  // Bits 4-6 of KEY_LCK_EC are lock state, which another app may have set.
+  // Unmasked, they would make every poll an overflow.
+  struct Locked : FakeChip {
+    bool read(std::uint8_t r, std::uint8_t& v) override {
+      if (r == reg::kKeyLockEventCount) {
+        v = static_cast<std::uint8_t>(0x70 | fifo.size());
+        ++reads;
+        return true;
+      }
+      return FakeChip::read(r, v);
+    }
+  } chip;
+  for (int i = 0; i < 3; ++i) chip.push(rawFor(1, 1, true));
+  const Drained d = drainKeyEvents(chip);
+  CHECK_FALSE(d.overflow);
+  CHECK(d.count == 3);
+}
+
+TEST_CASE("events are drained even if INT_STAT reads 0") {
+  // Whether the chip sets K_INT with KE_IEN = 0 (CFG = 0) is not known: the
+  // count, not the status, decides what to pop.
+  FakeChip chip;
+  chip.push(rawFor(2, 2, true));
+  chip.push(rawFor(2, 2, false));
+  chip.intStat = 0;
+  const Drained d = drainKeyEvents(chip);
+  CHECK(d.count == 2);
+  CHECK(chip.fifo.empty());
+}
+
+TEST_CASE("an empty poll costs two reads and no write") {
+  FakeChip chip;
+  const Drained d = drainKeyEvents(chip);
+  CHECK(d.ok);
+  CHECK(d.count == 0);
+  CHECK(chip.reads == 2);
+  CHECK(chip.writes.empty());
 }
