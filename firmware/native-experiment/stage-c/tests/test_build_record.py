@@ -39,15 +39,15 @@ def stamp(binary, sources):
     run_script(binary, sources, f"-DOBJECTS={os.path.dirname(binary)}")
 
 
-def record(binary, sources):
+def record(binary, sources, *defines):
     """What the build does after linking `binary` from `sources`."""
-    run_script(binary, sources, f"-DBINARY={binary}")
+    run_script(binary, sources, f"-DBINARY={binary}", *defines)
 
 
-def write_record(binary, sources):
+def write_record(binary, sources, *defines):
     """A build that links `binary` from `sources`: the stamp, then the record."""
     stamp(binary, sources)
-    record(binary, sources)
+    record(binary, sources, *defines)
 
 
 def vouched(binary, source):
@@ -212,6 +212,50 @@ class Record(unittest.TestCase):
         self.assertIsNone(build_record.differs_at(self.bin, self.d))
         self.assertEqual(build_record.sources_status(self.bin, self.d), ("not checked", []))
 
+    def test_installed_libraries_outside_the_tree_leave_the_comparison_with_a_checkout_as_it_was(self):
+        # -DM5_LIBDEPS_DIR elsewhere: the libraries' files are recorded (a changed one refuses the
+        # binary) but no checkout holds them, so they must not move the root the tree's own
+        # files are compared from.
+        libs = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, libs)
+        os.makedirs(os.path.join(libs, "M5Cardputer", "src"))
+        keyboard = put(os.path.join(libs, "M5Cardputer", "src", "Keyboard.h"), "{'1', '!'}\n")
+        piopm = put(os.path.join(libs, "M5Cardputer", ".piopm"), '{"version": "1.1.1"}\n')
+        write_record(self.bin, self.src + [keyboard, piopm], f"-DINSTALLED_UNDER={libs}")
+        self.assertEqual(build_record.sources_status(self.bin, self.d), ("match", []))
+        # Another checkout, at another depth: the libraries are no nearer to it.
+        parent = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, parent)
+        other = os.path.join(parent, "nested", "checkout")
+        os.makedirs(other)
+        for s in self.src:
+            shutil.copy(s, os.path.join(other, os.path.basename(s)))
+        self.assertEqual(build_record.differs_at(self.bin, other), [])
+        put(os.path.join(other, "main.cpp"), "int main() { return 5; }\n")
+        self.assertEqual(build_record.sources_status(self.bin, other), ("differ", ["main.cpp"]))
+        # Still recorded: an installed file changed with its old time refuses the binary, and the
+        # comparison names it where it is.
+        put(keyboard, "{'2', '!'}\n", mtime=os.stat(keyboard).st_mtime)
+        self.assertIn("Keyboard.h", build_record.refusal([self.bin]))
+        self.assertEqual(build_record.differs_at(self.bin, self.d), [keyboard])
+
+    def test_installed_libraries_inside_the_tree_are_compared_as_its_other_files(self):
+        libs = os.path.join(self.d, ".pio", "libdeps")
+        os.makedirs(os.path.join(libs, "M5GFX"))
+        meta = put(os.path.join(libs, "M5GFX", "library.json"), '{"version": "0.3.1"}\n')
+        other = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, other)
+        os.makedirs(os.path.join(other, ".pio", "libdeps", "M5GFX"))
+        for s in self.src:
+            shutil.copy(s, os.path.join(other, os.path.basename(s)))
+        put(os.path.join(other, ".pio", "libdeps", "M5GFX", "library.json"), '{"version": "0.3.2"}\n')
+        for defines in ((), (f"-DINSTALLED_UNDER={libs}",)):
+            with self.subTest(defines=defines):
+                write_record(self.bin, self.src + [meta], *defines)
+                self.assertEqual(build_record.sources_status(self.bin, self.d), ("match", []))
+                self.assertEqual(build_record.differs_at(self.bin, other), [os.path.join(".pio", "libdeps", "M5GFX",
+                                                                                         "library.json")])
+
     def test_another_binary_under_the_name_is_refused(self):
         put(self.bin, "some other binary\n")
         self.assertIn("not the one its record was written for", build_record.problems(self.bin)[0])
@@ -304,6 +348,34 @@ class Build:
                 p = os.path.join(base, name)
                 t = os.stat(p).st_mtime - 10
                 os.utime(p, (t, t))
+
+
+@unittest.skipUnless(CMAKE and CC, "needs cmake and a C compiler")
+@unittest.skipIf(IN_MUTANT_COPY, "a mutant's copy of the suite, without the harness")
+class InstalledOutsideTheTree(Build, unittest.TestCase):
+    """tandem_build_record's INSTALLED_UNDER on a real build: a library header installed outside
+    the project, as the native harness's -DM5_LIBDEPS_DIR elsewhere."""
+
+    def test_the_tree_holds_its_sources_and_a_changed_library_still_refuses(self):
+        libs = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, libs)
+        os.makedirs(os.path.join(libs, "lib"))
+        header = put(os.path.join(libs, "lib", "lib.h"), "#define L 1\n", time.time() - 1000)
+        self.start(PROJECT.replace("tandem_build_record(app DIRS ${{CMAKE_CURRENT_SOURCE_DIR}})",
+                                   "target_include_directories(app PRIVATE {libs}/lib)\n"
+                                   "tandem_build_record(app DIRS ${{CMAKE_CURRENT_SOURCE_DIR}} {libs}/lib "
+                                   "INSTALLED_UNDER {libs})").replace("{libs}", libs))
+        self.write("a.c", '#include "lib.h"\nint a(void) { return L; }\n', self.old)
+        self.write("b.c", "int a(void);\nint main(void) { return a() - 1; }\n", self.old)
+        self.cmake("-S", self.src, "-B", self.build, "-G", "Unix Makefiles")
+        self.run_build()
+        app = os.path.join(self.build, "app")
+        with open(app + ".sources") as f:
+            self.assertIn(f"installed {build_record.sha256(header)} {header}\n", f.read())
+        self.assertIsNone(build_record.refusal([app]))
+        self.assertEqual(build_record.sources_status(app, self.src), ("match", []))
+        put(header, "#define L 2\n", os.stat(header).st_mtime)
+        self.assertIn("lib.h", build_record.refusal([app]))
 
 
 @unittest.skipUnless(CMAKE and CC, "needs cmake and a C compiler")

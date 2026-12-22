@@ -39,12 +39,15 @@
 # first stamp, objects or state entries given older times by hand, and a build of the
 # same folder from two processes at once.
 #
-# include()d: defines tandem_build_record(<target> DIRS <dir>... FILES <file>...), and
-# the stamp once the including project's top-level folder is done. A target defined in
-# another folder gets its record from <target>-build-record, a target of this one.
+# include()d: defines tandem_build_record(<target> DIRS <dir>... FILES <file>...
+# [INSTALLED_UNDER <dir>]), and the stamp once the including project's top-level folder is
+# done. A target defined in another folder gets its record from <target>-build-record, a
+# target of this one. The record names a file under INSTALLED_UNDER (libraries a package
+# manager installed) "installed", not "source": checked the same, but no checkout holds it
+# when it lies outside the tree (build_record.differs_at).
 # cmake -DINPUTS=<list file> -DSTATE=<dir> -DOBJECTS=<build folder> -P build_record.cmake:
-# the stamp. cmake -DBINARY=<file> -DINPUTS=<list file> -DSTATE=<dir> -P build_record.cmake:
-# writes the binary's record.
+# the stamp. cmake -DBINARY=<file> -DINPUTS=<list file> -DSTATE=<dir> [-DINSTALLED_UNDER=<dir>]
+# -P build_record.cmake: writes the binary's record.
 
 if(CMAKE_SCRIPT_MODE_FILE)
   if(NOT STATE)
@@ -115,7 +118,14 @@ if(CMAKE_SCRIPT_MODE_FILE)
       list(POP_FRONT judged pair)
       string(REPLACE " " ";" pair "${pair}")
       list(GET pair 1 h)
-      string(APPEND text "source ${h} ${f}\n")
+      set(kind source)
+      if(INSTALLED_UNDER)
+        string(FIND "${f}" "${INSTALLED_UNDER}/" at)
+        if(at EQUAL 0)
+          set(kind installed)
+        endif()
+      endif()
+      string(APPEND text "${kind} ${h} ${f}\n")
     endforeach()
     file(WRITE "${BINARY}.sources.tmp" "${text}")
     file(RENAME "${BINARY}.sources.tmp" "${BINARY}.sources")
@@ -136,7 +146,7 @@ endif()
 set(TANDEM_BUILD_RECORD_SCRIPT ${CMAKE_CURRENT_LIST_FILE})
 
 function(tandem_build_record target)
-  cmake_parse_arguments(R "" "" "DIRS;FILES" ${ARGN})
+  cmake_parse_arguments(R "" "INSTALLED_UNDER" "DIRS;FILES" ${ARGN})
   set(inputs)
   foreach(f IN LISTS R_FILES)
     cmake_path(ABSOLUTE_PATH f NORMALIZE)
@@ -166,8 +176,14 @@ function(tandem_build_record target)
   # now gone.
   set(state ${CMAKE_BINARY_DIR}/tandem-build-state)
   set_property(TARGET ${target} APPEND PROPERTY ADDITIONAL_CLEAN_FILES $<TARGET_FILE:${target}>.sources ${state})
+  set(installed)
+  if(R_INSTALLED_UNDER)
+    cmake_path(ABSOLUTE_PATH R_INSTALLED_UNDER NORMALIZE)
+    string(REGEX REPLACE "/$" "" R_INSTALLED_UNDER "${R_INSTALLED_UNDER}")
+    set(installed -DINSTALLED_UNDER=${R_INSTALLED_UNDER})
+  endif()
   set(write_record ${CMAKE_COMMAND} -DBINARY=$<TARGET_FILE:${target}> -DINPUTS=${list_file} -DSTATE=${state}
-      -P ${TANDEM_BUILD_RECORD_SCRIPT})
+      ${installed} -P ${TANDEM_BUILD_RECORD_SCRIPT})
   get_target_property(defined_in ${target} SOURCE_DIR)
   if(defined_in STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_custom_command(TARGET ${target} POST_BUILD COMMAND ${write_record} VERBATIM)
