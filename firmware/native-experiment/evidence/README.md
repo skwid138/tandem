@@ -29,13 +29,13 @@ installation.
 
 ## Running them
 
-The controls need a Tandem tree with the harness merged and built: `build-fw-native/` (the
-test builds and tandem-headless) and `build-stagec-oracle/`, as
-[native-stage-c.md](../../../docs/research/native-stage-c.md) ("Commands") builds them. The
-checkout itself will do. `revision-label` also needs a second checkout, at an earlier
-revision `<rev>` whose firmware, engine or harness files differ from the tree's: `git diff
---stat <rev> -- firmware engine platform third_party` lists some. Paths are relative to
-the repository root, and `<controls>` and `<controls-d2>` are new scratch folders.
+The controls need this tree built: `build-fw-native/` (the test builds and
+tandem-headless) and a second build of the oracle in `build-stagec-oracle/`, as
+[native-stage-c.md](../../../docs/research/native-stage-c.md) ("Commands") builds them.
+`revision-label` also needs a second checkout, at an earlier revision `<rev>` whose
+firmware, engine or harness files differ from the tree's: `git diff --stat <rev> --
+firmware engine platform third_party` lists some. Paths are relative to the repository
+root, and `<controls>` and `<controls-d2>` are new scratch folders.
 
 ```sh
 cmake -S firmware/native-experiment -B build-fw-native -DCMAKE_BUILD_TYPE=Debug

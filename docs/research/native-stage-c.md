@@ -13,7 +13,7 @@ Labels: **[V]** verified against a cited primary source or measured here · **[S
 | Interactively tested | **Nothing.** The suite is unattended; no person has run its steps on a device |
 | Hardware-validated | **Nothing.** Neither the test build nor this suite has run on a device |
 
-"This branch" here is the harness on the engine at `d60b536`, before PR #32, as measured on the research line before adoption. Results on `main` (with PR #32) differ where a result says so.
+Results labelled `d60b536` are the harness on the engine at `d60b536`, before PR #32, measured before adoption. This tree's engine has PR #32: its results differ where a result says so (the run at adoption is under "Status").
 
 ## What it runs
 
@@ -157,8 +157,8 @@ The delays leave wide margins, so scheduler jitter on a loaded machine can't fli
 **Build records.** A binary built from sources the tree no longer holds is refused, never run (exit 3, nothing written).
 - **Why.** make and ninja rebuild by modification time. A source put back with an older time doesn't make them rebuild: `mv` of a saved copy, `cp -p`, `tar -x`. The binary built from the changed file stays, and passes for a new build. GNU Make 3.81, as shipped with macOS, also compares times only to the second.
 - **The record.** After every link, the build writes `<binary>.sources` next to the binary (`harness/build_record.cmake`, a POST_BUILD step). It holds the binary's SHA-256 and the SHA-256 of every source file as built. It covers `tandem-fw-native`, `tandem-fw-native-test` and their `-d2` twins, the oracle, and the `tandem-headless` the native tree builds (`build-fw-native/platform_headless/`).
-  - Each native binary's record covers `FW_SRC_DIR` (test hooks included), `engine/include`, `engine/src`, `platform/host`, `third_party` and the harness's `board/`, `fakes/` and `harness/`, with both `CMakeLists.txt` files.
-  - The oracle's record covers its own folder, the engine, `platform/host` and `third_party`.
+  - Each native binary's record covers `FW_SRC_DIR` (test hooks included), `engine/include`, `engine/src`, `platform/host`, `third_party` and the harness's `board/`, `fakes/` and `harness/`, with both `CMakeLists.txt` files; and the libraries: `firmware/cardputer/platformio.ini`, which pins them, each library's install metadata (`library.json`, `library.properties`, `.piopm`) and M5Cardputer's sources (its key table).
+  - The oracle's record covers its own folder, the engine, `platform/host` and `third_party`, and, when the native tree builds it, the native tree's `CMakeLists.txt`, which sets its compile options (`-funsigned-char`).
   - tandem-headless's record covers the engine, `platform/host` (the package compiler), `platform/headless` and `third_party`, with the CMake files that configure them. Upstream's `platform/headless/CMakeLists.txt` defines the target, and CMake attaches a post-link step only in the folder that created a target. So the record is written by `tandem-headless-build-record`, a target of the native tree that builds after the headless on every build of the folder. Building the headless alone (`--target tandem-headless`) leaves the old record, which names the old binary: it is refused until the folder is built.
   - Every recorded file is also a link dependency (`LINK_DEPENDS`). An edit anywhere relinks every binary and rewrites its record. A new file reconfigures the build first (`CONFIGURE_DEPENDS`).
   - **What was compiled, not what is there.** A relink doesn't compile every changed file again, and a build needn't link a recorded binary at all: a build of one target (`--target tandem-headless`), of a library, or one that fails or is stopped compiles files into objects that a later build links. So the record says what each file was when it was compiled, and the build folder's state (`tandem-build-state/`) carries that from build to build: one entry per recorded file, a hash and a time.
@@ -180,7 +180,7 @@ The delays leave wide margins, so scheduler jitter on a loaded machine can't fli
   6. `stage-c/tests/test_build_record.py` repeats both ways on a small CMake project whose tool is defined in a subdirectory (`TargetDefinedElsewhere`), and `stage-c/tests/test_headless_record.py` checks each runner's refusal of an unrecorded or stale headless.
   - The other direction: an engine change (the title text one pixel lower) with a stale headless fails the scenarios (15 fail) and `reference.oracle-matches-headless`. That is a false fail, not a pass: the references disagree with a firmware that is right.
 - **Not covered:**
-  - The M5 libraries (pinned, installed by PlatformIO). Compiler and SDK headers.
+  - An edit inside an installed library other than M5Cardputer's sources that leaves the library's install metadata as it was. Compiler and SDK headers.
   - A file changed and changed back within one build. Two builds of the same folder at once.
   - A new file that shadows a recorded header without any recorded file changing.
   - A build folder whose objects were already stale when its first stamp ran, or whose state was removed, or whose objects or state entries were given older times, by hand.
@@ -231,15 +231,15 @@ The mutation check needs a new `--work` folder, and runs for about 13 minutes (i
 python3 -B firmware/native-experiment/stage-c/mutation_check.py --native build-fw-native/tandem-fw-native-test --headless build-fw-native/platform_headless/tandem-headless --oracle build-stagec-oracle/tandem-stagec-oracle --content content --work "$PWD/out/stagec-mutation"
 ```
 
-Before it builds anything, it checks each deliberate fault's text against the committed file the fault edits, and exits 2 naming every one that isn't there exactly once (`OPTIONAL_FAULTS`: D-ENG-H2 may be absent, as before PR #32). `stage-c/tests/test_mutation_check.py` checks the same against the tree, and CTest's `native_stage_c_unit_tests` runs it, so an upstream edit to a faulted firmware or engine line fails there first, not minutes into an on-demand run.
+Before it builds anything, it checks each deliberate fault's text against the committed file the fault edits, and exits 2 naming every one that isn't there exactly once. None may be absent: the engine has had D-ENG-H2's code since PR #32, so a tree without it has drifted. `stage-c/tests/test_mutation_check.py` checks the same against the tree, and CTest's `native_stage_c_unit_tests` runs it, so an upstream edit to a faulted firmware or engine line fails there first, not minutes into an on-demand run.
 
 ## Results (2026-12-20, NATIVE)
 
 Two engines, two suite versions:
-- **This branch:** engine and firmware at `d60b536`, before PR #32 ("free what was made for a role when the player leaves it"), and the suite with its review fixes (under "Findings", 7). Run on a clean tree.
+- **`d60b536`:** engine and firmware at `d60b536`, before PR #32 ("free what was made for a role when the player leaves it"), and the suite with its review fixes (under "Findings", 7). Run on a clean tree.
 - **Earlier:** upstream `main` at `c39daaf` (PR #32 merged) and the suite before its review fixes, on a branch outside this history (so no commit is cited). Those runs are summarized where they differ; the fixes found no case whose result they changed on a correct build (finding 7).
 
-**Fast mode, this branch: 38 cases, 36 pass, 1 fail, 1 info, 18.4 s [V, NATIVE].** Wall seconds per case are below. A session's start-up and shared steps are counted in its first case. Earlier (`c39daaf`): 36 pass and 1 info in 17.5 s, `alloc.flat-10-switches` passing.
+**Fast mode, `d60b536`: 38 cases, 36 pass, 1 fail, 1 info, 18.4 s [V, NATIVE].** Wall seconds per case are below. A session's start-up and shared steps are counted in its first case. Earlier (`c39daaf`): 36 pass and 1 info in 17.5 s, `alloc.flat-10-switches` passing.
 
 | Case | Result | s |
 |---|---|---|
@@ -266,7 +266,7 @@ Two engines, two suite versions:
 | `fault.random-kills-3` | pass | 1.03 |
 | `reference.oracle-matches-headless` | pass | 0.00 |
 
-**Deep mode, this branch: 44 cases, 40 pass, 3 fail (`alloc.flat-10-switches`, `alloc.flat-switches-100`, `alloc.flat-switches-1000`), 1 info, 96 s [V, NATIVE].** It runs the fast cases plus:
+**Deep mode, `d60b536`: 44 cases, 40 pass, 3 fail (`alloc.flat-10-switches`, `alloc.flat-switches-100`, `alloc.flat-switches-1000`), 1 info, 96 s [V, NATIVE].** It runs the fast cases plus:
 - `endurance.switches-100`: 5.4 s, 50 ms per switch, 101 role loads seen, pass.
 - `endurance.switches-1000`: 53.8 s, 52 ms per switch, 1,001 role loads seen, pass.
 - `alloc.flat-switches-100`: fail, 104 B kept at the role list at most (before any role: 13 blocks, 69,184 B).
@@ -279,7 +279,7 @@ Earlier (`c39daaf`), deep mode gave 42 pass and 1 info in 95 s: 1,001 role loads
 **Endurance and allocations [V, NATIVE].**
 - At the role list, live memory is 13 blocks and 69,184 B before any role is loaded.
 - With PR #32 (`c39daaf`), it was the same after every one of 10, 100 and 1,000 switches: spread 0, growth 0 B per switch.
-- Before PR #32 (`d60b536`, this branch), the role list after leaving a role holds 15 blocks: 69,288 B after leaving r1 and 69,287 B after leaving r2, so 2 blocks and 103 or 104 B are kept. The figure doesn't grow with more switches (it alternates by role). The three allocation cases fail on that kept memory, for exactly this reason.
+- Before PR #32 (`d60b536`), the role list after leaving a role holds 15 blocks: 69,288 B after leaving r1 and 69,287 B after leaving r2, so 2 blocks and 103 or 104 B are kept. The figure doesn't grow with more switches (it alternates by role). The three allocation cases fail on that kept memory, for exactly this reason.
 - r1 and r2 each load to the same live figures every time.
 - The board's `live_b` always equals `mem`'s `heap_total - heap_free` (both are the native model's figures: an internal consistency check).
 - This is evidence, in the native model, for PR #32's claim that leaving a role keeps nothing made for it, and that the engine before it kept a little. It is not evidence about the ESP32-S3's heap or fragmentation [HW].
@@ -302,7 +302,7 @@ Earlier (`c39daaf`), deep mode gave 42 pass and 1 info in 95 s: 1,001 role loads
 | SIGKILL idle, mid-dump, and at random while actions stream | A fresh power-on resumes at the newest or the acknowledged save, never at nothing. Under load (8 runs at a time), 640 kills tore 6 slots (0 B), each the slot being written; every resume used the other slot. An earlier count of 2 tears in 3 kills used a looser rule, which counts a last tear again in the closing boot, so it may have been one tear [I] |
 | The device dying by itself while kills stream (a power cut at a save, through a wrapper) | Fails `fault.random-kills-3`: the link failed before the suite's kill, and the exit is 77, not -9 |
 
-**Mutation check [V, NATIVE]** (`mutation_check.py`, 752 s on this branch; every mutant and fault in a scratch copy). The correct build already fails `alloc.flat-10-switches`, so a fault counts as caught by the cases it fails beyond those.
+**Mutation check [V, NATIVE]** (`mutation_check.py`, 752 s on `d60b536`; every mutant and fault in a scratch copy). The correct build already fails `alloc.flat-10-switches`, so a fault counts as caught by the cases it fails beyond those.
 
 Repeated on 2026-12-21 after the build records, the protocol checks and the process-kill retry: the same verdicts for every fault and mutant, in 808 s. Two defects of the check itself were fixed first. S17's text had matched two places since `freed_case` was added, so the check stopped at S17. And the build records' tests, which need the harness's CMake script, failed in every mutant's copy, so every suite mutant counted as killed by the unit tests. `mutation_check.py` now refuses a suite mutant whose text isn't in the suite exactly once before anything runs, and the tests that can't run in a copy are left out there (`tests/test_mutation_check.py`).
 
@@ -316,7 +316,7 @@ Deliberate faults: 6 of 6 applicable caught.
 | D-SAVE-STALE-SCENE-SHARED | the same engine fault in the native build, the oracle and tandem-headless (the twin shares it) | 5 cases: `fault.power-cut-first-save`, `fault.power-cut-third-save`, `fault.random-kills-3`, `stagec.c3a.r1-three-saves` and 1 more |
 | D-NO-PUSH | firmware: the frame never reaches the panel (frame and dump hash the engine's buffer) | 20 cases: `compare.archivist-walkthrough`, `compare.gardener-walkthrough`, `fault.freeze-then-thaw`, `fault.freeze-unresponsive` and 16 more |
 | D-SELF-CUT | the random-kills session's second boot dies by itself at its first save (exit 77) | 1 case: `fault.random-kills-3` |
-| D-ENG-H2 | engine: leaving a role keeps what its save slots hold of it (PR #32's H2) | not applicable: its code isn't in this checkout's engine/src/game.cpp |
+| D-ENG-H2 | engine: leaving a role keeps what its save slots hold of it (PR #32's H2) | not applicable: its code isn't in `d60b536`'s engine/src/game.cpp (the check now refuses a tree without it) |
 
 Suite mutants: 25 in all, 23 killed, 2 equivalent, 0 survived.
 
@@ -328,7 +328,7 @@ Suite mutants: 25 in all, 23 killed, 2 equivalent, 0 survived.
 
 ## Findings
 
-No defect in Tandem's firmware or engine was found (the allocation failures on this branch are the behaviour PR #32 changed). The findings are about the harness, the protocol and this suite.
+No defect in Tandem's firmware or engine was found (the allocation failures on `d60b536` are the behaviour PR #32 changed). The findings are about the harness, the protocol and this suite.
 
 1. **Harness: the bridge counted no allocations (fixed) [V, NATIVE].**
    - What: `tandem-fw-native-test` never set `board.heap.accounting`, so every `mem` reply and status line reported `heap_free == heap_total` (300 KiB free) whatever the firmware held.
@@ -358,7 +358,7 @@ No defect in Tandem's firmware or engine was found (the allocation failures on t
    - Two follow-ups surfaced by the mutation check's runs and by running the random kills 8 at a time: (a) the last kill's torn slot survived into the session's closing boot, which has no record being written, and was reported as a difference (fixed: a tear no save rewrote carries over; unit tests from the counterexample); (b) kills that tore the session's first two saves left no good record, and the documented "could not be read" notice failed the resume check (fixed: the kills start after one acknowledged save; that path is `fault.power-cut-first-save`'s). After both: 48 of 48 parallel `fault.random-kills-3` runs and 32 of 32 parallel `fault.random-kills-20` runs pass, with 640 kills and 6 torn slots, all classified as tears.
    - The first version of the `native` verb held a possible `native` line until a byte ruled it out. A command cut right after its id then reached the firmware together with the next command's `@`, so the stale-line rule couldn't drop it and the next command went unanswered (`fault.input.stale-cut-command` fails on that build). The bridge now hands held bytes on at the end of each read.
 
-8. **Suite: four more evidence gaps, found by black-box controls (fixed) [V, NATIVE].** An independent set of controls (`evidence/run_controls.py`) ran the suite with one fault fed in through a wrapper. On this branch before the fix:
+8. **Suite: four more evidence gaps, found by black-box controls (fixed) [V, NATIVE].** An independent set of controls (`evidence/run_controls.py`) ran the suite with one fault fed in through a wrapper. On `d60b536` before the fix:
 
    | Gap | Control | Before | After |
    |---|---|---|---|
@@ -367,7 +367,7 @@ No defect in Tandem's firmware or engine was found (the allocation failures on t
    | `results.json` and `summary.md` were opened for writing under their final names | An audit hook on `open` | both opened in place | neither: a temporary, then a rename |
    | A `--cases` filter that matched nothing ran anyway; a non-matching pattern beside a matching one was ignored | `--cases no.such.case` | exit 1, by accident (the reference check had nothing to check) | exit 2 before anything runs, naming the pattern |
 
-   After the fix, all 14 controls hold on this branch except `wrapper-transparent`. That control expects an engine where `alloc.flat-10-switches` passes (upstream with PR #32); on this branch's `d60b536` engine that case fails, as recorded above. The "before" column comes from the same controls run on the suite as it was just before the fix (a scratch tree using the same binaries). `revision-label` couldn't be judged there, because that tree isn't a checkout; the reviewers' own run showed the mislabel. Each fix has unit tests (`FinalizeBoots`, `Files`, `test_a_cases_filter_that_matches_nothing_is_a_usage_error`). The fixes also corrected a misattribution: a case made before its group's first session was charged to the previous group's session (`fullsize.fixture` recorded the random kills' card as its `fixture`).
+   After the fix, all 14 controls hold on `d60b536` except `wrapper-transparent`. That control expects an engine where `alloc.flat-10-switches` passes (upstream with PR #32); on the `d60b536` engine that case fails, as recorded above. The "before" column comes from the same controls run on the suite as it was just before the fix (a scratch tree using the same binaries). `revision-label` couldn't be judged there, because that tree isn't a checkout; the reviewers' own run showed the mislabel. Each fix has unit tests (`FinalizeBoots`, `Files`, `test_a_cases_filter_that_matches_nothing_is_a_usage_error`). The fixes also corrected a misattribution: a case made before its group's first session was charged to the previous group's session (`fullsize.fixture` recorded the random kills' card as its `fixture`).
 
 9. **Suite: unplanned boots the client never read (fixed) [V, NATIVE].** An independent negative-controls review fed reboots in through a wrapper between the suite and the D2 test build. Before the fix, three attacks passed with exit 0, though the bridge had recorded each one:
 
@@ -413,13 +413,13 @@ This suite does not replace that session. The device, its card, its USB console 
 - **Corruption that stays well formed** (a hex digit changed in a hash) is invisible to any protocol v2 client. Only comparison catches it (`fault.proxy.corrupt-terminal-value`, reported as info).
 - **One fixture in fast mode:** a synthetic adventure of representative full size (two roles, 49 and 43 scenes, linear "Go on" moves, a flag set every sixth scene, no items), plus the reference adventures. No puzzles or `show_if` paths beyond the two walkthroughs. Deep mode (and the compiled-content suite's fast mode) adds the full-size fixtures, which have items, prompts, flags and `show_if` paths: [native-d2.md](native-d2.md#full-size-fixtures).
 - **Mutation scope.** A mutation check covers the predicates it mutated, not the suite's correctness.
-- **Build records** cover the sources listed under "Build records", not the M5 libraries. tandem-headless is covered only as the native tree builds it; the standalone one is refused.
+- **Build records** cover the sources listed under "Build records": of the M5 libraries, their pins, install metadata and M5Cardputer's sources, not the other libraries' sources. tandem-headless is covered only as the native tree builds it; the standalone one is refused.
 - **`pending` and `sync`'s wait are unchecked here.** After `sync` nothing is pending, so a `frame` that always reports `pending=0`, or a `sync` that answers while a frame is still pending, passes every suite. Only `frame` taken mid-reveal could tell, and at `--pace 0` the reveal can finish before that `frame` is read. A `frame` that always reports `pending=0` passes both suites here [V, NATIVE, 2026-12-21]. In the protocol fault experiment of the same day, the firmware's host tests caught the `sync` fault and no test caught the `pending` one [S].
 - **Where it runs:** CTest runs the unit tests and fast mode on both builds (README, ["Tests and CI"](../../firmware/native-experiment/README.md#tests-and-ci)); deep mode, the mutation check and the negative controls run on demand. Python stdlib only. No real story content was used.
 
 ## Provenance
 
-- **Tandem:** this branch's engine and firmware are at `d60b536` (before PR #32), with the test build and the native harness merged in, as measured on the research line before adoption. The earlier results used upstream `main` at `c39daaf`, which includes PR #32.
+- **Tandem:** the results labelled `d60b536` used engine and firmware at `d60b536` (before PR #32), with the test build and the native harness merged in, measured before adoption. The earlier results used upstream `main` at `c39daaf`, which includes PR #32.
 - **Fixture:** `stage-c/fixture.py`, specified by its own code: a fixed word list, an LCG and fixed seeds. Adventure `stagec_capacity`, roles r1 (23,350 B of text, 49 scenes) and r2 (20,603 B, 43 scenes), seed base 20261220. It holds only neutral generated words, no real story content.
 - **Seeds:** suite `--seed 20261220` (fault proxy and random kills).
 - **Libraries:** M5GFX 0.3.1, M5Unified 0.3.1 and M5Cardputer `2d4fa66` (its metadata still says 1.1.1), installed by PlatformIO Core 6.2.0 into the worktree's own `.pio/libdeps`.

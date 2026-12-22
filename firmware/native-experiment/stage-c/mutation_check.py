@@ -14,8 +14,7 @@ Never touches the checkout: every mutant is applied to a copy under --work.
        differs from the unmutated suite's against that build).
   Deliberate faults (D*): built once each from a copy, the fast suite must fail on them
   beyond what it already fails on the correct build (caught = cases failing on the fault but
-  not in the baseline). A fault whose edit doesn't apply to this checkout (its code isn't
-  there) is reported as not applicable, not as caught or missed.
+  not in the baseline).
     D-NO-PUSH       firmware: the frame never reaches the panel (screen.cpp's pushImage gone);
     D-SAVE-NOTHING  firmware: SdStorage::write reports success and writes nothing;
     D-SAVE-SHORT    firmware: SdStorage::write drops a save's last byte;
@@ -24,7 +23,7 @@ Never touches the checkout: every mutant is applied to a copy under --work.
     D-SAVE-STALE-SCENE-SHARED  the same, built into the oracle and tandem-headless too: the
                     twin then shares the bug, so only the suite's own invariants can see it;
     D-ENG-H2        engine: PR #32's mutant H2 (leaving a role keeps its save slots' data),
-                    from engine/tests/mutation_check.py (absent before PR #32: not applicable).
+                    from engine/tests/mutation_check.py.
     D-SELF-CUT      the correct build, but the random-kills session's second boot dies by
                     itself at its first save (--power-cut-on-save 0, through a wrapper).
 
@@ -32,7 +31,7 @@ Prints one JSON object ("version": 1). Exit: 0 every deliberate fault caught and
 mutant killed or documented as equivalent (EQUIVALENT), 1 otherwise (and, before anything
 runs, a suite mutant whose text isn't in the suite exactly once), 2 usage (and, before
 anything is built, a fault whose text isn't in its committed file exactly once, each one
-listed: OPTIONAL_FAULTS may be absent), 3 a tool is missing or doesn't match its build
+listed), 3 a tool is missing or doesn't match its build
 record (build_record.py). NATIVE evidence only.
 """
 
@@ -117,7 +116,10 @@ EQUIVALENT = {
            "show; endurance.both-roles-to-ending covers flags across resumes.",
 }
 
-# (id, file, edits, what, shared): a shared fault is also built into the reference.
+# (id, file, edits, what, shared): a shared fault is also built into the reference. Every
+# fault's text must be in its file exactly once, or the check refuses to start (exit 2): an
+# upstream edit to a faulted line, caught before anything is built, and by the unit tests in
+# CI (tests/test_mutation_check.py).
 FAULTS = [
     ("D-SAVE-NOTHING", "firmware/cardputer/src/sd_storage.cpp",
      [("  std::size_t done = 0;\n  while (done < data.size()) {", "  std::size_t done = data.size();\n  while (done < data.size()) {")],
@@ -141,12 +143,6 @@ FAULTS = [
        "  (void)frame;")],
      "firmware: the frame never reaches the panel (frame and dump hash the engine's buffer)", False),
 ]
-
-# Faults whose code a checkout may not have yet: absent (each edit's text found nowhere), one
-# is reported not applicable. Every other fault's text must be in its file exactly once, or
-# the check refuses to start (exit 2): an upstream edit to a faulted line, caught before
-# anything is built, and by the unit tests in CI (tests/test_mutation_check.py).
-OPTIONAL_FAULTS = {"D-ENG-H2": "PR #32's code, absent before it"}
 
 # (id, what, a substring of the device's arguments, extra arguments): the correct build run
 # through a wrapper that adds the extra arguments to the matching power-on.
@@ -205,21 +201,13 @@ def committed(path):
 
 def stale_faults(read=committed):
     """Faults whose edits don't each match one place in their file: [(id, path, text, count)],
-    count None when the file can't be read. An optional fault absent altogether is not stale."""
+    count None when the file can't be read."""
     stale = []
     for fid, path, edits, _what, _shared in FAULTS:
         text = read(path)
         counts = [None if text is None else text.count(old) for old, _ in edits]
-        if fid in OPTIONAL_FAULTS and all(c == 0 for c in counts):
-            continue
         stale += [(fid, path, old, c) for (old, _), c in zip(edits, counts) if c != 1]
     return stale
-
-
-def applies(path, edits):
-    """Whether every edit's text is in the checkout's committed file exactly once."""
-    text = committed(path)
-    return text is not None and all(text.count(old) == 1 for old, _ in edits)
 
 
 def wrapper(work, fid, native, match, extra):
@@ -351,18 +339,12 @@ def main():
         log(f"mutation_check: the unmutated suite gave no usable result: {baseline}")
         return 1
     base_failing = failing(baseline)
-    report = {"version": 1, "evidence": "NATIVE", "baseline_failing": base_failing, "faults": [], "mutants": [],
-              "faults_not_applicable": []}
+    report = {"version": 1, "evidence": "NATIVE", "baseline_failing": base_failing, "faults": [], "mutants": []}
     builds = {}
     faults = [(fid, what, shared, path, edits, None) for fid, path, edits, what, shared in FAULTS] + \
              [(fid, what, False, None, None, (match, extra)) for fid, what, match, extra in WRAPPER_FAULTS]
     for fid, what, shared, path, edits, wrap in faults:
         if not wanted(fid) and not any(m[0] for m in SUITE_MUTANTS if wanted(m[0])):
-            continue
-        if wrap is None and not applies(path, edits):
-            report["faults_not_applicable"].append({"id": fid, "what": what,
-                                                    "why": f"its code isn't in this checkout's {path}"})
-            log(f"fault {fid}: not applicable here")
             continue
         log(f"fault {fid}: {'building' if wrap is None else 'wrapping the correct build'}")
         if wrap is None:
