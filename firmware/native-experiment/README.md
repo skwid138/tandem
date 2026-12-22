@@ -115,6 +115,14 @@ After the [Build](#build), `ctest --test-dir build-fw-native` runs the default n
 - A unit-test run that skips a test or has an expected failure fails its CTest test, as Tandem's CI gate fails a skipped test. Each suite writes into `build-fw-native/test-out/<test>/`, emptied when its test starts.
 - Stage C runs serially: its fault cases time real waits. With the test build, a missing `stage-c/oracle/` stops the configure rather than dropping these two tests.
 - Not registered, on purpose: the mutation checks, the suites' negative controls and stage C deep. Run them on demand, before changing a check.
+- **CI:** the `native firmware tests (Linux, GCC)` job in `.github/workflows/firmware.yml` runs these whenever the firmware build runs, and also when a change touches only adventure content (`content/`, which the scenarios and stage C play) or this harness, neither of which the firmware build reads. It is informational: the `firmware gate` doesn't need it, so it never blocks a merge, until the owner decides otherwise. A CTest test runs a whole suite and nothing selects single cases, so a nondeterministic failure takes that whole test out of CI until it is fixed: `ctest -E <name>` in the job and its `--require` dropped, in the same change, with a tracking issue. It builds no firmware image and installs only the pinned libraries (`pio pkg install -e cardputer --skip-dependencies`, the same libraries without the toolchains), so it uses no PlatformIO cache; its build folder isn't cached either. Locally, as the job runs it, from the repository root after the library install of [Build](#build):
+
+```sh
+cmake -S firmware/native-experiment -B build-fw-native -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-fw-native -j 4
+ctest --test-dir build-fw-native --output-on-failure --no-tests=error --test-output-size-passed 1048576 --test-output-size-failed 1048576 --output-junit ctest-junit.xml
+python3 -I .github/scripts/junit_gate.py build-fw-native/ctest-junit.xml --require native_scenarios --require native_harness_unit_tests --require native_stage_c_unit_tests --require native_stage_c_toml --require native_stage_c_d2
+```
 
 ## Layout
 
