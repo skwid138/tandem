@@ -71,6 +71,27 @@ class DecideNativeTest(unittest.TestCase):
             self.assertEqual(g.decide(paths)[0], "skip", paths)
             self.assertEqual(g.decide_native(paths, "skip")[0], "run", paths)
 
+    def test_every_path_it_reads_runs_it_whatever_the_build_decides(self):
+        # The native decision mustn't depend on SKIP_ONLY: a change that stops the
+        # firmware build reading one of these paths must still run the native tests.
+        for path in ("engine/src/game.cpp", "engine/include/tandem/game.hpp", "engine/CMakeLists.txt",
+                     "platform/host/package_writer.cpp", "platform/host/CMakeLists.txt",
+                     "platform/headless/main.cpp", "platform/headless/CMakeLists.txt",
+                     "third_party/tomlplusplus/toml.hpp", "firmware/cardputer/src/main.cpp",
+                     "firmware/cardputer/src/test_hooks/test_main.cpp", "firmware/cardputer/platformio.ini",
+                     "firmware/cardputer/scripts/status_summary.py", "firmware/cardputer/requirements-pio.txt",
+                     ".github/workflows/firmware.yml", ".github/scripts/junit_gate.py",
+                     "content/example/scenes.toml", "firmware/native-experiment/CMakeLists.txt"):
+            decision, reason = g.decide_native(["docs/a.md", path], "skip")
+            self.assertEqual(decision, "run", path)
+            self.assertIn(path, reason)
+
+    def test_what_it_never_reads_doesnt_run_it_on_its_own(self):
+        for path in ("platform/desktop/main.cpp", "tools/x.py", ".github/workflows/ci.yml",
+                     ".github/scripts/firmware_gate.py", "CMakeLists.txt", "engine/README.md",
+                     "platform/headless/README.md", "docs/research/native-firmware.md"):
+            self.assertEqual(g.decide_native([path], "skip")[0], "skip", path)
+
     def test_documentation_alone_runs_neither(self):
         for paths in (["docs/research/native-firmware.md"], ["README.md", "LICENSE"],
                       ["firmware/cardputer/README.md"]):

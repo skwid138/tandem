@@ -27,8 +27,12 @@ classify  Prints `decision=build|skip`, `reason=...`, `native=run|skip` and
           - It skips only when every changed path is documentation, adventure
             content or the native harness, which the firmware build never
             reads.
-          - The native tests run whenever the firmware builds, and also when
-            adventure content or the native harness changed: they play
+          - The native tests run whenever the firmware builds, and for any
+            path they read (NATIVE_READS), whatever the firmware build
+            decides: the engine, platform/host and platform/headless (the
+            package compiler and the reference), third_party, the firmware,
+            the workflow and junit_gate.py; and also adventure content and the
+            native harness, which the firmware build never reads: they play
             content/example and content/lighthouse, and they are the native
             harness (NATIVE_ALSO). Documentation alone runs neither.
           - A git failure is an error (exit 2), not a decision.
@@ -61,12 +65,29 @@ SKIP_ONLY = ("docs/*", "*.md", "content/*", "LICENSE", "firmware/native-experime
 # they play and the harness itself (its README included, which the suites' unit
 # tests don't read but a change there is reviewed against the harness).
 NATIVE_ALSO = ("content/*", "firmware/native-experiment/*")
+# Everything the native job reads: its CMake build (the engine, platform/host's
+# package compiler, platform/headless's tandem-headless, third_party, the
+# firmware's sources and the libraries platformio.ini pins), the firmware's
+# status_summary.py, the job itself and its report. The native decision is made
+# on this list, not on what SKIP_ONLY leaves out, so narrowing the firmware
+# build can't stop the native tests. Markdown outside NATIVE_ALSO is
+# documentation, as for the build. A new path the native job reads joins it.
+NATIVE_READS = NATIVE_ALSO + ("engine/*", "platform/host/*", "platform/headless/*", "third_party/*",
+                              "firmware/cardputer/*", ".github/workflows/firmware.yml",
+                              ".github/scripts/junit_gate.py")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 DECISIONS = ("build", "skip")
 
 
 def skippable(path):
     return any(fnmatch.fnmatchcase(path, pattern) for pattern in SKIP_ONLY)
+
+
+def native_reads(path):
+    """Whether the native job reads this path (NATIVE_READS, less its Markdown outside NATIVE_ALSO)."""
+    if any(fnmatch.fnmatchcase(path, pattern) for pattern in NATIVE_ALSO):
+        return True
+    return not fnmatch.fnmatchcase(path, "*.md") and any(fnmatch.fnmatchcase(path, p) for p in NATIVE_READS)
 
 
 def decide(paths):
@@ -84,7 +105,7 @@ def decide_native(paths, build_decision):
     """("run" or "skip", reason) for the native tests, given the build's decision."""
     if build_decision == "build":
         return "run", "the firmware builds, so its native tests run too"
-    native = [p for p in paths if any(fnmatch.fnmatchcase(p, pattern) for pattern in NATIVE_ALSO)]
+    native = [p for p in paths if native_reads(p)]
     if native:
         shown = ", ".join(native[:5]) + (f" and {len(native) - 5} more" if len(native) > 5 else "")
         return "run", f"{len(native)} changed path(s) the native tests read: {shown}"
@@ -164,8 +185,7 @@ def main(argv=None):
             return 2
         native, native_reason = decide_native(paths, decision)
         for path in paths:
-            mark = "BUILD " if not skippable(path) else (
-                "NATIVE" if any(fnmatch.fnmatchcase(path, p) for p in NATIVE_ALSO) else "skip  ")
+            mark = "BUILD " if not skippable(path) else ("NATIVE" if native_reads(path) else "skip  ")
             print(f"  {mark} {path}", file=sys.stderr)
         # One line each: a path with a newline in it must not add an output.
         print(f"decision={decision}")
