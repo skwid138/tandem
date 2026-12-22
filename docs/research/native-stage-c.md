@@ -231,7 +231,7 @@ The mutation check needs a new `--work` folder, and runs for about 13 minutes (i
 python3 -B firmware/native-experiment/stage-c/mutation_check.py --native build-fw-native/tandem-fw-native-test --headless build-fw-native/platform_headless/tandem-headless --oracle build-stagec-oracle/tandem-stagec-oracle --content content --work "$PWD/out/stagec-mutation"
 ```
 
-Before it builds anything, it checks each deliberate fault's text against the committed file the fault edits, and exits 2 naming every one that isn't there exactly once (`OPTIONAL_FAULTS`: D-ENG-H2 may be absent, as before PR #32). `stage-c/tests/test_mutation_check.py` checks the same against the tree, and CTest's `native_stage_c_unit_tests` runs it, so an upstream edit to a faulted firmware or engine line fails there first, not minutes into an on-demand run.
+Before it builds anything, it checks each deliberate fault's text against the committed file the fault edits, and exits 2 naming every one that isn't there exactly once. None may be absent: the engine has had D-ENG-H2's code since PR #32, so a tree without it has drifted. `stage-c/tests/test_mutation_check.py` checks the same against the tree, and CTest's `native_stage_c_unit_tests` runs it, so an upstream edit to a faulted firmware or engine line fails there first, not minutes into an on-demand run.
 
 ## Results (2026-12-20, NATIVE)
 
@@ -316,7 +316,7 @@ Deliberate faults: 6 of 6 applicable caught.
 | D-SAVE-STALE-SCENE-SHARED | the same engine fault in the native build, the oracle and tandem-headless (the twin shares it) | 5 cases: `fault.power-cut-first-save`, `fault.power-cut-third-save`, `fault.random-kills-3`, `stagec.c3a.r1-three-saves` and 1 more |
 | D-NO-PUSH | firmware: the frame never reaches the panel (frame and dump hash the engine's buffer) | 20 cases: `compare.archivist-walkthrough`, `compare.gardener-walkthrough`, `fault.freeze-then-thaw`, `fault.freeze-unresponsive` and 16 more |
 | D-SELF-CUT | the random-kills session's second boot dies by itself at its first save (exit 77) | 1 case: `fault.random-kills-3` |
-| D-ENG-H2 | engine: leaving a role keeps what its save slots hold of it (PR #32's H2) | not applicable: its code isn't in this checkout's engine/src/game.cpp |
+| D-ENG-H2 | engine: leaving a role keeps what its save slots hold of it (PR #32's H2) | not applicable: its code isn't in `d60b536`'s engine/src/game.cpp (the check now refuses a tree without it) |
 
 Suite mutants: 25 in all, 23 killed, 2 equivalent, 0 survived.
 

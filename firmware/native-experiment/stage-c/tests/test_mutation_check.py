@@ -137,9 +137,8 @@ class Faults(unittest.TestCase):
         self.assertEqual(mutation_check.stale_faults(read), [])
         firmware = [f for f in mutation_check.FAULTS if f[1].startswith("firmware/cardputer/src/")]
         self.assertGreaterEqual(len(firmware), 3)
-        self.assertNotIn(firmware[0][0], mutation_check.OPTIONAL_FAULTS)
 
-    def test_a_fault_gone_or_twice_is_stale_and_only_an_optional_one_may_be_absent(self):
+    def test_a_fault_gone_or_twice_is_stale(self):
         # Each file as the texts its faults edit, each once (one text can hold another's).
         files = {}
         for _fid, path, edits, _what, _shared in mutation_check.FAULTS:
@@ -147,10 +146,9 @@ class Faults(unittest.TestCase):
         files = {p: "\n".join(o for o in dict.fromkeys(olds) if not any(o in other for other in olds if other != o))
                  for p, olds in files.items()}
         self.assertEqual(mutation_check.stale_faults(files.get), [])
-        optional = next(iter(mutation_check.OPTIONAL_FAULTS))
-        path = next(f[1] for f in mutation_check.FAULTS if f[0] == optional)
-        cases = {"an optional fault absent": ({path: ""}, []),
-                 "an optional fault twice": ({path: files[path] * 2}, [optional]),
+        # The engine's faults too: the base holds all their code, so an absent one is drift.
+        cases = {"an engine fault absent": ({"engine/src/game.cpp": ""}, ["D-ENG-H2"]),
+                 "an engine fault twice": ({"engine/src/game.cpp": files["engine/src/game.cpp"] * 2}, ["D-ENG-H2"]),
                  "a firmware fault absent": ({"firmware/cardputer/src/screen.cpp": ""}, ["D-NO-PUSH"]),
                  "a firmware fault twice": ({"firmware/cardputer/src/screen.cpp":
                                              files["firmware/cardputer/src/screen.cpp"] * 2}, ["D-NO-PUSH"]),
