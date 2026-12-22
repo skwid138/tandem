@@ -1,0 +1,6 @@
+# Boot with no card: the adapter's "No SD card" screen; insert; Enter retries.
+wait:2000
+@snap no-card
+@card in
+enter wait:3000
+@snap after-insert

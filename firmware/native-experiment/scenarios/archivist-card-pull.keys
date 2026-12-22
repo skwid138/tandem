@@ -1,0 +1,17 @@
+# The archivist walkthrough with the SD card pulled mid-game and put back.
+type:1 wait:15000
+type:1 wait:15000
+enter wait:2000 type:3 wait:15000
+enter wait:2000 type:1 wait:15000
+enter wait:15000
+@card out
+enter wait:2000 type:2 wait:15000
+@snap card-pulled
+@card in
+enter wait:2000 type:1 wait:2000 type:1234 enter wait:15000
+enter wait:15000
+enter wait:2000 type:1 wait:2000 type:4127 enter wait:15000
+enter wait:15000
+enter wait:2000 type:1 wait:2000 type:seeds enter wait:15000
+enter wait:15000
+enter wait:2000 type:1 wait:2000 type:roots enter wait:15000

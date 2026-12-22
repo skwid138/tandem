@@ -1,0 +1,10 @@
+# Keyboard controller faults between keys: a FIFO overflow (24 Ctrl events
+# queued between two polls), an INT line stuck low for 600 ms and three
+# failed I2C transfers. Play goes on as the headless runner plays it.
+type:1 wait:15000
+@burst 12
+type:1 wait:15000
+@int-stuck 600
+enter wait:2000 type:3 wait:15000
+@i2c-fail 3
+enter wait:2000 type:1 wait:15000

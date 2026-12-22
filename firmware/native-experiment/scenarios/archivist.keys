@@ -1,0 +1,14 @@
+# Neutral walkthrough of content/example, role archivist, from the library.
+type:1 wait:15000
+type:1 wait:15000
+enter wait:2000 type:3 wait:15000
+enter wait:2000 type:1 wait:15000
+enter wait:15000
+enter wait:2000 type:2 wait:15000
+enter wait:2000 type:1 wait:2000 type:1234 enter wait:15000
+enter wait:15000
+enter wait:2000 type:1 wait:2000 type:4127 enter wait:15000
+enter wait:15000
+enter wait:2000 type:1 wait:2000 type:seeds enter wait:15000
+enter wait:15000
+enter wait:2000 type:1 wait:2000 type:roots enter wait:15000

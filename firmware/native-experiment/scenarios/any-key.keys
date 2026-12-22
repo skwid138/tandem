@@ -1,0 +1,5 @@
+# After a crash-type reset the firmware waits for a key before loading.
+wait:2000
+@snap restarted-notice
+space wait:3000
+@snap after-key

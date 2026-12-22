@@ -1,0 +1,7 @@
+# A host has the port open but stops reading for a minute (USB still
+# connected), then reads again and asks. HWCDC refuses a write that doesn't
+# fit, whole; the firmware's status lines check for room first.
+wait:60000
+@host reading
+@ask
+wait:1000

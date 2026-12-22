@@ -1,0 +1,6 @@
+# Boot 1: play, then lose power just as the botany book's save truncates its slot.
+type:1 wait:15000
+type:1 wait:15000
+enter wait:2000 type:3 wait:15000
+@power-cut-on-save 0
+enter wait:2000 type:1 wait:15000
