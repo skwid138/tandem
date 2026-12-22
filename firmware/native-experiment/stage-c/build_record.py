@@ -2,7 +2,8 @@
 """Check a native binary against its build record (harness/build_record.cmake).
 
 The build writes <binary>.sources after every link: the binary's SHA-256 and the SHA-256
-of each source file, as built. A binary is fit to run only if both still hold. make and
+of each source file, as built ("installed" for a file a package manager installed, such as
+the M5 libraries). A binary is fit to run only if both still hold. make and
 ninja rebuild by modification time, so a source put back with an older time (mv of a saved
 copy, cp -p) leaves the binary built from the changed file in place. Its record then names
 a source hash that the file no longer has, and the binary is refused.
@@ -35,8 +36,8 @@ def sha256(path):
 
 
 def read(binary):
-    """(binary sha256, [(source sha256, path)...]) from `binary`'s record, or a str saying why
-    there is none to read."""
+    """(binary sha256, [(source sha256, path)...], {installed path...}) from `binary`'s record,
+    or a str saying why there is none to read. The sources include the installed files."""
     record = binary + ".sources"
     try:
         with open(record, encoding="utf-8") as f:
@@ -45,20 +46,22 @@ def read(binary):
         return f"no build record ({os.path.basename(record)}): build it with the harness's CMake"
     if not lines or lines[0] != HEADER:
         return f"{os.path.basename(record)} is not a build record"
-    built, sources, bad = None, [], []
+    built, sources, installed, bad = None, [], set(), []
     for line in lines[1:]:
         kind, _, rest = line.partition(" ")
         digest, _, path = rest.partition(" ")
-        if len(digest) != 64 or not path or kind not in ("binary", "source"):
+        if len(digest) != 64 or not path or kind not in ("binary", "source", "installed"):
             bad.append(line)
         elif kind == "binary":
             built = digest if built is None else "twice"
         else:
             sources.append((digest, path))
+            if kind == "installed":
+                installed.add(path)
     if bad or built in (None, "twice") or not sources:
         return (f"{os.path.basename(record)} is malformed: it needs one binary line and at least one source line"
                 + (f" (unreadable: {bad[0]!r})" if bad else ""))
-    return built, sources
+    return built, sources, installed
 
 
 def problems(binary):
@@ -66,7 +69,7 @@ def problems(binary):
     parsed = read(binary)
     if isinstance(parsed, str):
         return [parsed]
-    built, sources = parsed
+    built, sources, _installed = parsed
     out = []
     try:
         if sha256(binary) != built:
@@ -98,21 +101,26 @@ def problems(binary):
 def differs_at(binary, repo):
     """The sources in `binary`'s record that checkout `repo` doesn't hold as built, relative to
     the folder they share (the tree the binary was built in): [] when it holds every one, so
-    results naming `repo`'s revision name the binary's sources; None with no record to read."""
+    results naming `repo`'s revision name the binary's sources; None with no record to read.
+    Installed files don't set that folder: libraries installed outside the tree
+    (-DM5_LIBDEPS_DIR elsewhere) are in no checkout, so each is held where it is if it is
+    as built, and named by its own path if not. Inside the tree they count as its other files."""
     parsed = read(binary)
     if isinstance(parsed, str):
         return None
-    sources = parsed[1]
-    root = os.path.commonpath([os.path.dirname(p) for _, p in sources])
+    _built, sources, installed = parsed
+    own = [p for _, p in sources if p not in installed] or [p for _, p in sources]
+    root = os.path.commonpath([os.path.dirname(p) for p in own])
     out = []
     for digest, path in sources:
         rel = os.path.relpath(path, root)
+        outside = rel.split(os.sep)[0] == os.pardir  # only an installed file can be
         try:
-            same = sha256(os.path.join(repo, rel)) == digest
+            same = sha256(path if outside else os.path.join(repo, rel)) == digest
         except OSError:
             same = False
         if not same:
-            out.append(rel)
+            out.append(path if outside else rel)
     return out
 
 
