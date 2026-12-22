@@ -141,7 +141,7 @@ python3 -I scripts/image_check.py .pio/build/cardputer/firmware.bin --map .pio/b
 
 ## Reproducible builds
 
-A given commit builds to the same bytes, from any checkout path (verified on one Mac; see the research doc for the recorded digests and limits). The version string `X.Y.Z+g<commit>` is part of the image, so every commit has its own digest, and a tree with any change gets `.dirty` appended.
+A given commit builds to the same bytes, from any checkout path (verified on one Mac; see the research doc for the recorded digests and limits). The version string `X.Y.Z+g<commit>` is part of the image, so every commit has its own digest, and a tree with any change (an untracked file too), or whose status Git can't read, gets `.dirty` appended.
 
 To check, build twice from clean and compare:
 
@@ -162,7 +162,7 @@ cmake --build build-fw-tests -j
 ctest --test-dir build-fw-tests --output-on-failure
 ```
 
-Tests of the engine guard, the image check, the wrong-device gate (against a fake esptool), the factory backup check (a fake esptool and a synthetic 8 MiB flash), the SD card check (against a fake `diskutil`; the tests never reach the real one), the card manifest (scratch folders), the status-line summary, the extra scripts, the release-write guard (synthetic images) and the stack bound:
+Tests of the engine guard, the image check, the wrong-device gate (against a fake esptool), the factory backup check (a fake esptool and a synthetic 8 MiB flash), the SD card check (against a fake `diskutil`; the tests never reach the real one), the card manifest (scratch folders), the status-line summary, the extra scripts (the post-build check and the version label, run with a fake SCons env), the release-write guard (synthetic images) and the stack bound:
 
 ```sh
 python3 -I firmware/cardputer/scripts/test_image_check.py
