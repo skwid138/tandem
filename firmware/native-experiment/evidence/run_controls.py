@@ -12,9 +12,9 @@ code is used as it is in the tree. The phrases a target's detail must contain ar
 suite's wording at the time of writing: a reworded suite makes a control not hold, with
 the detail in the output, never hold by accident.
 
---tree is a built Tandem tree with the harness merged (README.md, "Running them"; the
-checkout itself will do): build-fw-native/ (the test builds and tandem-headless),
-build-stagec-oracle/, content/ and firmware/native-experiment/stage-c/. --work is a new or empty scratch folder. --repo-other
+--tree is a built Tandem tree (README.md, "Running them"; this checkout will do):
+build-fw-native/ (the test builds and tandem-headless), build-stagec-oracle/, content/ and
+firmware/native-experiment/stage-c/. --work is a new or empty scratch folder. --repo-other
 is a Tandem checkout at another revision than the tree, whose firmware, engine or harness
 files differ from those the native binary was built from (default: the checkout holding
 this file), for the revision-label control.
@@ -199,7 +199,7 @@ class Controls:
             if not os.access(p, os.X_OK):
                 raise FileNotFoundError(f"{p} is not an executable: build the tree first (module docstring)")
         if not os.path.exists(self.stagec):
-            raise FileNotFoundError(f"{self.stagec} is missing: --tree is not a tree with the harness merged")
+            raise FileNotFoundError(f"{self.stagec} is missing: --tree is not a Tandem tree with the native harness")
         stale = build_record.refusal([p for p in (self.native, self.control, self.oracle, self.headless) if p])
         if stale:
             raise FileNotFoundError(stale)
@@ -409,7 +409,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0],
                                  epilog="Exit: 0 every control held; 1 one or more didn't hold or were "
                                         "inconclusive; 2 usage; 3 missing binary.")
-    ap.add_argument("--tree", required=True, help="a built tree with the harness merged (module docstring)")
+    ap.add_argument("--tree", required=True, help="a built Tandem tree (module docstring)")
     ap.add_argument("--work", required=True, help="a new or empty scratch folder")
     ap.add_argument("--repo-other", default=os.path.normpath(os.path.join(HERE, "..", "..", "..")),
                     help="a Tandem checkout at another revision than the tree, whose sources the native binary wasn't "

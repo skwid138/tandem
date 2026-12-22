@@ -9,6 +9,10 @@ cmake_minimum_required(VERSION 3.20)
 project(tandem_stagec_oracle LANGUAGES C CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
+# The device's compiler (Xtensa GCC) makes char unsigned, and the native harness builds
+# everything with -funsigned-char to match. Set here too, so that this oracle built on its own
+# (build-stagec-oracle/) compiles the engine as the harness's copy of it does.
+add_compile_options(-funsigned-char)
 set(REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../../../..)
 set(TANDEM_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 # Added from the native harness's CMakeLists.txt, which has these already.
@@ -24,8 +28,8 @@ target_compile_features(tandem-stagec-oracle PRIVATE cxx_std_20)
 target_compile_options(tandem-stagec-oracle PRIVATE -Wall -Wextra -Werror)
 
 # Its build record (../../harness/build_record.cmake), checked by every runner that takes --oracle.
-# Built as part of another project (the native harness), it takes that project's compile
-# options (-funsigned-char), so that project's CMakeLists.txt is recorded too.
+# Built as part of another project (the native harness), it also takes that project's compile
+# options, so that project's CMakeLists.txt is recorded too.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../../harness/build_record.cmake)
 set(oracle_record_files ${REPO_ROOT}/engine/CMakeLists.txt ${TANDEM_BUILD_RECORD_SCRIPT})
 if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
