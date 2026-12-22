@@ -46,7 +46,7 @@ Object libraries keep the renames out of `tandem-fw-native`. The fake `Arduino.h
 
 **Doesn't prove:**
 - **The device's link.** The native renames reach only the callers listed in `CMakeLists.txt`. `--wrap` reaches every undefined reference in the link. A new caller in another file would be wrapped on the device and not natively. On the device, the test build's gate (`image_check.py`) checks that all four wraps are linked. Nothing checks the native renames' coverage.
-- **The device's compiler and memory layout.** The host compiler (Apple clang on arm64, GCC on Linux x86-64) replaces xtensa GCC 14.2.0. `mem`'s `heap_start` is a host address, and the heap figures come from the board's model.
+- **The device's compiler and memory layout.** The host compiler (Apple clang on arm64, GCC on Linux x86-64) replaces xtensa GCC 14.2.0, with the device's unsigned `char` (`-funsigned-char`). `mem`'s `heap_start` is a host address, and the heap figures come from the board's model.
 - **USB Serial/JTAG:**
   - The host here drains every byte at once. So the 512 B headroom rule never binds, and `dump` throughput is not measured [HW].
   - Nothing here shows whether the console survives `esp_restart()`.

@@ -17,6 +17,13 @@ project(tandem_fw_native LANGUAGES C CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# The device's compiler (xtensa GCC) makes char unsigned; Apple clang on arm64
+# and GCC on x86-64 make it signed. Everything here, the engine and the
+# reference included, compiles as the device does. M5Cardputer's key table
+# (Keyboard.h) depends on it: its values above 0x7F don't fit a signed char,
+# which GCC rejects even in a system header.
+add_compile_options(-funsigned-char)
+
 set(REPO_ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
 set(FW_SRC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../cardputer/src CACHE PATH
     "firmware sources to compile (another checkout's, to test an older firmware)")
