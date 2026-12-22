@@ -24,8 +24,14 @@ target_compile_features(tandem-stagec-oracle PRIVATE cxx_std_20)
 target_compile_options(tandem-stagec-oracle PRIVATE -Wall -Wextra -Werror)
 
 # Its build record (../../harness/build_record.cmake), checked by every runner that takes --oracle.
+# Built as part of another project (the native harness), it takes that project's compile
+# options (-funsigned-char), so that project's CMakeLists.txt is recorded too.
 include(${CMAKE_CURRENT_SOURCE_DIR}/../../harness/build_record.cmake)
+set(oracle_record_files ${REPO_ROOT}/engine/CMakeLists.txt ${TANDEM_BUILD_RECORD_SCRIPT})
+if(NOT CMAKE_CURRENT_SOURCE_DIR STREQUAL CMAKE_SOURCE_DIR)
+  list(APPEND oracle_record_files ${CMAKE_SOURCE_DIR}/CMakeLists.txt)
+endif()
 tandem_build_record(tandem-stagec-oracle
   DIRS ${CMAKE_CURRENT_SOURCE_DIR} ${REPO_ROOT}/engine/include ${REPO_ROOT}/engine/src ${REPO_ROOT}/platform/host
        ${REPO_ROOT}/third_party
-  FILES ${REPO_ROOT}/engine/CMakeLists.txt ${TANDEM_BUILD_RECORD_SCRIPT})
+  FILES ${oracle_record_files})
