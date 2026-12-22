@@ -34,7 +34,7 @@ Real: `main.cpp`, `keyboard.cpp`, `screen.cpp`, `tca8418.cpp`, `key_translator.c
 
 ## Build
 
-You need SDL2's development files, CMake 3.21 or newer (for `ctest --output-junit`), Python 3.9 or newer and the firmware's pinned libraries. Compilers: verified with Apple clang 21 on macOS. GCC 12.2 can't build the engine (`engine/src/loader.cpp` line 152, a `constexpr std::initializer_list`). Set up PlatformIO Core as the [firmware README](../cardputer/README.md#build) describes, then install the pinned libraries with the command below, from the repository root: `--skip-dependencies` installs the same pinned libraries without the toolchains and the framework, which the native build doesn't use (about 50 MB of packages instead of over 4 GB [V, 2026-12-21]).
+You need SDL2's development files, CMake 3.21 or newer (for `ctest --output-junit`), Python 3.9 or newer and the firmware's pinned libraries. Compilers: verified with Apple clang 21 on macOS; CI's native job builds with GCC 15.2 on Ubuntu 26.04. GCC 12.2 can't build the engine (`engine/src/loader.cpp` line 152, a `constexpr std::initializer_list`). Set up PlatformIO Core as the [firmware README](../cardputer/README.md#build) describes, then install the libraries as CI does, from the repository root: `--skip-dependencies` installs the same pinned libraries without the toolchains and the framework, which the native build doesn't use (about 50 MB of packages instead of over 4 GB [V, 2026-12-21]).
 
 ```sh
 cd firmware/cardputer
@@ -108,7 +108,7 @@ After the [Build](#build), `ctest --test-dir build-fw-native` runs the default n
 |---|---|---|
 | `native_scenarios` | `run-experiment.sh`: every scenario against tandem-headless | 6 |
 | `native_harness_unit_tests` | the unit tests in `tests/`, with the built binaries | 40 |
-| `native_stage_c_unit_tests` | the unit tests in `stage-c/tests` | about 20 (19–24 on 2026-12-22) |
+| `native_stage_c_unit_tests` | the unit tests in `stage-c/tests` | about 20 (19–24 on 2026-12-22; 18.6 in CI) |
 | `native_stage_c_toml` | stage C fast on the TOML test build | 19 |
 | `native_stage_c_d2` | stage C fast on the compiled-content (D2) test build, with its controls | 52 |
 

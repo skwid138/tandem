@@ -173,7 +173,7 @@ The owner turned on GitHub's CodeQL **default setup** on 2026-12-12. It is a rep
 - **A flaky test:** a CTest test runs a whole suite, and nothing selects single cases, so a nondeterministic failure takes that whole CTest test out of CI until it is fixed: `ctest -E <name>` in the job and its `--require` dropped, in the same change, with a tracking issue.
 - It builds no firmware image and installs only the pinned libraries (`pio pkg install -e cardputer --skip-dependencies`: no toolchains), so it neither restores nor saves the PlatformIO cache. Its build folder is never cached.
 - Never in CI: the mutation checks, the suites' negative controls and stage C deep; they run on demand before a check changes.
-- Cost: on the development Mac the library install takes about 50 s, the build about 10 s and the tests about 125 s [V, 2026-12-21]; on a runner, with GCC and the SDL2 install, about 5 minutes per firmware-affecting pull request [I; the first runs will tell].
+- Cost: on the development Mac the library install takes about 50 s, the build about 10 s and the tests about 140 s [V, 2026-12-22]. On a runner the job took 271 s per workflow run, and a pull request gets one run per push: the library install 51 s, SDL2 11 s, the build 40 s and the tests 157 s, with GCC 15.2.0 and CMake 4.5.1 [V, 2026-12-22, [run 51031604219](https://github.com/skwid138/tandem/actions/runs/51031604219)]. It runs beside the firmware build (363 s in that run), and the gate doesn't wait for it.
 
 Why build it at all:
 
