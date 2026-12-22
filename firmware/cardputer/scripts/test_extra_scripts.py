@@ -2,8 +2,8 @@
 """Tests for platformio.ini's extra scripts: CI's firmware script job runs every
 scripts/test_*.py as a unittest file, so a PlatformIO extra script named like
 one fails there (it needs SCons's `Import` and ends without a "Ran" line).
-post_build.py's checks run here as PlatformIO runs them, with a fake SCons
-env, on synthetic builds.
+post_build.py's gate and version.py's label run here as PlatformIO runs them,
+with a fake SCons env, on synthetic builds and scratch Git repositories.
 
     python3 -I firmware/cardputer/scripts/test_extra_scripts.py
 """
@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import image_check  # noqa: E402
@@ -136,14 +137,14 @@ class TestBuildUpload(unittest.TestCase):
 
 
 class FakeSConsEnv:
-    """The parts of PlatformIO's SCons env that post_build.py uses."""
+    """The parts of PlatformIO's SCons env that post_build.py and version.py use."""
 
     MISSING = object()
 
     def __init__(self, project, options, build_dir="", pioenv="", progname="", cc=""):
         self.project, self.options = project, options
         self.build_dir, self.pioenv, self.progname, self.cc = build_dir, pioenv, progname, cc
-        self.post_actions = []
+        self.post_actions, self.defines = [], []
 
     def subst(self, text):
         for name, value in (("${PROGNAME}", self.progname), ("$PROJECT_DIR", self.project),
@@ -166,9 +167,15 @@ class FakeSConsEnv:
     def AddPostAction(self, target, action):
         self.post_actions.append((target, action))
 
+    def StringifyMacro(self, value):
+        return value
+
+    def Append(self, **kwargs):
+        self.defines += kwargs.get("CPPDEFINES", [])
+
 
 def run_extra_script(name, env):
-    """Runs scripts/<name> as PlatformIO does: SCons's `Import` provides env."""
+    """Runs scripts/<name> as PlatformIO does: SCons's `Import` provides env and projenv."""
     path = os.path.join(PROJECT, "scripts", name)
     with open(path, encoding="utf-8") as f:
         code = compile(f.read(), path, "exec")
@@ -290,6 +297,76 @@ class PostBuildGate(unittest.TestCase):
         code, report, files = self.build("cardputer", "firmware", RELEASE_IMAGE, RELEASE_MAP, images.SENTINELS,
                                          options)
         self.assertRejected("image check could not run", code, report, files, "firmware.bin")
+
+
+class VersionLabel(unittest.TestCase):
+    """version.py's label, which the release-write guard reads from the image: X.Y.Z+g<commit> only
+    for a tree Git shows to be clean; .dirty for any change, an untracked file included, and when
+    Git can't tell; +gunknown without a commit."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.repo = os.path.join(tmp.name, "repo")
+        self.project = os.path.join(self.repo, "fw")
+        os.makedirs(os.path.join(self.project, "src"))
+        with open(os.path.join(self.project, "src", "a.cpp"), "w") as f:
+            f.write("int a;\n")
+        # No `git commit`: plumbing runs no hooks and needs no identity configured.
+        self.git("init", "-q")
+        self.git("add", "-A")
+        tree = self.git("write-tree")
+        commit = self.git("commit-tree", "--no-gpg-sign", "-m", "scratch", tree)
+        self.git("update-ref", "HEAD", commit)
+        self.clean = "0.1.0+g" + self.git("rev-parse", "--short=7", "HEAD")
+
+    def git_env(self, **extra):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        identity = {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
+                    for what, value in (("NAME", "scratch"), ("EMAIL", "scratch@example.invalid"))}
+        return {**env, **identity, **extra}
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.repo, check=True, capture_output=True, text=True,
+                              env=self.git_env(), timeout=20).stdout.strip()
+
+    def label(self, project=None, **extra):
+        env = FakeSConsEnv(project or self.project, {"custom_firmware_version": "0.1.0"})
+        with mock.patch.dict(os.environ, self.git_env(**extra), clear=True):
+            run_extra_script("version.py", env)
+        self.assertEqual(len(env.defines), 1)
+        name, value = env.defines[0]
+        self.assertEqual(name, "TANDEM_FIRMWARE_VERSION")
+        return value
+
+    def untracked(self):
+        with open(os.path.join(self.project, "src", "new.cpp"), "w") as f:
+            f.write("int b;\n")
+
+    def test_a_clean_tree_names_its_commit(self):
+        self.assertRegex(self.clean, r"^0\.1\.0\+g[0-9a-f]{7}$")
+        self.assertEqual(self.label(), self.clean)
+
+    def test_an_untracked_file_is_a_change(self):
+        self.untracked()
+        self.assertEqual(self.label(), self.clean + ".dirty")
+
+    def test_an_untracked_file_is_a_change_whatever_git_is_set_to_show(self):
+        self.untracked()
+        self.git("config", "status.showUntrackedFiles", "no")
+        self.assertEqual(self.git("status", "--porcelain"), "")  # the setting hides it from a plain status
+        self.assertEqual(self.label(), self.clean + ".dirty")
+
+    def test_a_status_that_fails_is_not_clean(self):
+        with open(os.path.join(self.repo, ".git", "index"), "wb") as f:
+            f.write(b"not an index")
+        done = subprocess.run(["git", "status", "--porcelain"], cwd=self.project, capture_output=True,
+                              env=self.git_env(), timeout=20)
+        self.assertNotEqual(done.returncode, 0)  # what the label must not read as clean
+        self.assertEqual(self.label(), self.clean + ".dirty")
+
+    def test_no_repository_names_no_commit(self):
+        self.assertEqual(self.label(GIT_DIR=os.path.join(self.repo, "nonexistent")), "0.1.0+gunknown")
 
 
 if __name__ == "__main__":
