@@ -5,14 +5,16 @@ The firmware workflow runs on every pull request and every push to main. Its
 `changes` job runs `classify`. Its build job runs only for the decision
 "build". Its `firmware gate` job always runs `verdict`. That job is the one
 stable check a ruleset can require, without making documentation-only pull
-requests wait for a 10-minute build.
+requests wait for a 10-minute build. Its informational `native` job (the
+native firmware tests) runs only for the native decision "run".
 
     firmware_gate.py classify --event EVENT --base SHA --head SHA
     firmware_gate.py verdict --changes RESULT --decision DECISION --build RESULT
 
-classify  Prints `decision=build|skip` and `reason=...` (for $GITHUB_OUTPUT)
-          and the changed paths on stderr. It is conservative: anything not
-          known to be irrelevant builds.
+classify  Prints `decision=build|skip`, `reason=...`, `native=run|skip` and
+          `native_reason=...` (for $GITHUB_OUTPUT), and the changed paths on
+          stderr. It is conservative: anything not known to be irrelevant
+          builds.
           - A pull request compares its base and head as GitHub's "Files
             changed" does (base...head: from their merge base).
           - A push compares the commit before the push with the new head.
@@ -22,8 +24,13 @@ classify  Prints `decision=build|skip` and `reason=...` (for $GITHUB_OUTPUT)
             base that is missing, all zeros or not in the clone (a new branch,
             a force push), for an empty diff, and for any path outside
             SKIP_ONLY.
-          - It skips only when every changed path is documentation or
-            adventure content, which the firmware build never reads.
+          - It skips only when every changed path is documentation, adventure
+            content or the native harness, which the firmware build never
+            reads.
+          - The native tests run whenever the firmware builds, and also when
+            adventure content or the native harness changed: they play
+            content/example and content/lighthouse, and they are the native
+            harness (NATIVE_ALSO). Documentation alone runs neither.
           - A git failure is an error (exit 2), not a decision.
 verdict   Exit 0 only when the decision was made and honoured:
           - the change detection succeeded with "build" or "skip";
@@ -42,11 +49,18 @@ import re
 import subprocess
 import sys
 
-# What the firmware build never reads: the build is engine/, firmware/,
+# What the firmware build never reads: the build is engine/, firmware/cardputer/,
 # third_party/ and the workflow and scripts that drive it. Markdown anywhere
 # is documentation (READMEs included). content/ holds adventures, read from
-# the SD card at run time, never compiled in.
-SKIP_ONLY = ("docs/*", "*.md", "content/*", "LICENSE")
+# the SD card at run time, never compiled in. firmware/native-experiment/ is the
+# native harness: CMake builds it beside the PlatformIO project, which never
+# reads it (platformio.ini, its extra scripts and the engine's library.json name
+# nothing there).
+SKIP_ONLY = ("docs/*", "*.md", "content/*", "LICENSE", "firmware/native-experiment/*")
+# What the native tests read beyond what the firmware build does: the adventures
+# they play and the harness itself (its README included, which the suites' unit
+# tests don't read but a change there is reviewed against the harness).
+NATIVE_ALSO = ("content/*", "firmware/native-experiment/*")
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 DECISIONS = ("build", "skip")
 
@@ -63,7 +77,18 @@ def decide(paths):
     if relevant:
         shown = ", ".join(relevant[:5]) + (f" and {len(relevant) - 5} more" if len(relevant) > 5 else "")
         return "build", f"{len(relevant)} changed path(s) may affect the firmware: {shown}"
-    return "skip", f"all {len(paths)} changed path(s) are documentation or adventure content"
+    return "skip", f"all {len(paths)} changed path(s) are documentation, adventure content or the native harness"
+
+
+def decide_native(paths, build_decision):
+    """("run" or "skip", reason) for the native tests, given the build's decision."""
+    if build_decision == "build":
+        return "run", "the firmware builds, so its native tests run too"
+    native = [p for p in paths if any(fnmatch.fnmatchcase(p, pattern) for pattern in NATIVE_ALSO)]
+    if native:
+        shown = ", ".join(native[:5]) + (f" and {len(native) - 5} more" if len(native) > 5 else "")
+        return "run", f"{len(native)} changed path(s) the native tests read: {shown}"
+    return "skip", "no changed path the native tests read"
 
 
 def git(*args):
@@ -137,11 +162,16 @@ def main(argv=None):
         except DetectionError as e:
             print(f"firmware_gate: error: {e}", file=sys.stderr)
             return 2
+        native, native_reason = decide_native(paths, decision)
         for path in paths:
-            print(f"  {'skip ' if skippable(path) else 'BUILD'} {path}", file=sys.stderr)
+            mark = "BUILD " if not skippable(path) else (
+                "NATIVE" if any(fnmatch.fnmatchcase(path, p) for p in NATIVE_ALSO) else "skip  ")
+            print(f"  {mark} {path}", file=sys.stderr)
         # One line each: a path with a newline in it must not add an output.
         print(f"decision={decision}")
         print("reason=" + re.sub(r"[\x00-\x1f\x7f]", "?", reason))
+        print(f"native={native}")
+        print("native_reason=" + re.sub(r"[\x00-\x1f\x7f]", "?", native_reason))
         return 0
     ok, message = verdict(args.changes, args.decision, args.build)
     print(f"firmware gate: {'pass' if ok else 'FAIL'}: {message}")

@@ -8,7 +8,7 @@ How the project is built and checked, how to run each CI job on your own machine
 |---|---|---|
 | [`ci.yml`](../.github/workflows/ci.yml) (**CI**) | every pull request; pushes to `main` | engine, host storage, headless runner and desktop simulator (Linux and macOS), sanitizers, firmware host tests, the content validator on three Python versions, and the workflows themselves |
 | [`secret-scan.yml`](../.github/workflows/secret-scan.yml) | every pull request; pushes to `main` | gitleaks over the new commits, through the maintainer's shared reusable workflow |
-| [`firmware.yml`](../.github/workflows/firmware.yml) (**firmware**) | every pull request and push to `main`; manual dispatch | a change classification; when the change can affect the firmware, the PlatformIO firmware build of all four environments (game, diagnostics and their compiled-content counterparts), its image and symbol gates, a byte-identical rebuild and the engine guard's negative test; always, the `firmware gate` verdict (see [Firmware in CI](#firmware-in-ci)) |
+| [`firmware.yml`](../.github/workflows/firmware.yml) (**firmware**) | every pull request and push to `main`; manual dispatch | a change classification; when the change can affect the firmware, the PlatformIO firmware build of all four environments (game, diagnostics and their compiled-content counterparts), its image and symbol gates, a byte-identical rebuild and the engine guard's negative test; when the change can affect the firmware, the adventures or the native harness, the informational native firmware tests; always, the `firmware gate` verdict (see [Firmware in CI](#firmware-in-ci)) |
 
 ### Check names
 
@@ -25,8 +25,9 @@ These are the exact names GitHub shows, for use as required status checks. Since
 | `content validator (Python 3.14)` | `ci.yml` `validator` | the same on 3.14 |
 | `CI tooling (actionlint, gate tests)` | `ci.yml` `tooling` | actionlint (with shellcheck) on every workflow, and the test gate's own tests |
 | `gitleaks / gitleaks` | `secret-scan.yml` | the secret scan |
-| `firmware changes` | `firmware.yml` `changes` | [`firmware_gate.py`](../.github/scripts/firmware_gate.py) `classify`: build or skip, with the reason and every changed path in the summary |
+| `firmware changes` | `firmware.yml` `changes` | [`firmware_gate.py`](../.github/scripts/firmware_gate.py) `classify`: build or skip, and whether the native firmware tests run, each with its reason, and every changed path in the summary |
 | `firmware build (PlatformIO, Linux)` | `firmware.yml` `build` | the firmware build of `cardputer`, `cardputer-diag`, `cardputer-d2` and `cardputer-d2-diag`, only when `firmware changes` decided to build; **not** for a required check, because it is skipped otherwise |
+| `native firmware tests (Linux, GCC)` | `firmware.yml` `native` | the native firmware harness (`firmware/native-experiment`) through CTest: its scenarios against tandem-headless, stage C on both content backends and the unit tests, with GCC 15 and SDL2 from apt, when `firmware changes` decided to build or a change touched adventure content or the harness; **informational**: not in the `firmware gate`'s needs and not for a required check |
 | `firmware gate` | `firmware.yml` `gate` | always: passes only if the classification succeeded and was honoured (a required build succeeded, or an unneeded one was skipped). **This is the firmware check to require**, and the ruleset has required it since 2026-12-12, after it had passed on pull requests and on `main` |
 
 **Why the gate job exists.** A required check from a workflow filtered by path never reports on a pull request that doesn't touch those paths, so GitHub would wait for it forever. So the firmware workflow has no path filter. It runs on every pull request, decides for itself, and reports one stable check, `firmware gate`, that is always there.
@@ -52,7 +53,7 @@ CTest exits 0 when a test is skipped or disabled, and when an optional test was 
 
 Its tests (`.github/scripts/test_junit_gate.py`) include an end-to-end run against a real CTest; CI sets `REQUIRE_CMAKE=1` so that test can never skip there. A targeted mutation check (each guarded condition broken in a scratch copy, 2026-12-10) first found two conditions no test covered; tests were added. After the doctest checks were added, all 22 mutants fail the suite.
 
-The required test names (`--require`, `--doctest`) are listed in `ci.yml`. Renaming or removing one of those tests means updating `ci.yml` in the same change. A new test needs no change: it is gated as soon as it is registered, and so is a new `firmware/cardputer/scripts/test_*.py`.
+The required test names (`--require`, `--doctest`) are listed in `ci.yml`, and the native firmware tests' in `firmware.yml`. Renaming or removing one of those tests means updating that workflow in the same change. A new test needs no change: it is gated as soon as it is registered, and so is a new `firmware/cardputer/scripts/test_*.py`.
 
 ## Running the checks locally
 
@@ -110,6 +111,19 @@ uv run --locked pytest -rs
 
 To try another Python, set it for the session first, for example `export UV_PYTHON=3.14`, then run the same commands. `uv` downloads that Python if it isn't installed.
 
+### Native firmware tests
+
+Requirements: CMake 3.21 or newer (for `--output-junit` and `--test-output-size-*`), SDL2's development files, Python 3.9 or newer, and the firmware's pinned libraries, installed without the toolchains (`pio pkg install -e cardputer --skip-dependencies`; see the [native harness README](../firmware/native-experiment/README.md#build)). Compilers: verified with Apple clang 21 on macOS; CI's native job builds with GCC 15.2 on Ubuntu 26.04. GCC 12.2 can't build the unchanged engine (`engine/src/loader.cpp` line 152, a `constexpr std::initializer_list`; this predates the harness). Then:
+
+```sh
+cmake -S firmware/native-experiment -B build-fw-native -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-fw-native -j 4
+ctest --test-dir build-fw-native --output-on-failure --no-tests=error --test-output-size-passed 1048576 --test-output-size-failed 1048576 --output-junit ctest-junit.xml
+python3 -I .github/scripts/junit_gate.py build-fw-native/ctest-junit.xml --require native_scenarios --require native_harness_unit_tests --require native_stage_c_unit_tests --require native_stage_c_toml --require native_stage_c_d2
+```
+
+What each test runs, and what is never registered: the [native harness README](../firmware/native-experiment/README.md#tests-and-ci).
+
 ### Workflows and the gate
 
 ```sh
@@ -151,6 +165,15 @@ The owner turned on GitHub's CodeQL **default setup** on 2026-12-12. It is a rep
 - The engine guard's pre-link check must have run four times. The report lists the four images.
 - Not added, to keep the job small: a second clean build of the `cardputer-d2` image (the reproducibility settings are the same for every environment, and `cardputer` is rebuilt), another runner, or a job of its own. Job and check names are unchanged, so the required checks stay as they are.
 - Two more environments compile the framework and the engine twice more; the packages and the cache are shared. Expect a few more minutes per build [I; the first runs will tell].
+
+**Amended (2026-12-21, native firmware tests):**
+- A `native` job runs the native firmware harness (`firmware/native-experiment`: the firmware's own sources on a virtual board) through CTest on Linux GCC: the scenarios, stage C fast on the TOML and compiled-content test builds, and the unit tests, reported through `junit_gate.py` with every test name required.
+- **When it runs:** its own decision, `native` from `firmware_gate.py classify`. It runs whenever the build runs, and also when a change touches only adventure content (`content/`: the scenarios and stage C play `content/example` and `content/lighthouse`) or the harness (`firmware/native-experiment/`). Documentation alone runs neither. The PlatformIO build reads nothing under `firmware/native-experiment/` (`platformio.ini`, its extra scripts and the engine's `library.json` name nothing there), so a harness-only change no longer builds the firmware; the build still runs for everything it reads.
+- **Informational:** it is not in the `firmware gate`'s needs, so a failure never blocks a merge. After some weeks without an unexplained failure, the owner decides whether the gate should need it.
+- **A flaky test:** a CTest test runs a whole suite, and nothing selects single cases, so a nondeterministic failure takes that whole CTest test out of CI until it is fixed: `ctest -E <name>` in the job and its `--require` dropped, in the same change, with a tracking issue.
+- It builds no firmware image and installs only the pinned libraries (`pio pkg install -e cardputer --skip-dependencies`: no toolchains), so it neither restores nor saves the PlatformIO cache. Its build folder is never cached.
+- Never in CI: the mutation checks, the suites' negative controls and stage C deep; they run on demand before a check changes.
+- Cost: on the development Mac the library install takes about 50 s, the build about 10 s and the tests about 125 s [V, 2026-12-21]; on a runner, with GCC and the SDL2 install, about 5 minutes per firmware-affecting pull request [I; the first runs will tell].
 
 Why build it at all:
 

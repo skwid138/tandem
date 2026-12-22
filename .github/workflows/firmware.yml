@@ -3,9 +3,9 @@
 #
 # Runs on every pull request, every push to main, and by hand. The `changes`
 # job decides whether the change can affect the firmware
-# (.github/scripts/firmware_gate.py classify: anything but documentation and
-# adventure content builds; when in doubt, it builds). The build runs only
-# then. The `firmware gate` job always runs and passes only if the decision
+# (.github/scripts/firmware_gate.py classify: anything but documentation,
+# adventure content and the native harness builds; when in doubt, it builds).
+# The build runs only then. The `firmware gate` job always runs and passes only if the decision
 # was made and honoured: a required build succeeded, or an unneeded one was
 # skipped. That job is the stable check to require (docs/development.md,
 # "Firmware in CI"). The build covers all four environments: the game and
@@ -14,6 +14,10 @@
 # app-only image check, the Launcher slot budget and the flash-write symbol
 # audit; a failed gate fails the build. The cardputer image is then built a
 # second time from clean on the same runner and the two must be byte-identical.
+# The informational `native` job runs the native firmware harness's checks
+# (firmware/native-experiment) whenever the build runs, and also when only
+# adventure content or the harness changed, which they read and the build
+# doesn't (classify's native decision); the gate doesn't wait for it.
 #
 # Nothing is uploaded: no firmware, ELF or map leaves the runner (public
 # repository; firmware binaries never go into Git). Digests, sizes and the
@@ -61,6 +65,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       decision: ${{ steps.classify.outputs.decision }}
+      native: ${{ steps.classify.outputs.native }}
     steps:
       # The whole history, so both ends of the comparison are in the clone.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -245,6 +250,93 @@ jobs:
             echo
             echo "Digests differ from the development Mac's: the version string holds the commit (a pull request builds its merge commit), and host toolchain packages embed their own paths."
           } >>"$GITHUB_STEP_SUMMARY"
+
+  # Informational: the native firmware harness (firmware/native-experiment), the
+  # firmware's own sources on a virtual board, through CTest on Linux GCC: the
+  # scenarios against tandem-headless, stage C on both content backends and the
+  # suites' unit tests. Its own decision (classify's `native`): whenever the
+  # firmware builds, and when adventure content or the harness changed. Not in
+  # the gate's needs, so it never blocks a merge (docs/development.md,
+  # "Firmware in CI"). It builds no firmware image and needs only the pinned
+  # libraries, so it neither restores nor saves the PlatformIO cache.
+  native:
+    name: native firmware tests (Linux, GCC)
+    needs: changes
+    if: needs.changes.outputs.native == 'run'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    env:
+      PLATFORMIO_CORE_DIR: ${{ github.workspace }}/.cache/platformio
+      CC: gcc
+      CXX: g++
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          require-checksums: true
+          enable-cache: false
+
+      - name: Install PlatformIO Core
+        run: |
+          uv venv --python "$PIO_PYTHON" .cache/pio-venv
+          uv pip install --python .cache/pio-venv/bin/python --require-hashes -r firmware/cardputer/requirements-pio.txt
+          .cache/pio-venv/bin/pio --version
+
+      # The libraries platformio.ini pins (M5GFX, M5Unified, M5Cardputer,
+      # IRremote) and the platform's manifest. --skip-dependencies leaves out
+      # the toolchains and the framework (about 1.2 GB), which the native build
+      # doesn't use; the libraries it installs are the full install's.
+      - name: Install the pinned libraries
+        working-directory: firmware/cardputer
+        run: ../../.cache/pio-venv/bin/pio pkg install -e cardputer --skip-dependencies
+
+      - name: Install SDL2
+        run: |
+          # Retry: apt mirrors on hosted runners occasionally fail.
+          for attempt in 1 2 3; do
+            if sudo apt-get update && sudo apt-get install -y --no-install-recommends libsdl2-dev; then
+              exit 0
+            fi
+            echo "apt-get attempt $attempt failed" >&2
+            sleep $((5 * attempt))
+          done
+          exit 1
+
+      - name: Tool versions
+        run: |
+          cmake --version | head -n 1
+          "$CXX" --version | head -n 1
+          python3 --version
+          dpkg-query -W libsdl2-dev
+
+      - name: Configure
+        run: cmake -S firmware/native-experiment -B build-fw-native -DCMAKE_BUILD_TYPE=Debug
+      - name: Build
+        run: cmake --build build-fw-native --parallel 4
+      # Serial: stage C's fault cases time real waits (its tests are RUN_SERIAL
+      # too). Each suite judges by its own oracle; the output-size flags keep
+      # a passing test's whole output in the report.
+      - name: Test
+        id: ctest
+        run: >-
+          ctest --test-dir build-fw-native --output-on-failure --no-tests=error
+          --test-output-size-passed 1048576 --test-output-size-failed 1048576
+          --output-junit ctest-junit.xml
+      - name: Report the tests (fails on any skipped or missing test)
+        if: ${{ !cancelled() && steps.ctest.outcome != 'skipped' }}
+        run: >-
+          python3 -I .github/scripts/junit_gate.py build-fw-native/ctest-junit.xml
+          --title "Native firmware tests: Linux, GCC (informational)"
+          --require native_scenarios
+          --require native_harness_unit_tests
+          --require native_stage_c_unit_tests
+          --require native_stage_c_toml
+          --require native_stage_c_d2
+          --note "mutation checks, the suites' negative controls and stage C deep: on demand (firmware/native-experiment/README.md)"
+          --note "the firmware images: the 'firmware build (PlatformIO, Linux)' job"
 
   # The stable check to require. Always runs, and passes only when the change
   # detection decided and its decision held (firmware_gate.py verdict): a
