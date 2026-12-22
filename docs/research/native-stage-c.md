@@ -149,7 +149,7 @@ The delays leave wide margins, so scheduler jitter on a loaded machine can't fli
 
 **Results.**
 - Each run writes `results.json` in the shared results format (version 1), `summary.md`, PNGs and per-session transcripts and serial logs. Both documents are serialised first, then written through a temporary file and a rename, `results.json` last, so neither is ever partial.
-- `toolchain` records each binary's name, size and SHA-256 (`native`, `headless`, `oracle`, `control_native`), and `build_record`: `matched`, or `not checked` under `--no-build-record`. `revision` names only the checkout the run was pointed at with `--repo`; the hashes tie the results to the binaries that ran. They are not observations, so a rebuild doesn't show as a changed result.
+- `toolchain` records each binary's name, size and SHA-256 (`native`, `headless`, `oracle`, `control_native`), and `build_record`: `matched`, or `not checked` under `--no-build-record`. `revision` names only the checkout the run was pointed at with `--repo`; the hashes tie the results to the binaries that ran. Built with `-DM5_LIBDEPS_DIR` outside the tree, the firmware binaries' records name library files outside every checkout, and `revision` says that every source differs: a false "differ", never a false match [V, NATIVE, 2026-12-22]. They are not observations, so a rebuild doesn't show as a changed result.
 - A `--cases` pattern that matches no case of the chosen mode and backend is a usage error (exit 2), before anything runs.
 - Results that depend on kill timing (which slot survived) are metrics, never observations, so observations stay comparable across runs.
 - The suite never updates an expected result.
