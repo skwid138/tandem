@@ -8,8 +8,8 @@ Labels: **[V]** verified against a cited primary source or measured here · **[S
 
 | State | What |
 |---|---|
-| Implemented | `tandem-fw-native-test` and `tandem-fw-native-test-d2` (CMake targets in `firmware/native-experiment`, built when the firmware tree has `src/test_hooks/`): the test build's sources on the virtual board, with the serial port on stdin/stdout |
-| Automatically validated | Built with the harness; no registered test drives it yet. The firmware host tests (`tandem_firmware_test_hooks_tests`) cover the protocol code it compiles |
+| Implemented | `tandem-fw-native-test` and `tandem-fw-native-test-d2` (CMake targets in `firmware/native-experiment`, built when the firmware tree has `src/test_hooks/`): the test build's sources on the virtual board, with the serial port on stdin/stdout. Its host-side driver is native stage C ([native-stage-c.md](native-stage-c.md)) |
+| Automatically validated | Through stage C on both content backends: `native_stage_c_toml` and `native_stage_c_d2`, registered with CTest; where they run: the [harness README, "Tests and CI"](../../firmware/native-experiment/README.md#tests-and-ci) |
 | Hardware-validated | **Nothing.** The test build has never run on a device |
 
 ## How it is built
@@ -59,3 +59,4 @@ Object libraries keep the renames out of `tandem-fw-native`. The fake `Arduino.h
 ## Provenance
 
 - 2026-12-20 and 2026-12-21, macOS on Apple silicon, Apple clang 21, CMake 4.5, debug builds; M5GFX 0.3.1, M5Unified 0.3.1 and M5Cardputer 1.2.0 (`2d4fa66`; its metadata says 1.1.1), installed by PlatformIO Core 6.2.0 into the checkout's own `.pio/libdeps`.
+- Without the `drainKeyEvents` rename (the seam above) no injected key reaches the firmware, and stage C fails 36 cases [V, NATIVE]: the seam is load-bearing.
