@@ -13,7 +13,8 @@ Building never touches a device. Uploading, monitoring or anything else that ope
 ## Layout
 
 ```text
-platformio.ini        pinned platform, packages, libraries; four environments
+platformio.ini        pinned platform, packages, libraries; four release
+                      environments and the opt-in test build
 src/main.cpp          setup, loop, error and notice screens, SD mount, radio NSS
 src/keyboard.*        polls the keyboard controller, delivers KeyEvents
 src/tca8418.*         keyboard controller: decode, drain, recover (pure C++, host-tested)
@@ -26,6 +27,9 @@ src/flash_guard.*     keeps the firmware from writing the flash or formatting th
 src/status_report.*   status lines: heap, stack, frame timing (pure C++, host-tested)
 src/diag.*            diagnostics build only (SD self-test, key display)
 src/version.hpp       firmware version string
+src/test_hooks/       test build only: serial test protocol (pure C++,
+                      host-tested) and its device glue; never in a release
+                      image (docs/research/test-build.md)
 scripts/              build hooks: engine guard, reproducibility, version,
                       image check and audit; for hardware sessions:
                       device_gate.py (wrong-device gate), factory_backup.py
@@ -104,6 +108,7 @@ An incremental build over objects from another commit can differ. The commit tim
 | `cardputer-diag` | hardware validation, after a key press: SD self-test, a measured library scan and content load (time, heap, stack), frame-push timing, a screen showing every key event and the keyboard reader's recoveries; typing `reset` and Enter restarts in software (no game) |
 | `cardputer-d2` | **candidate, opt-in:** the game, reading each role from its compiled package (`<stem>.tpk`) instead of parsing its TOML (`-D TANDEM_COMPILED_ROLES=1`, `Game::Options::compiledRoles`). Version `X.Y.Z-d2+g<commit>`. The same saves as `cardputer`. Not hardware-validated [HW] |
 | `cardputer-d2-diag` | the diagnostics build of `cardputer-d2`: measures the library scan and a role's load from its package |
+| `cardputer-test` | **test build, opt-in, never for players:** the game plus a serial test protocol (`@tandem <verb>` lines: key and text injection at the keyboard controller or the engine, the screen as text, frame hash and dump, sync, state, memory, cues, software reset). Version `X.Y.Z-test+g<commit>`. Not hardware-validated [HW]; a result from it is not release evidence. Protocol, boundaries, release-separation proof and costs: [docs/research/test-build.md](../../docs/research/test-build.md) |
 
 `cardputer` and `cardputer-diag` read TOML, as before; they contain the package reader too, unused (the engine compiles every source file), and the d2 environments differ from them only by the one define and the `-d2` version suffix. Building all four: `pio run -e cardputer -e cardputer-diag -e cardputer-d2 -e cardputer-d2-diag`.
 
@@ -121,20 +126,22 @@ Outputs, in `firmware/cardputer/.pio/build/<environment>/` (git-ignored; never c
 - the image is app-only (magic 0xE9, first segment in DROM), for the ESP32-S3, with an 8 MB flash header, a correct checksum and appended SHA-256, nothing after it (unsigned), and no AA 50 at 0x8000 (Launcher would take it for a merged image);
 - rounded up to 64 KiB it fits `custom_app_slot_budget` (0x200000, the largest Launcher app slot);
 - the link map shows no remaining callers of the ESP-IDF flash write/erase functions or of `f_mkfs` (all go to `src/flash_guard.cpp`), no reference to the flash chip driver outside the flash libraries, and the rollback hook from `flash_guard`;
-- the final ELF contains none of: the real flash write/erase functions, ROM flash writers, the flash status-register setters, NVS init (any variant) or erase, `f_mkfs`, OTA writes, core-dump erase, Wi-Fi or Bluetooth start-up, SPIFFS, LittleFS or wear-levelled FAT, `Update`, `Preferences`, `EEPROM`, Matter.
+- the final ELF contains none of: the real flash write/erase functions, ROM flash writers, the flash status-register setters, NVS init (any variant) or erase, `f_mkfs`, OTA writes, core-dump erase, Wi-Fi or Bluetooth start-up, SPIFFS, LittleFS or wear-levelled FAT, `Update`, `Preferences`, `EEPROM`, Matter;
+- the test build's hooks match the environment, by the ELF's symbols, the link map and the image bytes, each on its own: a release image holds no `testhooks` symbol or hook wrap of any kind, no object from `src/test_hooks/`, neither protocol string and no `-test` version; `cardputer-test` (`custom_test_hooks = yes`, files named `tandem-test.*`) holds all four wraps, both strings and the `-test` version; no image links the engine's own test seam (`...ForTests`, `TANDEM_TEST_HOOKS`). The symbol audit needs the sentinels `app_main` and `__wrap_esp_flash_write`, so a stripped ELF fails. `image-check.json` starts with `"version": 1, "test_build": …`; a check that can't run (an exception, nm failing) rejects the image, and the old JSON is deleted first.
 
 What the checks can't cover: before `setup()` runs, ESP-IDF's flash driver sets the flash's Quad Enable bit if it is clear. That is a status-register write, not a partition write. Under Launcher, Launcher's QIO bootloader has already set the bit, so nothing is written. See [docs/deployment.md](../../docs/deployment.md). Standalone, the merged image's own bootloader (`bootloader_qio_80m.elf` from the framework libraries, in a DIO image header) sets it once if it is clear.
 
-The same checks by hand, for any image:
+The same checks by hand, for any image. The map and the nm output are required: without either the check fails rather than skip its audits. For the test build add `--test-build --firmware-version 0.1.0-test` and use its file names (`.pio/build/cardputer-test/tandem-test.*`). `--env` records the env in the report, as a build does; the release-write guard refuses a report without one.
 
 ```sh
 cd firmware/cardputer
-python3 -I scripts/image_check.py .pio/build/cardputer/firmware.bin --map .pio/build/cardputer/firmware.map --json
+"$PWD/../../.cache/platformio/packages/toolchain-xtensa-esp-elf/bin/xtensa-esp32s3-elf-nm" .pio/build/cardputer/firmware.elf > .pio/build/cardputer/nm.txt
+python3 -I scripts/image_check.py .pio/build/cardputer/firmware.bin --map .pio/build/cardputer/firmware.map --nm-output .pio/build/cardputer/nm.txt --env cardputer --json
 ```
 
 ## Reproducible builds
 
-A given commit builds to the same bytes, from any checkout path (verified on one Mac; see the research doc for the recorded digests and limits). The version string `X.Y.Z+g<commit>` is part of the image, so every commit has its own digest, and a tree with any change gets `.dirty` appended.
+A given commit builds to the same bytes, from any checkout path (verified on one Mac; see the research doc for the recorded digests and limits). The version string `X.Y.Z+g<commit>` is part of the image, so every commit has its own digest, and a tree with any change (an untracked file too), or whose status Git can't read, gets `.dirty` appended.
 
 To check, build twice from clean and compare:
 
@@ -147,7 +154,7 @@ shasum -a 256 .pio/build/cardputer/firmware.bin
 
 ## Tests
 
-Host tests of the pure C++ parts (no device, no PlatformIO):
+Host tests of the pure C++ parts (no device, no PlatformIO). The suite includes the test build's protocol, with a session driven through the real engine and `SdStorage` (`tandem_firmware_test_hooks_tests`):
 
 ```sh
 cmake -S firmware/cardputer/host-tests -B build-fw-tests
@@ -155,7 +162,7 @@ cmake --build build-fw-tests -j
 ctest --test-dir build-fw-tests --output-on-failure
 ```
 
-Tests of the engine guard, the image check, the wrong-device gate (against a fake esptool), the factory backup check (a fake esptool and a synthetic 8 MiB flash), the SD card check (against a fake `diskutil`; the tests never reach the real one), the card manifest (scratch folders) and the status-line summary:
+Tests of the engine guard, the image check, the wrong-device gate (against a fake esptool), the factory backup check (a fake esptool and a synthetic 8 MiB flash), the SD card check (against a fake `diskutil`; the tests never reach the real one), the card manifest (scratch folders), the status-line summary, the extra scripts (the post-build check and the version label, run with a fake SCons env), the release-write guard (synthetic images) and the stack bound:
 
 ```sh
 python3 -I firmware/cardputer/scripts/test_image_check.py
@@ -165,6 +172,9 @@ python3 -I firmware/cardputer/scripts/test_factory_backup.py
 python3 -I firmware/cardputer/scripts/test_card_check.py
 python3 -I firmware/cardputer/scripts/test_card_manifest.py
 python3 -I firmware/cardputer/scripts/test_status_summary.py
+python3 -I firmware/cardputer/scripts/test_extra_scripts.py
+python3 -I firmware/cardputer/scripts/test_write_guard.py
+python3 -I firmware/cardputer/scripts/test_stack_bound.py
 ```
 
 ## SD card

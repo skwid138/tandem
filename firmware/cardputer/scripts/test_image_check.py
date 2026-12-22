@@ -5,6 +5,7 @@
 """
 
 import hashlib
+import json
 import os
 import struct
 import sys
@@ -14,6 +15,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import image_check  # noqa: E402
 
 BUDGET = 0x200000
+# Every real nm output defines these (image_check.SENTINEL_SYMBOLS).
+SENTINELS = "42000000 T app_main\n40375290 T __wrap_esp_flash_write\n"
 
 
 def make_image(
@@ -240,7 +243,7 @@ class ElfAuditReview2(unittest.TestCase):
                 "esp_flash_init_main",
             ]
         )
-        self.assertEqual(image_check.audit_elf(nm)[1], [])
+        self.assertEqual(image_check.audit_elf(SENTINELS + nm)[1], [])
 
 
 class ElfAudit(unittest.TestCase):
@@ -262,8 +265,290 @@ class ElfAudit(unittest.TestCase):
         self.assertEqual(report["wrap_stubs"], ["__wrap_esp_flash_write"])
 
     def test_clean_image_passes(self):
-        _, failures = image_check.audit_elf("42000000 T app_main\n42000010 T __wrap_nvs_flash_init\n")
+        _, failures = image_check.audit_elf(SENTINELS + "42000010 T __wrap_nvs_flash_init\n")
         self.assertEqual(failures, [])
+
+    def test_empty_or_stripped_nm_output_fails(self):
+        # A stripped ELF: nm prints "no symbols" on stderr and nothing on stdout.
+        for nm in ["", "\n", "         U app_main\n         U __wrap_esp_flash_write\n"]:
+            with self.subTest(nm=nm):
+                failures = image_check.audit_elf(nm)[1]
+                self.assertTrue(any("can't be audited" in f for f in failures), failures)
+        for sentinel in ["app_main", "__wrap_esp_flash_write"]:  # literal: dropping one from the gate fails here
+            with self.subTest(sentinel=sentinel):
+                nm = SENTINELS.replace(sentinel, "something_else")
+                failures = image_check.audit_elf(nm)[1]
+                self.assertTrue(any(sentinel in f and "can't be audited" in f for f in failures), failures)
+
+
+class TestHookAudit(unittest.TestCase):
+    """The test build's hooks never in a release image, always in the test
+    build (docs/research/test-build.md, release separation)."""
+
+    HOOKS = image_check.TEST_BUILD_REQUIRED + [
+        "_ZN6tandem9cardputer9testhooks7Session9afterPassEm",
+    ]
+    TEST_IMAGE = b"\x000.1.0-test+gabc1234\x00[tandem] test %s\x00@tandem\x00"
+    RELEASE_IMAGE = b"\x000.1.0+gabc1234\x00[tandem] status v=1 ev=%s\x00"
+
+    def nm(self, names):
+        return "\n".join(f"42000000 T {n}" for n in ["app_main", "__wrap_esp_flash_write"] + list(names))
+
+    def audit(self, names, image, test_build, version):
+        return image_check.audit_test_hooks(self.nm(names), image, test_build, version)[1]
+
+    def test_clean_release_passes(self):
+        self.assertEqual(self.audit([], self.RELEASE_IMAGE, False, "0.1.0"), [])
+        self.assertEqual(self.audit([], self.RELEASE_IMAGE, False, "0.1.0-d2"), [])
+
+    def test_each_hook_symbol_fails_a_release_image(self):
+        for name in self.HOOKS:
+            with self.subTest(name=name):
+                failures = self.audit([name], self.RELEASE_IMAGE, False, "0.1.0")
+                self.assertTrue(any("test hooks in a release image" in f for f in failures), failures)
+
+    def test_undefined_hook_references_fail_a_release_image_too(self):
+        nm = self.nm([]) + "\n         U __wrap__Z4loopv"
+        failures = image_check.audit_test_hooks(nm, self.RELEASE_IMAGE, False, "0.1.0")[1]
+        self.assertTrue(any("test hooks in a release image" in f for f in failures), failures)
+
+    def test_every_symbol_shape_and_type_of_the_hooks_fails_a_release_image(self):
+        # Clones, vtables, typeinfo, guards and local statics, and local
+        # (lowercase) as well as global types: a search, over every type.
+        for line in [
+            "42000000 t _ZN6tandem9cardputer9testhooks7Session5startEm.constprop.0",
+            "42000000 t _ZN6tandem9cardputer9testhooks11escapePieceEhbPc.isra.0",
+            "42000000 t _ZN6tandem9cardputer9testhooks7Session4feedEh.lto_priv.0",
+            "3c000000 r _ZTVN6tandem9cardputer9testhooks12_GLOBAL__N_112DeviceTargetE",
+            "3c000000 V _ZTIN6tandem9cardputer9testhooks6TargetE",
+            "3fc00000 b _ZGVZN6tandem9cardputer9testhooks11keyFromWordESt17basic_string_viewIcSt11char_traitsIcEERNS_8KeyEventEE6kNames",
+            "3c000000 d _ZZN6tandem9cardputer9testhooks11escapePieceEhbPcE4kHex",
+            "3fc00000 b _ZN6tandem9cardputer9testhooks12_GLOBAL__N_112gAdapterTextE",
+            "3fc00000 B _ZN6tandem9cardputer9testhooks11serialInputE",
+            "42000000 i _ZN6tandem9cardputer9testhooks1fEv",
+            "42000000 u _ZN6tandem9cardputer9testhooks1gEv",
+        ]:
+            with self.subTest(line=line):
+                nm = self.nm([]) + "\n" + line
+                failures = image_check.audit_test_hooks(nm, self.RELEASE_IMAGE, False, "0.1.0")[1]
+                self.assertTrue(any("test hooks in a release image" in f for f in failures), failures)
+
+    def test_empty_or_stripped_nm_output_fails_every_build(self):
+        for test_build, image, version in [(False, self.RELEASE_IMAGE, "0.1.0"), (True, self.TEST_IMAGE, "0.1.0-test")]:
+            with self.subTest(test_build=test_build):
+                failures = image_check.audit_test_hooks("", image, test_build, version)[1]
+                self.assertTrue(any("can't be audited" in f for f in failures), failures)
+
+    def test_test_version_components(self):
+        for version in ["0.1.0-test", "0.1.0-test-d2", "0.1.0-d2-test", "0.1.0-test+gabc1234"]:
+            with self.subTest(version=version):
+                self.assertTrue(image_check.is_test_version(version))
+                failures = self.audit([], self.RELEASE_IMAGE, False, version)
+                self.assertTrue(any("has a '-test' component" in f for f in failures), failures)
+                self.assertEqual(self.audit(self.HOOKS, self.TEST_IMAGE, True, version), [])
+        for version in ["0.1.0", "0.1.0-d2", "0.1.0-tested", ""]:
+            with self.subTest(version=version):
+                self.assertFalse(image_check.is_test_version(version))
+
+    def test_a_test_version_string_in_the_image_fails_a_release_image(self):
+        # Found in the bytes, without the ELF or the declared version.
+        for text in [b"0.1.0-test+gabc1234", b"0.1.0-test-d2+gabc1234.dirty", b"0.1.0-d2-test+gunknown"]:
+            with self.subTest(text=text):
+                image = self.RELEASE_IMAGE + b"\x00" + text + b"\x00"
+                failures = image_check.audit_image_hooks(image, False)[1]
+                self.assertTrue(any("test version string" in f for f in failures), failures)
+        self.assertEqual(image_check.audit_image_hooks(self.RELEASE_IMAGE, False)[1], [])
+        failures = image_check.audit_image_hooks(b"\x00[tandem] test \x00@tandem\x00", True)[1]
+        self.assertTrue(any("no X.Y.Z-test+g<commit>" in f for f in failures), failures)
+
+    def test_protocol_strings_fail_a_release_image_even_without_symbols(self):
+        # Literal, not the gate's own list: dropping one from the gate fails here.
+        for marker in [b"[tandem] test ", b"@tandem"]:
+            with self.subTest(marker=marker):
+                failures = self.audit([], b"\x00" + marker + b"\x00", False, "0.1.0")
+                self.assertTrue(any("protocol strings in a release image" in f for f in failures), failures)
+
+    def test_a_test_version_fails_a_release_image(self):
+        failures = self.audit([], self.RELEASE_IMAGE, False, "0.1.0-test")
+        self.assertTrue(any("release version" in f for f in failures), failures)
+        failures = self.audit([], self.RELEASE_IMAGE, False, "0.1.0-test-d2")
+        self.assertTrue(any("release version" in f for f in failures), failures)
+
+    def test_required_seams_are_the_test_envs_wraps(self):
+        # Every -Wl,--wrap of env:cardputer-test, and nothing else: a wrap
+        # added there without a gate entry, or dropped from the gate, fails.
+        import configparser
+
+        ini = configparser.ConfigParser(interpolation=None)
+        ini.read(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "platformio.ini"))
+        flags = ini["env:cardputer-test"]["build_flags"].split()
+        wraps = {"__wrap_" + f.split("=", 1)[1] for f in flags if f.startswith("-Wl,--wrap=")}
+        self.assertEqual(len(wraps), 4)
+        self.assertEqual(set(image_check.TEST_BUILD_REQUIRED), wraps)
+
+    def test_complete_test_build_passes(self):
+        self.assertEqual(self.audit(self.HOOKS, self.TEST_IMAGE, True, "0.1.0-test"), [])
+
+    def test_each_missing_seam_fails_a_test_build(self):
+        for name in image_check.TEST_BUILD_REQUIRED:
+            with self.subTest(name=name):
+                names = [n for n in self.HOOKS if n != name]
+                failures = self.audit(names, self.TEST_IMAGE, True, "0.1.0-test")
+                self.assertTrue(any("without its hooks" in f and name in f for f in failures), failures)
+
+    def test_test_build_needs_its_strings_and_version(self):
+        failures = self.audit(self.HOOKS, self.RELEASE_IMAGE, True, "0.1.0-test")
+        self.assertTrue(any("protocol's strings" in f for f in failures), failures)
+        failures = self.audit(self.HOOKS, self.TEST_IMAGE, True, "0.1.0")
+        self.assertTrue(any("lacks a '-test' component" in f for f in failures), failures)
+
+    def test_engine_test_seam_fails_every_build(self):
+        seam = "_ZN6tandem6detail29setRoleSourceWrapperForTestsEPFSt10unique_ptrINS0_10RoleSourceESt14default_deleteIS2_EES5_E"
+        for test_build, image, version, names in [
+            (False, self.RELEASE_IMAGE, "0.1.0", []),
+            (True, self.TEST_IMAGE, "0.1.0-test", self.HOOKS),
+        ]:
+            with self.subTest(test_build=test_build):
+                failures = self.audit(names + [seam], image, test_build, version)
+                self.assertTrue(any("engine's test seam" in f for f in failures), failures)
+        # What a build with -D TANDEM_TEST_HOOKS=1 actually links: game.cpp
+        # calls the getters; --gc-sections drops the setters.
+        for leaked in ["_ZN6tandem6detail21compiledRolesForTestsEv", "_ZN6tandem6detail25roleSourceWrapperForTestsEv"]:
+            with self.subTest(leaked=leaked):
+                failures = self.audit([leaked], self.RELEASE_IMAGE, False, "0.1.0")
+                self.assertTrue(any("engine's test seam" in f for f in failures), failures)
+
+
+class MapHookAudit(unittest.TestCase):
+    """The map, independent of nm: a stripped ELF hides symbols, not inputs."""
+
+    RELEASE_MAP = MAP
+    TEST_MAP = MAP + " .text  0x42004d7c  0x40 .pio/build/cardputer-test/src/test_hooks/test_main.cpp.o\n"
+
+    def test_clean_release_map_passes(self):
+        self.assertEqual(image_check.audit_map_hooks(self.RELEASE_MAP, False), [])
+
+    def test_hook_objects_or_symbols_in_a_release_map_fail(self):
+        for extra in [
+            " .text  0x42004d7c  0x40 .pio/build/cardputer/src/test_hooks/test_protocol.cpp.o\n",
+            " .flash.text  0x42004d7c  0x40 .pio/build/cardputer/src/test_hooks/test_main.cpp.o\n",
+            "_ZN6tandem9cardputer9testhooks7Session5startEm  .pio/build/cardputer/src/x.cpp.o\n",
+        ]:
+            with self.subTest(extra=extra):
+                failures = image_check.audit_map_hooks(self.RELEASE_MAP + extra, False)
+                self.assertTrue(any("release map" in f for f in failures), failures)
+
+    def test_test_build_map_must_link_its_glue(self):
+        self.assertEqual(image_check.audit_map_hooks(self.TEST_MAP, True), [])
+        failures = image_check.audit_map_hooks(self.RELEASE_MAP, True)
+        self.assertTrue(any("test_main.cpp.o" in f for f in failures), failures)
+
+
+class UploadAudit(unittest.TestCase):
+    """`pio run -t upload` searches for a serial port by itself and writes to whatever device it
+    finds. A test build uploads only through refuse_upload.py, which writes nothing and fails, so a
+    copied or edited env that would upload the test image fails its own build (post_build.py)."""
+
+    REFUSE = '"$PYTHONEXE" -I "$PROJECT_DIR/scripts/refuse_upload.py"'
+
+    def test_a_test_build_uploads_only_through_the_refusal(self):
+        self.assertEqual(image_check.audit_upload(True, "custom", self.REFUSE), [])
+        self.assertEqual(image_check.audit_upload(True, " custom ", self.REFUSE), [])
+
+    def test_a_test_build_with_any_other_upload_fails(self):
+        for protocol, command in (
+            ("", ""),
+            ("esptool", ""),
+            ("esptool", self.REFUSE),
+            ("custom", ""),
+            ("custom", '"$PYTHONEXE" -I "$PROJECT_DIR/scripts/upload.py"'),
+            ("custom", '"$PYTHONEXE" -I "$PROJECT_DIR/scripts/not_refuse_upload.py"'),
+            ("custom", '"$PYTHONEXE" -I "$PROJECT_DIR/scripts/refuse_upload.py.bak"'),
+            ("CUSTOM", self.REFUSE),
+        ):
+            with self.subTest(protocol=protocol, command=command):
+                failures = image_check.audit_upload(True, protocol, command)
+                self.assertEqual(len(failures), 1, failures)
+                self.assertIn("refuse_upload.py", failures[0])
+
+    def test_a_release_build_uploads_as_configured(self):
+        for protocol, command in (("", ""), ("esptool", ""), ("custom", self.REFUSE)):
+            with self.subTest(protocol=protocol):
+                self.assertEqual(image_check.audit_upload(False, protocol, command), [])
+
+
+class CommandLine(unittest.TestCase):
+    """The hand check: image-only checks always run, and the audits that need
+    the map or nm output fail when it is missing rather than pass."""
+
+    def run_main(self, image, *args):
+        import contextlib
+        import io
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "app.bin")
+            with open(path, "wb") as f:
+                f.write(image)
+            argv = [path]
+            for a in args:
+                if isinstance(a, tuple):
+                    flag, text = a
+                    p = os.path.join(d, flag.strip("-"))
+                    with open(p, "w") as f:
+                        f.write(text)
+                    argv += [flag, p]
+                else:
+                    argv.append(a)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                code = image_check.main(argv + ["--json"])
+            return code, json.loads(out.getvalue())
+
+    def image_with(self, text):
+        image = bytearray(make_image())
+        at = 300  # inside the segment, after the app descriptor
+        image[at : at + len(text)] = text
+        return reseal(bytes(image))
+
+    def full_map(self):
+        names = [
+            "__wrap_" + g for g in image_check.GUARDED
+        ] + list(image_check.MUST_COME_FROM_FLASH_GUARD)
+        lines = "".join(f"{n:<50}.pio/build/cardputer/src/flash_guard.cpp.o\n" for n in names)
+        return "Cross Reference Table\n\nSymbol                                            File\n" + lines
+
+    def test_without_map_or_nm_output_it_fails(self):
+        code, report = self.run_main(make_image())
+        self.assertEqual(code, 1)
+        self.assertTrue(any("no --map" in f for f in report["failures"]), report["failures"])
+        self.assertTrue(any("no --nm-output" in f for f in report["failures"]), report["failures"])
+        self.assertIs(report["test_build"], False)
+
+    def test_image_only_checks_run_without_nm_output(self):
+        image = self.image_with(b"0.1.0-test+gabc1234\x00[tandem] test \x00@tandem\x00")
+        code, report = self.run_main(image)
+        self.assertEqual(code, 1)
+        self.assertTrue(any("test protocol strings in a release image" in f for f in report["failures"]))
+        self.assertTrue(any("test version string" in f for f in report["failures"]))
+
+    def test_a_clean_release_passes_with_both_inputs(self):
+        code, report = self.run_main(make_image(), ("--map", self.full_map()), ("--nm-output", SENTINELS))
+        self.assertEqual(report["failures"], [])
+        self.assertEqual(code, 0)
+        code, report = self.run_main(make_image(), ("--map", self.full_map()), ("--nm-output", ""))
+        self.assertEqual(code, 1)
+
+    def test_the_env_is_recorded_only_when_given(self):
+        # post_build.py records the env; by hand, --env does (the write guard
+        # needs it). Never guessed: without --env the report names none.
+        inputs = (("--map", self.full_map()), ("--nm-output", SENTINELS))
+        code, report = self.run_main(make_image(), *inputs, "--env", "cardputer-diag")
+        self.assertEqual((code, report["env"]), (0, "cardputer-diag"))
+        self.assertEqual(list(report)[:3], ["version", "test_build", "env"])
+        code, report = self.run_main(make_image(), *inputs)
+        self.assertEqual(code, 0)
+        self.assertNotIn("env", report)
 
 
 if __name__ == "__main__":

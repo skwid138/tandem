@@ -47,3 +47,30 @@ target_link_libraries(tandem_firmware_host_tests PRIVATE tandem_firmware_logic)
 target_include_directories(tandem_firmware_host_tests SYSTEM PRIVATE ${REPO_ROOT}/third_party/doctest)
 target_compile_options(tandem_firmware_host_tests PRIVATE -Wall -Wextra -Werror)
 add_test(NAME tandem_firmware_host_tests COMMAND tandem_firmware_host_tests)
+
+# The test build's protocol (src/test_hooks/, env:cardputer-test only; see
+# docs/research/test-build.md), and a session driven through the real engine
+# and the firmware's own SdStorage. The engine is compiled as the firmware
+# compiles it, without its own tests' seam (TANDEM_TEST_HOOKS, which the
+# engine's CMake sets only with TANDEM_BUILD_TESTS); EXCLUDE_FROM_ALL builds
+# only what these tests link.
+add_subdirectory(${REPO_ROOT}/third_party ${CMAKE_CURRENT_BINARY_DIR}/third_party EXCLUDE_FROM_ALL)
+add_subdirectory(${REPO_ROOT}/engine ${CMAKE_CURRENT_BINARY_DIR}/engine EXCLUDE_FROM_ALL)
+
+add_library(tandem_firmware_test_hooks STATIC ${FW_SRC}/test_hooks/test_protocol.cpp)
+target_link_libraries(tandem_firmware_test_hooks PUBLIC tandem_firmware_logic tandem_engine)
+target_compile_definitions(tandem_firmware_test_hooks PUBLIC TANDEM_FW_TEST_HOOKS=1)
+target_compile_options(tandem_firmware_test_hooks PRIVATE
+  -Wall -Wextra -Wpedantic -Wshadow -Wconversion -Werror -fno-exceptions
+)
+
+add_executable(tandem_firmware_test_hooks_tests
+  test_main.cpp
+  test_test_protocol.cpp
+  test_test_session_game.cpp
+)
+target_link_libraries(tandem_firmware_test_hooks_tests PRIVATE tandem_firmware_test_hooks)
+target_include_directories(tandem_firmware_test_hooks_tests SYSTEM PRIVATE ${REPO_ROOT}/third_party/doctest)
+target_compile_definitions(tandem_firmware_test_hooks_tests PRIVATE TANDEM_REPO_ROOT="${REPO_ROOT}")
+target_compile_options(tandem_firmware_test_hooks_tests PRIVATE -Wall -Wextra -Werror)
+add_test(NAME tandem_firmware_test_hooks_tests COMMAND tandem_firmware_test_hooks_tests)
