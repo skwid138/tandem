@@ -195,7 +195,8 @@ jobs:
           "$CXX" --version | head -n 1
           python3 --version
       # The firmware's pure C++ parts (key translation, keyboard controller,
-      # SD paths and storage), without PlatformIO or a device.
+      # SD paths and storage) and the test build's protocol, without
+      # PlatformIO or a device.
       - name: Configure
         run: cmake -S firmware/cardputer/host-tests -B build-fw-tests
       - name: Build
@@ -212,6 +213,7 @@ jobs:
           python3 -I .github/scripts/junit_gate.py build-fw-tests/ctest-junit.xml
           --title "Firmware host tests: Linux, GCC"
           --doctest tandem_firmware_host_tests
+          --doctest tandem_firmware_test_hooks_tests
           --note "the firmware image itself: the separate 'firmware' workflow (PlatformIO)"
       # The firmware's Python tools on synthetic input, every
       # scripts/test_*.py: the post-build image check and link-map audit, the
