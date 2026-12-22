@@ -31,10 +31,13 @@
 # compiles it and takes it) or the build is cleaned. Cleaning removes the records and the
 # state (ADDITIONAL_CLEAN_FILES); a folder with no state takes every file as it is.
 #
-# Not covered: the M5 libraries (PlatformIO installs them at pinned versions), the
-# compiler and SDK headers, a file changed and changed back within one build, a build
-# folder whose objects were stale before its first stamp, objects or state entries given
-# older times by hand, and a build of the same folder from two processes at once.
+# Not covered: what a record doesn't name. The native project's firmware binaries name
+# platformio.ini, the M5 libraries' install metadata and M5Cardputer's sources, but not
+# the other libraries' sources, so an edit inside an installed M5GFX that leaves its
+# metadata as it was goes unseen. Nor the compiler and SDK headers, a file changed and
+# changed back within one build, a build folder whose objects were stale before its
+# first stamp, objects or state entries given older times by hand, and a build of the
+# same folder from two processes at once.
 #
 # include()d: defines tandem_build_record(<target> DIRS <dir>... FILES <file>...), and
 # the stamp once the including project's top-level folder is done. A target defined in

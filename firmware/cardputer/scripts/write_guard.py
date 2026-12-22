@@ -16,8 +16,10 @@ It binds these together, and refuses unless all of them agree:
   Launcher installs from the card) or a merged image with the app at 0x10000
   and a partition table at 0x8000 (what the hardware runbook writes at 0x0).
   Nothing larger than the 8 MiB flash. Its SHA-256 is recorded. A test image
-  only as a merged image: an app image goes on a card, and a card is tied to
-  no device.
+  only as a merged image, written to one device. No test image, app or
+  merged, ever goes on a card: a card is tied to no device, and Launcher can
+  install either kind from it. This guard refuses the test app image; it
+  can't tell a copy to a card from a write to a device.
 - The report: the build's image-check.json (post_build.py writes it; or
   image_check.py --json by hand). It must be version 1, list no failures, say
   "test_build": true or false, have no duplicate keys, and describe those
@@ -64,7 +66,9 @@ is the record device_gate.py check confirmed on the port in the same chain:
 pass the same file to both. Nor whether the bytes before 0x10000 of a merged
 image are the build's bootloader and tables (the runbook's SHA256SUMS covers
 that), nor a file changed after this check and before the write (chain the
-digest check after it).
+digest check after it). Nor where the file goes: a merged test image that
+passes for the designated device passes the same way before a copy to a
+card, where no test image may go.
 
 JSON on stdout ("version": 1), messages on stderr. Exit codes: 0 eligible,
 1 refused (any problem with the files), 2 usage error. Stdlib only. Run with

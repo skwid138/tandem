@@ -551,6 +551,19 @@ class Reports(GuardCase):
         self.assertEqual(result["classification"], "test")
         self.assertRefused("may go to a player's device", TEST, rep)
 
+    def test_a_report_with_problems_names_no_class_and_no_exception(self):
+        # Its problems refuse it already. The JSON, kept as the write's evidence, must not then
+        # call the image a release or carry the exception that only an admitted image has.
+        for problem, edit in (("failures listed", {"failures": ["synthetic failure"]}), ("version 2", {"version": 2})):
+            for env, image in (("cardputer", RELEASE), ("cardputer-diag", DIAG)):
+                for role, flag in (("player", False), ("player", True), ("designated-test", False)):
+                    with self.subTest(problem=problem, env=env, role=role, flag=flag):
+                        result = self.assertRefused("goes to no device", image, {**report(image, env=env), **edit},
+                                                    role=role, extra=(PLAYER_FLAG,) if flag else (),
+                                                    **self.records_for(role))
+                        self.assertEqual(result["classification"], "unknown")
+                        self.assertNotIn("exception", result)
+
     def test_malformed_reports_are_refused(self):
         good = report(RELEASE)
         text = json.dumps(good, indent=2)

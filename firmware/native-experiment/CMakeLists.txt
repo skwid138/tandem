@@ -270,14 +270,25 @@ endif()
 # since. The whole firmware tree, the engine, the host platform and this harness are
 # recorded for every binary (and are link dependencies of each), so an edit anywhere
 # relinks them all: a few seconds, never a stale binary passing for a new one.
+# The firmware binaries' records also name the libraries: platformio.ini, which pins
+# them, each one's install metadata (a new version or another install has other
+# metadata), and M5Cardputer's sources, whose key table the firmware and the board
+# both read (a Git install whose metadata keeps its version across commits).
 include(${CMAKE_CURRENT_SOURCE_DIR}/harness/build_record.cmake)
+set(library_record_files ${CMAKE_CURRENT_SOURCE_DIR}/../cardputer/platformio.ini)
+foreach(lib M5Cardputer M5GFX M5Unified IRremote)
+  # CONFIGURE_DEPENDS: a reinstall that adds or drops one of these reconfigures.
+  file(GLOB metadata CONFIGURE_DEPENDS ${M5_LIBDEPS_DIR}/${lib}/library.json
+       ${M5_LIBDEPS_DIR}/${lib}/library.properties ${M5_LIBDEPS_DIR}/${lib}/.piopm)
+  list(APPEND library_record_files ${metadata})
+endforeach()
 foreach(t tandem-fw-native tandem-fw-native-test tandem-fw-native-d2 tandem-fw-native-test-d2)
   if(TARGET ${t})
     tandem_build_record(${t}
       DIRS ${FW_SRC_DIR} ${REPO_ROOT}/engine/include ${REPO_ROOT}/engine/src ${REPO_ROOT}/platform/host
            ${REPO_ROOT}/third_party ${CMAKE_CURRENT_SOURCE_DIR}/board ${CMAKE_CURRENT_SOURCE_DIR}/fakes
-           ${CMAKE_CURRENT_SOURCE_DIR}/harness
-      FILES ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt ${REPO_ROOT}/engine/CMakeLists.txt)
+           ${CMAKE_CURRENT_SOURCE_DIR}/harness ${M5_LIBDEPS_DIR}/M5Cardputer/src
+      FILES ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt ${REPO_ROOT}/engine/CMakeLists.txt ${library_record_files})
   endif()
 endforeach()
 
