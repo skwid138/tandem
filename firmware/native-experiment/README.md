@@ -9,6 +9,7 @@ This folder compiles the Cardputer firmware's own sources (`firmware/cardputer/s
 **2. One command for green or red.** After the [Build](#build): `ctest --test-dir build-fw-native --output-on-failure`. Every registered check is judged by its own suite's oracle ([Tests and CI](#tests-and-ci)). Exit 0: all passed.
 
 **3. What red means, and changing an expectation.** A failed test names the suite; its output names the case: a scenario or case that fails or errs (its oracle disagrees, or nothing could be judged), or a unit test. Fix the firmware, or show the check was wrong and change it. An expectation (a scenario's verdict, an expected value, a tolerance) changes in a commit of its own whose message says why, named in the pull request. A pull request that changes firmware and an expectation together says why, case by case.
+Before merging a change to a check, run the suites' negative controls on both backends ([evidence/README.md](evidence/README.md)) and, for keyboard or save changes, the [mutation check](#targeted-mutation-check): a check that can't fail proves nothing.
 
 **4. Rebuilding the toolchain from nothing.** PlatformIO Core as the [firmware README](../cardputer/README.md#build) sets it up (uv, a hashed requirements file), plus SDL2's development files, CMake 3.21 or newer, a compiler [Build](#build) lists and Python 3.9 or newer. Then [Build](#build). The library install needs the network (M5Cardputer is a Git URL).
 
@@ -18,9 +19,10 @@ This folder compiles the Cardputer firmware's own sources (`firmware/cardputer/s
 
 ## Working on the harness
 
-- **Each level shows something else.** HOST (engine CTest, firmware host tests, `scripts/test_*.py`, the suites' unit tests): the engine, the pure modules and the scripts on synthetic input. NATIVE (scenarios, mutation checks): the firmware's own sources against the model, including card pulls, power cuts during saves and keyboard-controller faults. Neither shows timing, the real heap, SPI, SD, FAT, the TCA8418 chip or which rotation is upright: all [HW]. A result from the test build on a device (HW-INST) is not release evidence.
-- **Build records.** After every link, each native binary and the tree's tandem-headless get `<binary>.sources`: the binary's SHA-256 and every source file's as built (`harness/build_record.cmake`). The firmware binaries' records also name `firmware/cardputer/platformio.ini`, which pins the libraries, each library's install metadata (`library.json`, `library.properties`, `.piopm`) and M5Cardputer's sources (its key table), so a pin bump or another install of a library refuses the old binaries. The runners refuse a binary that doesn't match its record (exit 3), tandem-headless included: it compiles the cards and makes the references, so a stale one would let a suite pass on cards the tree can't make. A tandem-headless without a record is refused too: upstream's own build of it (`build/platform/headless/`), or one built with `--target tandem-headless` alone (the record is written when the folder is built). Use `build-fw-native/platform_headless/tandem-headless`. make goes by modification times, so a file put back with an older time (a restored copy, `cp -p`, `tar -x`) isn't compiled again. Every build of the folder, whatever its target (one target alone, a library, a build that fails), first runs `tandem-build-stamp`, which carries what each recorded file was when compiled from build to build. A file changed without a newer time than the last build and its objects, or changed while a build ran, is not known as built: the build warns, and the runners refuse every binary built with it. Touch the file and build again, or `cmake --build <folder> --clean-first` (a clean build drops the records and the stamp's state). `--no-build-record` is for wrapper scripts; the results then say `not checked`. Not covered: an edit inside an installed library other than M5Cardputer's sources that leaves its install metadata as it was, a file changed and changed back within one build, and objects or state given older times by hand; the full list is in `harness/build_record.cmake`'s header.
+- **Each level shows something else.** HOST (engine CTest, firmware host tests, `scripts/test_*.py`, the suites' unit tests): the engine, the pure modules and the scripts on synthetic input. NATIVE (scenarios, stage C, mutation checks): the firmware's own sources against the model, including card pulls, power cuts during saves, keyboard-controller faults and the test protocol through resets. Neither shows timing, the real heap, SPI, SD, FAT, the TCA8418 chip or which rotation is upright: all [HW]. A result from the test build on a device (HW-INST) is not release evidence.
+- **Build records.** After every link, each native binary and the tree's tandem-headless (and, with stage C, its oracle) get `<binary>.sources`: the binary's SHA-256 and every source file's as built (`harness/build_record.cmake`). The firmware binaries' records also name `firmware/cardputer/platformio.ini`, which pins the libraries, each library's install metadata (`library.json`, `library.properties`, `.piopm`) and M5Cardputer's sources (its key table), so a pin bump or another install of a library refuses the old binaries. The runners refuse a binary that doesn't match its record (exit 3), tandem-headless included: it compiles the cards and makes the references, so a stale one would let a suite pass on cards the tree can't make. A tandem-headless without a record is refused too: upstream's own build of it (`build/platform/headless/`), or one built with `--target tandem-headless` alone (the record is written when the folder is built). Use `build-fw-native/platform_headless/tandem-headless`. make goes by modification times, so a file put back with an older time (a restored copy, `cp -p`, `tar -x`) isn't compiled again. Every build of the folder, whatever its target (one target alone, a library, a build that fails), first runs `tandem-build-stamp`, which carries what each recorded file was when compiled from build to build. A file changed without a newer time than the last build and its objects, or changed while a build ran, is not known as built: the build warns, and the runners refuse every binary built with it. Touch the file and build again, or `cmake --build <folder> --clean-first` (a clean build drops the records and the stamp's state). `--no-build-record` is for wrapper scripts; the results then say `not checked`. Not covered: an edit inside an installed library other than M5Cardputer's sources that leaves its install metadata as it was, a file changed and changed back within one build, and objects or state given older times by hand; the full list is in `harness/build_record.cmake`'s header and in [native-stage-c.md](../../docs/research/native-stage-c.md), "Build records".
 - **When the firmware changes:** a new Arduino or M5Unified call fails the native build until `fakes/` covers it. `mutation-check.py`'s mutants are exact text edits of the firmware sources: an edit to a mutated line fails `native_harness_unit_tests` (`tests/test_mutation_check.py` checks every mutant's text against the tree), and the check itself exits 2 naming the mutant before it builds anything. Update the mutant's text.
+  So do stage C's deliberate faults (`stage-c/mutation_check.py`): a unit test in `native_stage_c_unit_tests` fails as soon as one's text has gone, and the check exits 2 naming each before it builds anything. The controls in `evidence/` pick fault points by command count, so a suite's new command can move them.
 - **Not refused:** `pio run -t erase` and `-t monitor`, in any env, `cardputer-test` included. Only uploads are.
 - **macOS sleep** stops `time.monotonic()`; keep long runs awake (`caffeinate -i`).
 
@@ -43,6 +45,7 @@ cmake --build build-fw-native -j 4
 ```
 
 `build-fw-native` holds every binary the [tests](#tests-and-ci) run: `tandem-fw-native` (the game build), `tandem-fw-native-test` (the test build, `env:cardputer-test`, built when the tree has `src/test_hooks/`; its serial port on stdin/stdout, [native-test-build.md](../../docs/research/native-test-build.md)), their `-d2` twins, which read compiled role packages as `env:cardputer-d2` does (off with `-DNATIVE_D2=OFF`), and `tandem-headless` (`platform_headless/`, with its build record), built from the same engine: the reference the runs are judged against and the compiler of their cards.
+Also the stage C oracle (`stage-c-oracle/tandem-stagec-oracle`). The evidence controls (`evidence/run_controls.py`) and stage C's mutation check use a second build of it in `build-stagec-oracle/`: `cmake -S firmware/native-experiment/stage-c/oracle -B build-stagec-oracle && cmake --build build-stagec-oracle -j 4`.
 Options: `-DFW_SRC_DIR=<dir>` builds another firmware tree (an older commit's `firmware/cardputer/src` from `git archive`, say), `-DNATIVE_COVERAGE=ON` instruments it for llvm-cov, `-DM5_LIBDEPS_DIR=<dir>` takes the libraries from elsewhere.
 
 ## Run
@@ -65,6 +68,14 @@ firmware/native-experiment/run-experiment.sh --native build-fw-native/tandem-fw-
 ```
 
 Results are `pass`, `fail` and `error` (nothing judged: a reference image couldn't be made). `info` (reported, not judged), `xfail` (a known finding still reproduces) and `xpass` (it no longer does: update the scenario) are kept for findings; no scenario uses them now. It exits 1 on any `fail`, `xpass` or `error`. Scenarios 12 and 13 were findings N2 and N3 of the keyboard reader until the overflow change (#36, issue #35; [native-firmware.md](../../docs/research/native-firmware.md#findings)). They are required passes that guard that change: each needs exit 0, events the board lost (the scenario really overflowed the controller's FIFO) and play identical to headless. A build with the reader from before #36 fails them, so the suite exits 1. The overflow matrix (14) is required too: the three overflow scenarios under both datasheet readings, with CFG 0x00 or 0x03 at boot, and each of the 12 runs must play as its scenario's own judged run (exit 0, the final frame identical to headless, the same controller resets, overflows and lost events); the fail detail names the runs that don't. Scenario 5b holds Backspace and types another key within the hold (`@hold-press`): the other key must end the repeat. The script judges the binary alone and reads no firmware source. `--instances N` (at least 1) sets the parallel-devices scenario's count. `--prefix-native` adds an older build expected to fail as a negative control.
+
+### Stage C
+
+Stage C runs hardware stage C's loads, switches, saves, power cycles and resumes, with their faults, against the test build ([native-stage-c.md](../../docs/research/native-stage-c.md); the compiled-package build with `--backend d2`, [native-d2.md](../../docs/research/native-d2.md)). Stage C fast, on the TOML build:
+
+```sh
+python3 -I -B firmware/native-experiment/stage-c/stagec.py run --native build-fw-native/tandem-fw-native-test --headless build-fw-native/platform_headless/tandem-headless --oracle build-fw-native/stage-c-oracle/tandem-stagec-oracle --content content --seed 20261220 --out "$PWD/out/stage-c"
+```
 
 The test build itself, its protocol and its release separation: [test-build.md](../../docs/research/test-build.md); natively: [native-test-build.md](../../docs/research/native-test-build.md).
 
@@ -97,10 +108,13 @@ After the [Build](#build), `ctest --test-dir build-fw-native` runs the default n
 |---|---|---|
 | `native_scenarios` | `run-experiment.sh`: every scenario against tandem-headless | 6 |
 | `native_harness_unit_tests` | the unit tests in `tests/`, with the built binaries | 40 |
-| `native_stage_c_unit_tests` | the unit tests in `stage-c/tests`: for now those of the build-record check every runner uses (`stage-c/build_record.py`) | 10 |
+| `native_stage_c_unit_tests` | the unit tests in `stage-c/tests` | about 20 (19–24 on 2026-12-22) |
+| `native_stage_c_toml` | stage C fast on the TOML test build | 19 |
+| `native_stage_c_d2` | stage C fast on the compiled-content (D2) test build, with its controls | 52 |
 
 - A unit-test run that skips a test or has an expected failure fails its CTest test, as Tandem's CI gate fails a skipped test. Each suite writes into `build-fw-native/test-out/<test>/`, emptied when its test starts.
-- Not registered, on purpose: the mutation check. Run it on demand, before changing a check.
+- Stage C runs serially: its fault cases time real waits. With the test build, a missing `stage-c/oracle/` stops the configure rather than dropping these two tests.
+- Not registered, on purpose: the mutation checks, the suites' negative controls and stage C deep. Run them on demand, before changing a check.
 
 ## Layout
 
@@ -111,6 +125,8 @@ After the [Build](#build), `ctest --test-dir build-fw-native` runs the default n
 | `harness/bridge.cpp`, `harness/test_build_seams.cpp` | the test builds: the serial bridge and pacing, and the test build's `--wrap` seams done natively |
 | `harness/build_record.cmake`, `stage-c/build_record.py` | build records, and their check |
 | `scenarios/`, `run-experiment.sh`, `mutation-check.py` | key scripts for the reference adventures, the scenario suite, the mutation check |
+| `stage-c/` | native stage C, with its oracle, fault proxy, protocol client and on-demand mutation check |
+| `evidence/` | negative controls for the suites |
 | `tests/` | tests of the scripts above, and of the serial fake's `print` overloads |
 
 ## Limits

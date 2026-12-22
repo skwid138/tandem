@@ -337,3 +337,25 @@ native_suite(native_scenarios ${CMAKE_CURRENT_SOURCE_DIR}/run-experiment.sh
   --native $<TARGET_FILE:tandem-fw-native> --headless $<TARGET_FILE:tandem-headless>)
 native_unit_tests(native_harness_unit_tests tests)
 native_unit_tests(native_stage_c_unit_tests stage-c/tests)
+
+# Stage C on both content backends, against the test build (README.md, "Tests and
+# CI"). Serial: its fault cases time real waits. Only an older firmware tree
+# (FW_SRC_DIR) has no test build to drive; with one, a missing oracle is an error,
+# not two tests gone from ctest without a word.
+if(TARGET tandem-fw-native-test)
+  if(NOT EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/stage-c/oracle/CMakeLists.txt)
+    message(FATAL_ERROR "stage-c/oracle/CMakeLists.txt is missing, so stage C can't be registered "
+                        "(README.md, \"Tests and CI\")")
+  endif()
+  add_subdirectory(stage-c/oracle ${CMAKE_BINARY_DIR}/stage-c-oracle)
+  set(STAGE_C ${Python3_EXECUTABLE} -I -B ${CMAKE_CURRENT_SOURCE_DIR}/stage-c/stagec.py run
+    --headless $<TARGET_FILE:tandem-headless> --oracle $<TARGET_FILE:tandem-stagec-oracle>
+    --content ${REPO_ROOT}/content)
+  native_suite(native_stage_c_toml ${STAGE_C} --native $<TARGET_FILE:tandem-fw-native-test>)
+  set_tests_properties(native_stage_c_toml PROPERTIES RUN_SERIAL TRUE)
+  if(NATIVE_D2)
+    native_suite(native_stage_c_d2 ${STAGE_C} --backend d2 --native $<TARGET_FILE:tandem-fw-native-test-d2>
+      --control-native $<TARGET_FILE:tandem-fw-native-test>)
+    set_tests_properties(native_stage_c_d2 PROPERTIES RUN_SERIAL TRUE)
+  endif()
+endif()
