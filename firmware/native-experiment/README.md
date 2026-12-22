@@ -45,7 +45,7 @@ cmake --build build-fw-native -j 4
 ```
 
 `build-fw-native` holds every binary the [tests](#tests-and-ci) run: `tandem-fw-native` (the game build), `tandem-fw-native-test` (the test build, `env:cardputer-test`, built when the tree has `src/test_hooks/`; its serial port on stdin/stdout, [native-test-build.md](../../docs/research/native-test-build.md)), their `-d2` twins, which read compiled role packages as `env:cardputer-d2` does (off with `-DNATIVE_D2=OFF`), and `tandem-headless` (`platform_headless/`, with its build record), built from the same engine: the reference the runs are judged against and the compiler of their cards.
-Also the stage C oracle (`stage-c-oracle/tandem-stagec-oracle`).
+Also the stage C oracle (`stage-c-oracle/tandem-stagec-oracle`). The evidence controls (`evidence/run_controls.py`) and stage C's mutation check use a second build of it in `build-stagec-oracle/`: `cmake -S firmware/native-experiment/stage-c/oracle -B build-stagec-oracle && cmake --build build-stagec-oracle -j 4`.
 Options: `-DFW_SRC_DIR=<dir>` builds another firmware tree (an older commit's `firmware/cardputer/src` from `git archive`, say), `-DNATIVE_COVERAGE=ON` instruments it for llvm-cov, `-DM5_LIBDEPS_DIR=<dir>` takes the libraries from elsewhere.
 
 ## Run
@@ -108,7 +108,7 @@ After the [Build](#build), `ctest --test-dir build-fw-native` runs the default n
 |---|---|---|
 | `native_scenarios` | `run-experiment.sh`: every scenario against tandem-headless | 6 |
 | `native_harness_unit_tests` | the unit tests in `tests/`, with the built binaries | 40 |
-| `native_stage_c_unit_tests` | the unit tests in `stage-c/tests` | 10 |
+| `native_stage_c_unit_tests` | the unit tests in `stage-c/tests` | about 20 (19–24 on 2026-12-22) |
 | `native_stage_c_toml` | stage C fast on the TOML test build | 19 |
 | `native_stage_c_d2` | stage C fast on the compiled-content (D2) test build, with its controls | 52 |
 
