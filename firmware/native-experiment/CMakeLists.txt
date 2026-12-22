@@ -286,3 +286,33 @@ if(TARGET tandem-headless)
          ${REPO_ROOT}/platform/headless ${REPO_ROOT}/third_party
     FILES ${CMAKE_CURRENT_SOURCE_DIR}/CMakeLists.txt ${REPO_ROOT}/engine/CMakeLists.txt ${TANDEM_BUILD_RECORD_SCRIPT})
 endif()
+
+# Tests: `ctest --test-dir build-fw-native` runs the default native checks, each judged
+# by its suite's own oracle. What is registered, and the on-demand checks that are not
+# on purpose: README.md, "Tests and CI". Python 3.9 or newer, as the suites' scripts need.
+enable_testing()
+find_package(Python3 3.9 REQUIRED COMPONENTS Interpreter)
+set(NATIVE_TEST_OUT ${CMAKE_BINARY_DIR}/test-out)
+
+# native_suite(<name> <command>...): runs <command> --out <a new folder>. Each suite
+# refuses a folder that isn't empty, so the test removes its own folder first.
+function(native_suite name)
+  add_test(NAME ${name} COMMAND sh -c "rm -rf -- \"$0\" && exec \"$@\" --out \"$0\""
+                                ${NATIVE_TEST_OUT}/${name} ${ARGN})
+  set_tests_properties(${name} PROPERTIES TIMEOUT 600)
+endfunction()
+
+# native_unit_tests(<name> <folder>): the unittest suite in <folder>. unittest exits 0
+# with skipped tests or expected failures ("OK (skipped=7)"); here either fails the
+# test, as Tandem's CI gate (junit_gate.py) fails a skipped CTest test.
+function(native_unit_tests name folder)
+  set(dir ${CMAKE_CURRENT_SOURCE_DIR}/${folder})
+  add_test(NAME ${name} COMMAND ${Python3_EXECUTABLE} -I -B -m unittest discover -s ${dir} -t ${dir})
+  set_tests_properties(${name} PROPERTIES TIMEOUT 600 FAIL_REGULAR_EXPRESSION "\nOK \\("
+    ENVIRONMENT "TANDEM_FW_NATIVE=$<TARGET_FILE:tandem-fw-native>;TANDEM_HEADLESS=$<TARGET_FILE:tandem-headless>")
+endfunction()
+
+native_suite(native_scenarios ${CMAKE_CURRENT_SOURCE_DIR}/run-experiment.sh
+  --native $<TARGET_FILE:tandem-fw-native> --headless $<TARGET_FILE:tandem-headless>)
+native_unit_tests(native_harness_unit_tests tests)
+native_unit_tests(native_stage_c_unit_tests stage-c/tests)
