@@ -34,7 +34,7 @@ Real: `main.cpp`, `keyboard.cpp`, `screen.cpp`, `tca8418.cpp`, `key_translator.c
 
 ## Build
 
-You need SDL2's development files, CMake 3.21 or newer (for `ctest --output-junit`), Python 3.9 or newer and the firmware's pinned libraries. Compilers: verified with Apple clang 21 on macOS. GCC 12.2 can't build the engine (`engine/src/loader.cpp` line 152, a `constexpr std::initializer_list`). Set up PlatformIO Core as the [firmware README](../cardputer/README.md#build) describes, then install the pinned libraries with the command below, from the repository root: `--skip-dependencies` installs the same pinned libraries without the toolchains and the framework, which the native build doesn't use (about 50 MB of packages instead of over 4 GB [V, 2026-12-21]).
+You need SDL2's development files, CMake 3.21 or newer (for `ctest --output-junit`), Python 3.9 or newer and the firmware's pinned libraries. Compilers: verified with Apple clang 21 on macOS; CI's native job builds with GCC 15.2 on Ubuntu 26.04. GCC 12.2 can't build the engine (`engine/src/loader.cpp` line 152, a `constexpr std::initializer_list`). Set up PlatformIO Core as the [firmware README](../cardputer/README.md#build) describes, then install the libraries as CI does, from the repository root: `--skip-dependencies` installs the same pinned libraries without the toolchains and the framework, which the native build doesn't use (about 50 MB of packages instead of over 4 GB [V, 2026-12-21]).
 
 ```sh
 cd firmware/cardputer
@@ -108,13 +108,21 @@ After the [Build](#build), `ctest --test-dir build-fw-native` runs the default n
 |---|---|---|
 | `native_scenarios` | `run-experiment.sh`: every scenario against tandem-headless | 6 |
 | `native_harness_unit_tests` | the unit tests in `tests/`, with the built binaries | 40 |
-| `native_stage_c_unit_tests` | the unit tests in `stage-c/tests` | about 20 (19–24 on 2026-12-22) |
+| `native_stage_c_unit_tests` | the unit tests in `stage-c/tests` | about 20 (19–24 on 2026-12-22; 18.6 in CI) |
 | `native_stage_c_toml` | stage C fast on the TOML test build | 19 |
 | `native_stage_c_d2` | stage C fast on the compiled-content (D2) test build, with its controls | 52 |
 
 - A unit-test run that skips a test or has an expected failure fails its CTest test, as Tandem's CI gate fails a skipped test. Each suite writes into `build-fw-native/test-out/<test>/`, emptied when its test starts.
 - Stage C runs serially: its fault cases time real waits. With the test build, a missing `stage-c/oracle/` stops the configure rather than dropping these two tests.
 - Not registered, on purpose: the mutation checks, the suites' negative controls and stage C deep. Run them on demand, before changing a check.
+- **CI:** the `native firmware tests (Linux, GCC)` job in `.github/workflows/firmware.yml` runs these whenever the firmware build runs, and also when a change touches only adventure content (`content/`, which the scenarios and stage C play) or this harness, neither of which the firmware build reads. It is informational: the `firmware gate` doesn't need it, so it never blocks a merge, until the owner decides otherwise. A CTest test runs a whole suite and nothing selects single cases, so a nondeterministic failure takes that whole test out of CI until it is fixed: `ctest -E <name>` in the job and its `--require` dropped, in the same change, with a tracking issue. It builds no firmware image and installs only the pinned libraries (`pio pkg install -e cardputer --skip-dependencies`, the same libraries without the toolchains), so it uses no PlatformIO cache; its build folder isn't cached either. Locally, as the job runs it, from the repository root after the library install of [Build](#build):
+
+```sh
+cmake -S firmware/native-experiment -B build-fw-native -DCMAKE_BUILD_TYPE=Debug
+cmake --build build-fw-native -j 4
+ctest --test-dir build-fw-native --output-on-failure --no-tests=error --test-output-size-passed 1048576 --test-output-size-failed 1048576 --output-junit ctest-junit.xml
+python3 -I .github/scripts/junit_gate.py build-fw-native/ctest-junit.xml --require native_scenarios --require native_harness_unit_tests --require native_stage_c_unit_tests --require native_stage_c_toml --require native_stage_c_d2
+```
 
 ## Layout
 

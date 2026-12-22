@@ -38,6 +38,66 @@ class DecideTest(unittest.TestCase):
     def test_no_paths_builds(self):
         self.assertEqual(g.decide([])[0], "build")
 
+    def test_the_native_harness_alone_doesnt_build_the_firmware(self):
+        # The PlatformIO build reads firmware/cardputer, engine/ and third_party/, never
+        # the native harness beside it.
+        for paths in (["firmware/native-experiment/board/tca8418_model.cpp"],
+                      ["firmware/native-experiment/CMakeLists.txt", "docs/research/native-firmware.md"]):
+            self.assertEqual(g.decide(paths)[0], "skip", paths)
+
+
+class DecideNativeTest(unittest.TestCase):
+    """The native job's own decision: it runs whenever the build does, and for what only it reads."""
+
+    def test_it_runs_whenever_the_firmware_builds(self):
+        for paths in (["firmware/cardputer/src/main.cpp"], ["engine/src/game.cpp"], ["platform/headless/main.cpp"],
+                      [".github/workflows/firmware.yml"], [".github/scripts/junit_gate.py"], []):
+            self.assertEqual(g.decide(paths)[0], "build", paths)
+            self.assertEqual(g.decide_native(paths, "build")[0], "run", paths)
+
+    def test_adventure_content_runs_it_without_a_firmware_build(self):
+        # The scenarios and stage C play content/example and content/lighthouse.
+        for paths in (["content/example/scenes.toml"], ["content/lighthouse/adventure.toml", "docs/a.md"],
+                      ["content/new-adventure/roles/a.toml"]):
+            self.assertEqual(g.decide(paths)[0], "skip", paths)
+            decision, reason = g.decide_native(paths, "skip")
+            self.assertEqual(decision, "run", paths)
+            self.assertIn(paths[0], reason)
+
+    def test_the_native_harness_runs_it_without_a_firmware_build(self):
+        for paths in (["firmware/native-experiment/board/tca8418_model.cpp"],
+                      ["firmware/native-experiment/scenarios/archivist.keys"],
+                      ["firmware/native-experiment/README.md"]):
+            self.assertEqual(g.decide(paths)[0], "skip", paths)
+            self.assertEqual(g.decide_native(paths, "skip")[0], "run", paths)
+
+    def test_every_path_it_reads_runs_it_whatever_the_build_decides(self):
+        # The native decision mustn't depend on SKIP_ONLY: a change that stops the
+        # firmware build reading one of these paths must still run the native tests.
+        for path in ("engine/src/game.cpp", "engine/include/tandem/game.hpp", "engine/CMakeLists.txt",
+                     "platform/host/package_writer.cpp", "platform/host/CMakeLists.txt",
+                     "platform/headless/main.cpp", "platform/headless/CMakeLists.txt",
+                     "third_party/tomlplusplus/toml.hpp", "firmware/cardputer/src/main.cpp",
+                     "firmware/cardputer/src/test_hooks/test_main.cpp", "firmware/cardputer/platformio.ini",
+                     "firmware/cardputer/scripts/status_summary.py", "firmware/cardputer/requirements-pio.txt",
+                     ".github/workflows/firmware.yml", ".github/scripts/junit_gate.py",
+                     "content/example/scenes.toml", "firmware/native-experiment/CMakeLists.txt"):
+            decision, reason = g.decide_native(["docs/a.md", path], "skip")
+            self.assertEqual(decision, "run", path)
+            self.assertIn(path, reason)
+
+    def test_what_it_never_reads_doesnt_run_it_on_its_own(self):
+        for path in ("platform/desktop/main.cpp", "tools/x.py", ".github/workflows/ci.yml",
+                     ".github/scripts/firmware_gate.py", "CMakeLists.txt", "engine/README.md",
+                     "platform/headless/README.md", "docs/research/native-firmware.md"):
+            self.assertEqual(g.decide_native([path], "skip")[0], "skip", path)
+
+    def test_documentation_alone_runs_neither(self):
+        for paths in (["docs/research/native-firmware.md"], ["README.md", "LICENSE"],
+                      ["firmware/cardputer/README.md"]):
+            self.assertEqual(g.decide(paths)[0], "skip", paths)
+            self.assertEqual(g.decide_native(paths, "skip")[0], "skip", paths)
+
 
 class VerdictTest(unittest.TestCase):
     def test_truth_table(self):
@@ -109,7 +169,37 @@ class ClassifyTest(unittest.TestCase):
         self.write("docs/guide.md", "changed\n")
         head = self.commit("docs")
         code, out, _ = self.classify("pull_request", self.base, head)
-        self.assertEqual((code, out["decision"]), (0, "skip"))
+        self.assertEqual((code, out["decision"], out["native"]), (0, "skip", "skip"))
+
+    def test_a_content_change_runs_the_native_job_only(self):
+        # A scene renamed in the example adventure: no firmware build, but the native
+        # scenarios play that adventure.
+        self.write("content/example/scenes.toml", "[drawer]\n")
+        base = self.commit("content")
+        self.write("content/example/scenes.toml", "[drawer-renamed]\n")
+        head = self.commit("rename a scene")
+        code, out, err = self.classify("pull_request", base, head)
+        self.assertEqual((code, out["decision"], out["native"]), (0, "skip", "run"))
+        self.assertIn("content/example/scenes.toml", out["native_reason"])
+        self.assertIn("NATIVE", err)
+
+    def test_a_native_harness_change_runs_the_native_job_only(self):
+        self.write("firmware/native-experiment/board/board.cpp", "b\n")
+        head = self.commit("harness")
+        code, out, _ = self.classify("push", self.base, head)
+        self.assertEqual((code, out["decision"], out["native"]), (0, "skip", "run"))
+
+    def test_a_firmware_change_runs_both(self):
+        self.write("firmware/cardputer/src/main.cpp", "m\n")
+        head = self.commit("firmware")
+        code, out, _ = self.classify("pull_request", self.base, head)
+        self.assertEqual((code, out["decision"], out["native"]), (0, "build", "run"))
+
+    def test_every_build_without_a_comparison_runs_both(self):
+        head = self.git("rev-parse", "HEAD")
+        for event, base in (("workflow_dispatch", ""), ("push", "0" * 40), ("push", head)):
+            _, out, _ = self.classify(event, base, head)
+            self.assertEqual((out["decision"], out["native"]), ("build", "run"), (event, base))
 
     def test_a_rename_out_of_the_engine_builds(self):
         self.git("mv", "engine/src/a.cpp", "docs/a.md")
@@ -157,6 +247,10 @@ class ClassifyTest(unittest.TestCase):
         head = self.commit("odd name")
         _, out, _ = self.classify("push", self.base, head)
         self.assertEqual(out["decision"], "build")
+        self.write("content/y\nnative=skip", "y\n")
+        head2 = self.commit("odd content name")
+        _, out, _ = self.classify("push", head, head2)
+        self.assertEqual((out["decision"], out["native"]), ("skip", "run"))
 
 
 if __name__ == "__main__":
