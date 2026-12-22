@@ -4,7 +4,7 @@ Can the firmware layer, the code that only ever ran on the device, be compiled f
 
 Labels: **[V]** verified against a cited primary source or measured here · **[S]** secondary source · **[I]** inference · **[HW]** needs physical validation · **[?]** unresolved. All results are **native** evidence: the firmware's logic against a model of the board, never the device.
 
-The test build (protocol version 2) on the same board is in [native-test-build.md](native-test-build.md).
+The test build (protocol version 2) on the same board, driven by stage C ([native-stage-c.md](native-stage-c.md)), is in [native-test-build.md](native-test-build.md).
 
 ## Status
 
