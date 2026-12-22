@@ -1,0 +1,8 @@
+# No USB host (not connected) for a minute, then a host opens the port and
+# asks. HWCDC drops the oldest queued bytes when nothing is connected; the
+# firmware checks for room before each status line, so lines are dropped
+# whole and counted (dropped=), and the first line the host gets is whole.
+wait:60000
+@host reading
+@ask
+wait:1000

@@ -1,0 +1,9 @@
+# Finding N2 (README): a FIFO overflow while a modifier is held. The
+# controller keeps the oldest 10 events and loses the rest (OVR_FLOW_M = 0,
+# its reset value, which neither this firmware nor M5Cardputer's reader
+# changes), so Shift's press is kept and its release lost. Expected: the
+# next keys are read normally, as by the headless runner.
+type:1 wait:15000
+@burst-holding-shift 12
+type:1 wait:15000
+enter wait:2000 type:3 wait:15000

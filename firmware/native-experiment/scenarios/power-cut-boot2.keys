@@ -1,0 +1,3 @@
+# Boot 2 (power on again): choose the same adventure and role; it resumes.
+type:1 wait:15000
+type:1 wait:15000

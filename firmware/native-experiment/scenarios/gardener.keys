@@ -1,0 +1,13 @@
+# Neutral walkthrough of content/example, role gardener, from the library.
+type:1 wait:15000
+type:2 wait:15000
+enter wait:2000 type:1 wait:15000
+enter wait:15000
+enter wait:2000 type:1 wait:2000 type:rose enter wait:15000
+enter wait:15000
+enter wait:2000 type:1 wait:2000 type:fern enter wait:15000
+enter wait:15000
+enter wait:2000 type:1 wait:15000
+enter wait:2000 type:1 wait:2000 "type:1 2 3" enter wait:15000
+enter wait:15000
+enter wait:2000 type:1 wait:2000 "type:3 1 4" enter wait:15000

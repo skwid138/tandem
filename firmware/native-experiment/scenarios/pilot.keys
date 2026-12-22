@@ -1,0 +1,9 @@
+# Neutral walkthrough of content/lighthouse, role pilot, from the library.
+# The wrong answer is typed in capitals: Shift chords on the virtual keyboard.
+type:2 wait:15000
+type:2 wait:15000
+enter wait:2000 type:1 wait:15000
+enter wait:2000 type:1 wait:2000 type:KRPH enter wait:15000
+enter wait:15000
+enter wait:2000 type:1 wait:2000 type:home enter wait:15000
+enter wait:15000

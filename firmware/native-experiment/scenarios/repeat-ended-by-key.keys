@@ -1,0 +1,18 @@
+# Another key ends a held key's repeat (key_translator.cpp, "Any other key ends a
+# repeat"). Backspace held for 800 ms deletes at 0, 450 and 520 ms (RepeatTiming:
+# delay 450 ms, interval 70 ms), "4999" becomes "4"; 1 pressed at 555 ms, between
+# two repeats, makes "41" and must end the repeat, so the held Backspace deletes
+# nothing more. "27" then makes the dials' code, and play goes on exactly as the
+# headless runner's, which presses Backspace 3 times and then 1. If the repeat went
+# on, it would delete the 1 and the 4 and the code would be wrong.
+type:1 wait:15000
+type:1 wait:15000
+enter wait:2000 type:3 wait:15000
+enter wait:2000 type:1 wait:15000
+enter wait:15000
+enter wait:2000 type:2 wait:15000
+enter wait:2000 type:1 wait:2000 type:4999
+@hold-press bksp 800 type:1 555
+#headless bksp bksp bksp type:1
+type:27 enter wait:15000
+enter wait:15000

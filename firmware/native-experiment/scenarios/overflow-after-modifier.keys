@@ -1,0 +1,7 @@
+# A FIFO overflow while a modifier pressed earlier is still held: its release
+# is among the lost events. Expected: the firmware forgets held keys on the
+# overflow, so the next keys are read normally, as by the headless runner.
+type:1 wait:15000
+@burst-after-shift 12
+type:1 wait:15000
+enter wait:2000 type:3 wait:15000

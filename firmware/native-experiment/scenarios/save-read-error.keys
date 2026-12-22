@@ -1,0 +1,17 @@
+# Both save slots fail to read (EIO) when the role is chosen again, while the
+# rest of the card reads: the engine must say the save can't be read and
+# leave it untouched, not start the role over (which would overwrite the
+# slots at the next save). Enter retries once the reads work.
+# Lines marked "native-only" are left out of the headless reference.
+type:1 wait:15000
+type:1 wait:15000
+enter wait:2000 type:3 wait:15000
+enter wait:2000 type:1 wait:15000
+esc wait:3000
+esc wait:3000
+type:3 wait:3000
+@sd-read-errors 2
+type:1 wait:15000
+@snap read-error
+enter wait:15000 # native-only: "Enter: try again"
+enter wait:2000 type:2 wait:15000
